@@ -340,14 +340,29 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         zoom_state["dirty"] = True
 
     def _on_mouse_wheel(sender: int | str, app_data: float) -> None:
-        if dpg.is_item_hovered("tutorial_container") or dpg.is_item_hovered("right_panel"):
+        # DearPyGui may drop layout data (KeyError: 'rect_min') for items that are being
+        # re-created in the same frame, so every lookup here must be defensive.
+        try:
+            if dpg.is_item_hovered("tutorial_container") or dpg.is_item_hovered("right_panel"):
+                return
+            if not dpg.does_item_exist("canvas_container"):
+                return
+            inside = bool(dpg.is_item_hovered("canvas_container"))
+            if not inside:
+                pos = dpg.get_mouse_pos(local=False)
+                try:
+                    rmin = dpg.get_item_rect_min("canvas_container")
+                    rmax = dpg.get_item_rect_max("canvas_container")
+                    inside = bool(
+                        pos and rmin and rmax and rmin[0] <= pos[0] <= rmax[0] and rmin[1] <= pos[1] <= rmax[1]
+                    )
+                except Exception:
+                    inside = False
+            if inside:
+                factor = 1.1 if app_data > 0 else 0.9
+                _apply_zoom(zoom_state["value"] * factor)
+        except Exception:
             return
-        pos = dpg.get_mouse_pos(local=False)
-        rmin = dpg.get_item_rect_min("canvas_container")
-        rmax = dpg.get_item_rect_max("canvas_container")
-        if pos and rmin and rmax and rmin[0] <= pos[0] <= rmax[0] and rmin[1] <= pos[1] <= rmax[1]:
-            factor = 1.1 if app_data > 0 else 0.9
-            _apply_zoom(zoom_state["value"] * factor)
 
     with dpg.handler_registry():
         dpg.add_mouse_wheel_handler(callback=_on_mouse_wheel)

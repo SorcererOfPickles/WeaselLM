@@ -350,8 +350,11 @@ def render_2d_diagram(
 
     if on_select_layer is not None:
         def _on_click(sender: int | str, app_data: int) -> None:
-            mpos = dpg.get_mouse_pos(local=False)
-            rmin = dpg.get_item_rect_min(dl_id)
+            try:
+                mpos = dpg.get_mouse_pos(local=False)
+                rmin = dpg.get_item_rect_min(dl_id)
+            except Exception:
+                return
             if not mpos or not rmin:
                 return
             mx, my = mpos[0] - rmin[0], mpos[1] - rmin[1]
