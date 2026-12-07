@@ -476,6 +476,23 @@ def render_module_internals(
                 parent=parent_tag,
                 callback=lambda s, a: _set_p("qk_norm", bool(a)),
             )
+            dpg.add_checkbox(
+                label="启用值残差（V_l = V_l + λ·V_1，ResFormer）",
+                default_value=bool(node.params.get("value_residual", False)),
+                parent=parent_tag,
+                callback=lambda s, a: _set_p("value_residual", bool(a)),
+            )
+            dpg.add_input_float(
+                label="分数软截断 cap（0=关闭）",
+                default_value=float(node.params.get("attn_softcap", 0.0)),
+                step=5.0,
+                min_value=0.0,
+                max_value=100.0,
+                min_clamped=True,
+                max_clamped=True,
+                parent=parent_tag,
+                callback=lambda s, a: _set_p("attn_softcap", round(float(a), 2)),
+            )
         else:
             dpg.add_combo(
                 label="注意力类型 (attn_mode)",
