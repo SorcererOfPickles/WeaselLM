@@ -10,6 +10,7 @@ from weasellm.compiler.dag import CompiledDAG, analyze_dag
 from weasellm.compiler.proxy_scale import BaselineSpec, build_proxy_blueprint, solve_analytical_baseline
 from weasellm.compiler.resolve import resolve_blueprint
 from weasellm.compiler.shape_infer import InferenceResult, infer_shapes_and_ledger
+from weasellm.formatting import format_params
 from weasellm.presets import (
     build_llama_preset,
     build_looped_preset,
@@ -533,7 +534,7 @@ class AppState:
         if self.inf_full is not None:
             self.baseline_params = max(1, self.inf_full.ledger.total_params)
             self.baseline_kv_gb = max(0.01, self.inf_full.ledger.kv_cache_128k_gb)
-            self.last_log = f"已锁定当前架构为对比基准 ({self.baseline_params / 1e6:.1f}M)"
+            self.last_log = f"已锁定当前架构为对比基准 ({format_params(self.baseline_params)})"
 
     def recompute(self) -> None:
         res_full = resolve_blueprint(self.blueprint, proxy=False)

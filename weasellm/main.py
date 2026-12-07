@@ -12,6 +12,7 @@ from weasellm.compiler.dag import analyze_dag
 from weasellm.compiler.proxy_scale import build_proxy_blueprint, solve_analytical_baseline
 from weasellm.compiler.resolve import resolve_blueprint
 from weasellm.compiler.shape_infer import infer_shapes_and_ledger
+from weasellm.formatting import format_params
 from weasellm.presets import (
     build_llama_preset,
     build_looped_preset,
@@ -94,15 +95,15 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
 
     print(f"Exported WeaselLM bundle to {out_dir}")
     print(
-        f"  Full  | Total: {inf_full.ledger.total_params:,} | "
-        f"Body: {inf_full.ledger.body_params:,} | "
-        f"Embed+Head: {inf_full.ledger.embed_head_params:,}"
+        f"  Full  | Total: {format_params(inf_full.ledger.total_params)} ({inf_full.ledger.total_params:,}) | "
+        f"Body: {format_params(inf_full.ledger.body_params)} | "
+        f"Embed+Head: {format_params(inf_full.ledger.embed_head_params)}"
     )
     print(
-        f"  Proxy | Total: {inf_proxy.ledger.total_params:,} | "
-        f"Body: {inf_proxy.ledger.body_params:,} | "
+        f"  Proxy | Total: {format_params(inf_proxy.ledger.total_params)} | "
+        f"Body: {format_params(inf_proxy.ledger.body_params)} | "
         f"Baseline Match: d={baseline.d_model}, L={baseline.n_layers}, "
-        f"Body={baseline.body_params:,}"
+        f"Body={format_params(baseline.body_params)}"
     )
 
 

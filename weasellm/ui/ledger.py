@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dearpygui.dearpygui as dpg
 
+from weasellm.formatting import format_params
 from weasellm.ui.i18n import is_en
 from weasellm.ui.state import AppState
 from weasellm.ui.tutorial import compute_theoretical_delta
@@ -20,7 +21,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
 
     if is_en():
         dpg.add_text("Model Health Report", parent=parent_tag, color=(130, 200, 255))
-        dpg.add_text(f"  Total params:  {lf.total_params / 1e6:.1f} M ({lf.total_params:,})", parent=parent_tag)
+        dpg.add_text(f"  Total params:  {format_params(lf.total_params)} ({lf.total_params:,})", parent=parent_tag)
         dpg.add_text(f"  Model size:    {lf.weights_fp16_mb:.1f} MB (FP16)", parent=parent_tag)
         if lf.weights_fp16_mb < 1024:
             hint = "Runs on any laptop / consumer GPU"
@@ -57,7 +58,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
             dpg.add_text("• Standard dense stack: balanced baseline for ablations.", parent=parent_tag, wrap=330, color=(180, 210, 240))
     elif state.plain_mode:
         dpg.add_text("模型体检报告", parent=parent_tag, color=(130, 200, 255))
-        dpg.add_text(f"  总参数量:   {lf.total_params / 1e6:.1f} M ({lf.total_params:,})", parent=parent_tag)
+        dpg.add_text(f"  总参数量:   {format_params(lf.total_params)} ({lf.total_params:,})", parent=parent_tag)
         dpg.add_text(f"  模型体积:   {lf.weights_fp16_mb:.1f} MB", parent=parent_tag)
         if lf.weights_fp16_mb < 1024:
             hint = "普通笔记本 / 消费级显卡轻松可跑"
