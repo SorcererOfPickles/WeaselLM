@@ -84,10 +84,10 @@ class AppState:
                 inputs=["x"],
                 outputs=["out"],
                 nodes=[
-                    NodeDef(id="gate_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(180.0, 60.0)),
-                    NodeDef(id="silu", type="Activation", params={"fn": "silu"}, position=(440.0, 60.0)),
-                    NodeDef(id="up_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(180.0, 280.0)),
-                    NodeDef(id="mul", type="MathOp", params={"op": "mul"}, position=(680.0, 170.0)),
+                    NodeDef(id="gate_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(115.0, 40.0)),
+                    NodeDef(id="silu", type="Activation", params={"fn": "silu"}, position=(285.0, 40.0)),
+                    NodeDef(id="up_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(115.0, 220.0)),
+                    NodeDef(id="mul", type="MathOp", params={"op": "mul"}, position=(285.0, 220.0)),
                     NodeDef(
                         id="wrangle_1",
                         type="TensorWrangle",
@@ -99,9 +99,9 @@ class AppState:
                             "forward_code": "out = self.lam * x",
                             "output_shapes": {"out": "same_as(x)"},
                         },
-                        position=(920.0, 170.0),
+                        position=(450.0, 140.0),
                     ),
-                    NodeDef(id="down_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(1180.0, 170.0)),
+                    NodeDef(id="down_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(630.0, 140.0)),
                 ],
                 edges=[
                     EdgeDef(id="l3_f1", **{"from": "in:x", "to": "gate_proj:x"}),
@@ -121,10 +121,10 @@ class AppState:
             inputs=["x"],
             outputs=["out"],
             nodes=[
-                NodeDef(id="q_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(180.0, 40.0)),
-                NodeDef(id="k_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(180.0, 220.0)),
-                NodeDef(id="v_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(180.0, 400.0)),
-                NodeDef(id="sdpa", type="SDPA_Core", params={"mask_type": "causal", "window_size": 512, "scale": 0.0}, position=(460.0, 220.0)),
+                NodeDef(id="q_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(115.0, 30.0)),
+                NodeDef(id="k_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(115.0, 165.0)),
+                NodeDef(id="v_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(115.0, 300.0)),
+                NodeDef(id="sdpa", type="SDPA_Core", params={"mask_type": "causal", "window_size": 512, "scale": 0.0}, position=(275.0, 165.0)),
                 NodeDef(
                     id="wrangle_1",
                     type="TensorWrangle",
@@ -136,9 +136,9 @@ class AppState:
                         "forward_code": "out = self.lam * x",
                         "output_shapes": {"out": "same_as(x)"},
                     },
-                    position=(740.0, 220.0),
+                    position=(450.0, 165.0),
                 ),
-                NodeDef(id="o_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(1020.0, 220.0)),
+                NodeDef(id="o_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(630.0, 165.0)),
             ],
             edges=[
                 EdgeDef(id="l3_e1", **{"from": "in:x", "to": "q_proj:x"}),

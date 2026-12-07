@@ -38,20 +38,22 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     with dpg.window(tag="main_window", label="ArchLoom Studio (v0.4.0)"):
         with dpg.menu_bar():
-            with dpg.menu(label="Presets"):
+            with dpg.menu(label="预设" if state.plain_mode else "Presets", tag="menu_presets"):
                 dpg.add_menu_item(label="Llama (标准堆叠)", callback=lambda: _switch_preset("llama"))
                 dpg.add_menu_item(label="Looped (权重共享循环)", callback=lambda: _switch_preset("looped"))
                 dpg.add_menu_item(label="MoE (多专家分工)", callback=lambda: _switch_preset("moe"))
                 dpg.add_separator()
                 dpg.add_menu_item(label="从零新建空白模型 (Blank)", callback=lambda: _new_blank())
-            with dpg.menu(label="Edit"):
+            with dpg.menu(label="编辑" if state.plain_mode else "Edit", tag="menu_edit"):
                 dpg.add_menu_item(label="Undo", callback=lambda: _undo())
                 dpg.add_menu_item(label="Redo", callback=lambda: _redo())
                 with dpg.menu(label="Add Node", tag="add_node_menu"):
                     pass
-            with dpg.menu(label="Actions"):
+            with dpg.menu(label="操作" if state.plain_mode else "Actions", tag="menu_actions"):
                 dpg.add_menu_item(label="Export & Run --dry-run (Subprocess)", callback=lambda: _run_dry_run())
                 dpg.add_menu_item(label="Run Wind Tunnel (2-Seed Synthetic)", callback=lambda: _start_wind_tunnel())
+            dpg.add_button(label="导出并校验 (--dry-run)", tag="btn_dry_run", callback=lambda: _run_dry_run())
+            dpg.add_button(label="运行风洞测试", tag="btn_wind_tunnel", callback=lambda: _start_wind_tunnel())
 
         with dpg.group(horizontal=True):
             with dpg.child_window(tag="left_panel", width=920, height=-1):
@@ -66,14 +68,14 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 with dpg.child_window(tag="ledger_container", height=250):
                     pass
                 with dpg.child_window(tag="plot_container", height=180):
-                    with dpg.plot(label="Wind-Tunnel Loss", height=-1, width=-1):
+                    with dpg.plot(label="风洞 Loss 曲线" if state.plain_mode else "Wind-Tunnel Loss", tag="wt_plot", height=-1, width=-1):
                         dpg.add_plot_legend()
                         dpg.add_plot_axis(dpg.mvXAxis, label="Step", tag="wt_x_axis")
                         with dpg.plot_axis(dpg.mvYAxis, label="Loss", tag="wt_y_axis"):
                             dpg.add_line_series([], [], label="Proxy", tag="wt_proxy_series")
                             dpg.add_line_series([], [], label="LlamaBaseline", tag="wt_base_series")
                 with dpg.child_window(tag="log_container", height=-1):
-                    dpg.add_text("Subprocess Log", color=(180, 180, 180))
+                    dpg.add_text("运行日志" if state.plain_mode else "Subprocess Log", tag="log_title", color=(180, 180, 180))
                     dpg.add_text(state.last_log, tag="log_text", wrap=360)
 
     def _select_layer(l_idx: int) -> None:
@@ -133,6 +135,17 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         _refresh_ledger_only()
 
     def _refresh_all() -> None:
+        if dpg.does_item_exist("menu_presets"):
+            dpg.configure_item("menu_presets", label="预设" if state.plain_mode else "Presets")
+        if dpg.does_item_exist("menu_edit"):
+            dpg.configure_item("menu_edit", label="编辑" if state.plain_mode else "Edit")
+        if dpg.does_item_exist("menu_actions"):
+            dpg.configure_item("menu_actions", label="操作" if state.plain_mode else "Actions")
+        if dpg.does_item_exist("wt_plot"):
+            dpg.configure_item("wt_plot", label="风洞 Loss 曲线" if state.plain_mode else "Wind-Tunnel Loss")
+        if dpg.does_item_exist("log_title"):
+            dpg.set_value("log_title", "运行日志" if state.plain_mode else "Subprocess Log")
+
         dpg.delete_item("graph_tabs_bar", children_only=True)
         # Breadcrumb bar
         for idx, (lvl, lbl) in enumerate(state.nav_stack):
@@ -321,12 +334,12 @@ def run_dogfood_tour(out_dir: Path) -> None:
     (out_dir / "layout.json").write_text(json.dumps(layout_report, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # Export and run --dry-run
-    export_dir = out_dir / "export"
+    export_dir = (out_dir / "export").resolve()
     export_blueprint(state.blueprint, export_dir)
     logs: list[str] = []
     for label, cmd, cwd in [
-        ("model.py --dry-run", [sys.executable, str(export_dir / "full_model" / "model.py"), "--dry-run"], export_dir / "full_model"),
-        ("bench.py --dry-run", [sys.executable, str(export_dir / "wind_tunnel" / "bench.py"), "--dry-run"], export_dir / "wind_tunnel"),
+        ("model.py --dry-run", [sys.executable, "model.py", "--dry-run"], export_dir / "full_model"),
+        ("bench.py --dry-run", [sys.executable, "bench.py", "--dry-run"], export_dir / "wind_tunnel"),
     ]:
         proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=60)
         logs.append(f"=== {label} (rc={proc.returncode}) ===\n{proc.stdout}{proc.stderr}")

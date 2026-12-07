@@ -71,6 +71,16 @@ _PLAIN_DESCS: dict[str, str] = {
     "Unchunk": "把压缩结果展开还原",
 }
 
+_L3_ROLE_NAMES: dict[str, str] = {
+    "q_proj": "Q 线性投影",
+    "k_proj": "K 线性投影",
+    "v_proj": "V 线性投影",
+    "o_proj": "Output 线性投影",
+    "gate_proj": "Gate 投影",
+    "up_proj": "Up 投影",
+    "down_proj": "Down 投影",
+}
+
 
 def _format_shape(shape: TensorShape | None) -> str:
     if not shape:
@@ -164,6 +174,9 @@ def render_node_canvas(
             if on_graph_change is not None:
                 on_graph_change()
 
+    if graph_key != "root":
+        dpg.add_text("拖拽端口连线 · 滚轮缩放 · 按 U 返回上一级", parent=parent_tag, color=(150, 160, 175))
+
     with dpg.node_editor(
         parent=parent_tag,
         minimap=True,
@@ -182,7 +195,9 @@ def render_node_canvas(
                 in_label = "本层输入"
         else:
             in_label = "输入 (INPUT)"
-        with dpg.node(label=in_label, pos=[int(20 * zoom), int(220 * zoom)]):
+        in_x = 15 if graph_key.startswith("L3:") else 20
+        in_y = 200 if graph_key.startswith("L3:") else 220
+        with dpg.node(label=in_label, pos=[int(in_x * zoom), int(in_y * zoom)]):
             for p in in_ports:
                 shp = "" if plain_mode else out_shape_by_port.get(f"in:{p}", "")
                 txt = '示例: "天空是"' if (plain_mode and graph_key == "root") else (f"{p}  {shp}" if shp else p)
@@ -211,7 +226,13 @@ def render_node_canvas(
                     mode = "共享循环" if shared else "展开堆叠"
                     label = f"{plain} (Repeat x{t_val} [{mode}])"
             else:
-                label = plain if plain_mode else f"{plain} ({node.type})"
+                if graph_key.startswith("L3:"):
+                    if plain_mode:
+                        label = _L3_ROLE_NAMES.get(node.id, f"{plain} ({node.id})")
+                    else:
+                        label = f"{plain} ({node.id}: {node.type})"
+                else:
+                    label = plain if plain_mode else f"{plain} ({node.type})"
 
             with dpg.node(label=label, pos=[int(nx * zoom), int(ny * zoom)]) as nid_tag:
                 dpg.bind_item_theme(nid_tag, _get_node_theme(node.type))
@@ -257,8 +278,13 @@ def render_node_canvas(
                                 callback=lambda s, a, u: on_jump_subgraph(u),
                             )
 
-        max_x = max((n.position[0] for n in nodes), default=800.0)
-        out_x = (200 + len(nodes) * 210) if (graph_key == "root" and len(nodes) <= 5) else int(max_x + 260)
+        max_x = max((n.position[0] for n in nodes), default=550.0)
+        if graph_key == "root" and len(nodes) <= 5:
+            out_x = 200 + len(nodes) * 210
+        elif graph_key.startswith("L3:"):
+            out_x = int(max_x + 165)
+        else:
+            out_x = int(max_x + 205)
         if plain_mode:
             if graph_key == "root":
                 out_label = "预测输出"
@@ -268,7 +294,8 @@ def render_node_canvas(
                 out_label = "本层输出"
         else:
             out_label = "输出 (OUTPUT)"
-        with dpg.node(label=out_label, pos=[int(out_x * zoom), int(220 * zoom)]):
+        out_y = 200 if graph_key.startswith("L3:") else 220
+        with dpg.node(label=out_label, pos=[int(out_x * zoom), int(out_y * zoom)]):
             for p in out_ports:
                 txt = '预测: "蓝色的"' if (plain_mode and graph_key == "root") else p
                 with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Input) as aid:

@@ -91,6 +91,16 @@ def resolve_blueprint(blueprint: ArchBlueprint, proxy: bool = False) -> Resolved
             layer_ratio=ps.layer_ratio,
         )
 
+    for l3_id, l3_sg in bp.l3_graphs.items():
+        _resolve_nodes(
+            l3_sg.nodes,
+            var_pool,
+            diagnostics,
+            subgraph_id=f"L3:{l3_id}",
+            proxy=proxy,
+            layer_ratio=ps.layer_ratio,
+        )
+
     _resolve_nodes(
         bp.graph.nodes,
         var_pool,

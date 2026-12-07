@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
-from archloom.compiler.dag import CompiledDAG
+from archloom.compiler.dag import CompiledDAG, _kahn_sort
 from archloom.schema import ArchBlueprint, EdgeDef, NodeDef
 
 
@@ -222,6 +222,15 @@ class SDPA_Core(nn.Module):
         self.scale = scale if scale > 0 else None
 
     def forward(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+        if q.dim() == 3:
+            out = F.scaled_dot_product_attention(
+                q.unsqueeze(1),
+                k.unsqueeze(1),
+                v.unsqueeze(1),
+                is_causal=(self.mask_type == "causal"),
+                scale=self.scale,
+            )
+            return out.squeeze(1)
         return F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal"), scale=self.scale)
 
 
@@ -262,10 +271,13 @@ def _camel_case(name: str) -> str:
     return "".join(part.capitalize() for part in _safe_ident(name).split("_") if part)
 
 
-def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint) -> str:
+def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = True) -> str:
     p = node.params
     nid = _safe_ident(node.id)
     max_seq = blueprint.global_config.max_seq_len
+
+    if allow_l3 and node.id in blueprint.l3_graphs:
+        return f"self.{nid} = L3Module_{_camel_case(node.id)}()"
 
     if node.type == "TokenEmbedding":
         return f"self.{nid} = nn.Embedding({int(p['vocab_size'])}, {int(p['dim'])})"
@@ -505,6 +517,27 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
     """Compile a resolved blueprint into zero-runtime pure PyTorch code."""
     sections: list[str] = [_PREAMBLE]
     sections.extend(_emit_wrangle_classes(blueprint))
+
+    # Level 3 custom tensor-graph modules
+    for l3_id, l3_sg in blueprint.l3_graphs.items():
+        cls_name = f"L3Module_{_camel_case(l3_id)}"
+        l3_nodes = {n.id: n for n in l3_sg.nodes}
+        l3_order = _kahn_sort(l3_sg.nodes, l3_sg.edges, [], subgraph_id=f"L3:{l3_id}")
+        if len(l3_order) != len(l3_sg.nodes):
+            l3_order = [n.id for n in l3_sg.nodes]
+        init_lines = [f"        {_emit_module_init(l3_nodes[nid], blueprint, allow_l3=False)}" for nid in l3_order]
+        in_args = ", ".join(f"{_safe_ident(p)}: torch.Tensor" for p in l3_sg.inputs)
+        fwd_lines = _emit_forward_lines(l3_sg.nodes, l3_sg.edges, l3_order, l3_sg.inputs, l3_sg.outputs)
+        fwd_block = "\n".join(f"        {ln}" for ln in fwd_lines)
+        sections.append(
+            f"class {cls_name}(nn.Module):\n"
+            f"    def __init__(self) -> None:\n"
+            f"        super().__init__()\n"
+            + ("\n".join(init_lines) if init_lines else "        pass")
+            + f"\n\n    def forward(self, {in_args}) -> torch.Tensor:\n"
+            + fwd_block
+            + "\n"
+        )
 
     # Subgraph modules
     for sg_id, sg in blueprint.subgraphs.items():
