@@ -35,7 +35,8 @@ def _load_cjk_font_if_available() -> None:
         if fp.exists():
             with dpg.font_registry():
                 with dpg.font(str(fp), 16) as default_font:
-                    dpg.add_font_range_hint(dpg.mvFontRangeHint_Chinese_Full)
+                    # DearPyGui 2.3+ loads CJK ranges automatically; range hints are a no-op.
+                    pass
                 dpg.bind_font(default_font)
             break
 
