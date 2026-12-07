@@ -130,9 +130,20 @@ def main() -> None:
         except ValueError as exc:
             raise SystemExit(f"archloom: {exc}")
     elif args.command == "ui":
+        import datetime
+        import traceback
+
         from archloom.ui.app import launch_app
 
-        launch_app()
+        try:
+            launch_app()
+        except Exception:
+            log_dir = Path.home() / "archloom_exports"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_file = log_dir / "archloom_error.log"
+            ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            log_file.write_text(f"[{ts}]\n{traceback.format_exc()}", encoding="utf-8")
+            raise
     else:
         parser.print_help()
 
