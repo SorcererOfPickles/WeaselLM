@@ -339,7 +339,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _goto_tutorial_step(step_idx: int) -> None:
         step = TUTORIAL_STEPS[max(0, min(len(TUTORIAL_STEPS) - 1, step_idx))]
-        state.tutorial_step = step.level
+        state.tutorial_step = step_idx
         state.show_tutorial = True
         state.load_preset(step.preset)
         if step.target_nav[0] == "L1":

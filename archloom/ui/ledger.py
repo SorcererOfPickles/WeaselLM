@@ -32,7 +32,12 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
         deltas = compute_theoretical_delta(state)
         if deltas:
             dpg.add_separator(parent=parent_tag)
-            dpg.add_text("理论能力与代价变化 (对比基准):", parent=parent_tag, color=(125, 195, 255))
+            with dpg.group(horizontal=True, parent=parent_tag):
+                dpg.add_text("理论能力与代价变化:", color=(125, 195, 255))
+                dpg.add_button(
+                    label="锁定当前为基准",
+                    callback=lambda: (state.pin_current_as_baseline(), render_ledger_panel(parent_tag, state)),
+                )
             for txt, col in deltas:
                 dpg.add_text(f"  {txt}", parent=parent_tag, wrap=355, color=col)
 

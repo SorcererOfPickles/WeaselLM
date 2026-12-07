@@ -25,6 +25,8 @@ class AppState:
         self.show_tutorial: bool = True
         self.tutorial_step: int = 0
         self.selected_layer: int = 1
+        self.baseline_params: int = 208_978_944
+        self.baseline_kv_gb: float = 2.00
         self.bridges: list[tuple[int, int]] = []
         self.history = UndoRedoStack()
         self.dag_full: CompiledDAG | None = None
@@ -344,6 +346,12 @@ class AppState:
         self.active_graph = "root"
         self.recompute()
         self.last_log = f"Loaded: {path}"
+
+    def pin_current_as_baseline(self) -> None:
+        if self.inf_full is not None:
+            self.baseline_params = max(1, self.inf_full.ledger.total_params)
+            self.baseline_kv_gb = max(0.01, self.inf_full.ledger.kv_cache_128k_gb)
+            self.last_log = f"已锁定当前架构为对比基准 ({self.baseline_params / 1e6:.1f}M)"
 
     def recompute(self) -> None:
         res_full = resolve_blueprint(self.blueprint, proxy=False)
