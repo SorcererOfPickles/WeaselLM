@@ -6,7 +6,28 @@ from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
+from archloom.ui.canvas import get_selected_node_ids
 from archloom.ui.state import AppState
+
+_ENUM_OPTIONS: dict[str, list[str]] = {
+    "op": ["add", "sub", "mul", "div"],
+    "fn": ["silu", "gelu", "sigmoid", "softmax"],
+    "mode": ["add", "weighted", "gated"],
+    "mask_type": ["causal", "sliding_window", "linear_attn"],
+    "attn_mode": ["self", "cross"],
+    "rope_mode": ["self", "none"],
+    "type": ["rmsnorm", "layernorm"],
+    "init": ["zeros", "ones", "normal"],
+}
+
+
+def _find_selected_node(state: AppState):
+    sel = get_selected_node_ids()
+    if not sel:
+        return None
+    nid = sel[0]
+    g = state._active_graph_obj()
+    return next((n for n in g.nodes if n.id == nid), None)
 
 _PLAIN_BLUEPRINT_NAMES: dict[str, str] = {
     "Llama-Style Baseline": "标准堆叠模型",
@@ -62,3 +83,28 @@ def render_inspector_panel(
     if not state.plain_mode:
         dpg.add_separator(parent=parent_tag)
         dpg.add_text(f"Proxy: vocab={ps.vocab_size}, d={ps.d_model}, ratio={ps.layer_ratio}", parent=parent_tag)
+
+    sel_node = _find_selected_node(state)
+    if sel_node is not None:
+        dpg.add_separator(parent=parent_tag)
+        dpg.add_text(f"选中节点参数: {sel_node.id}", parent=parent_tag, color=(255, 215, 130))
+
+        def _set_node_param(key: str, val) -> None:
+            state.history.push(state.blueprint)
+            sel_node.params[key] = val
+            state.recompute()
+            on_change()
+
+        for k, v in list(sel_node.params.items()):
+            if isinstance(v, (list, dict)) or k in ("init_code", "forward_code", "label"):
+                continue
+            if isinstance(v, bool):
+                dpg.add_checkbox(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, bool(a)))
+            elif isinstance(v, int):
+                dpg.add_input_int(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, int(a)))
+            elif isinstance(v, float):
+                dpg.add_input_float(label=k, default_value=v, step=0.1, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, round(float(a), 4)))
+            elif isinstance(v, str) and k in _ENUM_OPTIONS:
+                dpg.add_combo(label=k, items=_ENUM_OPTIONS[k], default_value=v if v in _ENUM_OPTIONS[k] else _ENUM_OPTIONS[k][0], user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, str(a)))
+            elif isinstance(v, str):
+                dpg.add_input_text(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, str(a)))

@@ -416,6 +416,57 @@ def render_module_internals(
             ],
         )
     elif node.type == "MoE":
-        dpg.add_text("数据流: Top-K Router  ->  专家路由分发  ->  SwiGLU 专家池  ->  加权汇合 + aux_loss", parent=parent_tag, color=(200, 220, 240))
+        num_experts = int(node.params.get("num_experts", 8))
+        top_k = int(node.params.get("top_k", 2))
+        mult = float(node.params.get("mult", 2.6667))
+        shared_exp = bool(node.params.get("shared_expert", False))
+
+        w_dl = 890
+        h_dl = 175
+        with dpg.drawlist(width=w_dl, height=h_dl, parent=parent_tag) as l2_moe_dl:
+            dpg.draw_rectangle((0, 0), (w_dl, h_dl), fill=BG_CANVAS, color=BORDER_SUBTLE, rounding=CARD_ROUNDING)
+            dpg.draw_text((16, 12), "多专家路由分工流（点击任意卡片可查看底层算子图）", size=13, color=TEXT_MUTED)
+
+            cards = [
+                ("输入", (55, 115, 175, 220), (120, 175, 235, 255), 74),
+                (f"路由器\n(选 {top_k}/{num_experts})", (176, 68, 88, 230), (235, 130, 150, 255), 116),
+                (f"专家池\n(共 {num_experts} 位)", (145, 75, 165, 235), (205, 140, 225, 255), 124),
+                (
+                    "共享专家\n(残差路由)" if shared_exp else "共享专家\n(未启用)",
+                    (66, 146, 86, 230) if shared_exp else (55, 60, 70, 110),
+                    (125, 210, 145, 255) if shared_exp else (110, 115, 125, 140),
+                    118,
+                ),
+                ("加权汇合", (102, 108, 124, 230), (165, 175, 195, 255), 96),
+                ("输出", (185, 105, 45, 220), (240, 170, 100, 255), 74),
+            ]
+            cx_c = 44
+            for c_idx, (c_lbl, c_fill, c_bord, cw) in enumerate(cards):
+                dpg.draw_rectangle((cx_c, 54), (cx_c + cw, 122), fill=c_fill, color=c_bord, rounding=6)
+                lines = c_lbl.split("\n")
+                for li, ln in enumerate(lines):
+                    ty = 76 if len(lines) == 1 else 66 + li * 20
+                    dpg.draw_text((cx_c + 12, ty), ln, size=13, color=(245, 248, 255, 255))
+                if c_idx < len(cards) - 1:
+                    dpg.draw_arrow((cx_c + cw + 24, 88), (cx_c + cw + 2, 88), color=(165, 185, 205, 220), thickness=2, size=5)
+                cx_c += cw + 28
+
+        if on_dive_l3 is not None:
+            with dpg.item_handler_registry() as ihr_moe:
+                dpg.add_item_clicked_handler(user_data=module_id, callback=lambda s, a, u: on_dive_l3(u))
+            dpg.bind_item_handler_registry(l2_moe_dl, ihr_moe)
+
+        dpg.add_separator(parent=parent_tag)
+
+        def _set_moe(key: str, val) -> None:
+            state.history.push(state.blueprint)
+            node.params[key] = val
+            state.recompute()
+            on_change()
+
+        dpg.add_input_int(label="专家总数" if plain else "num_experts", default_value=num_experts, min_value=2, max_value=64, min_clamped=True, max_clamped=True, parent=parent_tag, callback=lambda s, a: _set_moe("num_experts", max(2, int(a))))
+        dpg.add_input_int(label="每次激活专家数" if plain else "top_k", default_value=top_k, min_value=1, max_value=16, min_clamped=True, max_clamped=True, parent=parent_tag, callback=lambda s, a: _set_moe("top_k", max(1, min(int(a), int(node.params.get("num_experts", 8))))))
+        dpg.add_input_float(label="专家容量倍率" if plain else "mult", default_value=mult, step=0.25, min_value=0.5, max_value=8.0, min_clamped=True, max_clamped=True, parent=parent_tag, callback=lambda s, a: _set_moe("mult", round(float(a), 4)))
+        dpg.add_checkbox(label="启用共享专家（Qwen 风格残差路由）" if plain else "shared_expert", default_value=shared_exp, parent=parent_tag, callback=lambda s, a: _set_moe("shared_expert", bool(a)))
     else:
         dpg.add_text(f"模块类型: {node.type}，当前参数: {node.params}", parent=parent_tag)
