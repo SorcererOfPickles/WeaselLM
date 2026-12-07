@@ -36,7 +36,14 @@ uv pip install torch --index-url https://download.pytorch.org/whl/cu124
 
 ### 便携版（无需安装 Python）
 
-下载 Release 中的 `WeaselLM-v0.4.0-Win64-Portable.zip`，解压后双击 `WeaselLM.exe` 即可。
+把整个 `archloom` 文件夹拷到本机后，双击 **`install_local.bat`**：它会把程序复制到
+`%LOCALAPPDATA%\WeaselLM`、在桌面创建 `WeaselLM` 快捷方式并启动。之后从桌面快捷方式打开即可。
+
+> 为什么不能直接双击 `WeaselLM.vbs`？如果文件夹放在网络盘（如 `Y:`）上，Windows 会把
+> `.vbs` 当成「来自网络位置」的脚本并弹出 *Open File - Security Warning*。
+> 拷到本地磁盘后就不会再提示，启动也更快。
+
+也可以直接双击 `launch.bat`（会保留一个控制台窗口，便于看到报错）。
 日志与崩溃记录位于 `~/.archloom/logs/`。
 
 ## 命令行用法
@@ -79,8 +86,12 @@ CUDA acceleration for the wind tunnel:
 uv pip install torch --index-url https://download.pytorch.org/whl/cu124
 ```
 
-Portable build: unzip `WeaselLM-v0.4.0-Win64-Portable.zip` and run `WeaselLM.exe`.
-Logs and crash reports live in `~/.archloom/logs/`.
+Portable build: copy the whole folder to a local disk and run `install_local.bat` once — it copies
+the app to `%LOCALAPPDATA%\WeaselLM`, creates a desktop shortcut and starts it.
+
+> Running `WeaselLM.vbs` straight from a network drive (`Y:`) triggers the Windows
+> *Open File - Security Warning*, because scripts on network locations are treated as untrusted.
+> Copying to a local disk avoids the prompt and starts faster.
 
 ## License
 
