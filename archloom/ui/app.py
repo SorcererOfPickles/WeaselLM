@@ -111,14 +111,38 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if top_lvl == "L0":
             render_2d_diagram("canvas_container", state, zoom=zoom_state["value"], on_select_layer=_select_layer)
         elif top_lvl == "L1":
-            render_node_canvas("canvas_container", state.blueprint, top_id, state=state, on_graph_change=_refresh_ledger_only, on_jump_subgraph=_dive_into_module, zoom=zoom_state["value"])
+            render_node_canvas(
+                "canvas_container",
+                state.blueprint,
+                top_id,
+                state=state,
+                on_graph_change=_refresh_ledger_only,
+                on_jump_subgraph=_dive_into_module,
+                zoom=zoom_state["value"],
+                on_add_node=_add_node,
+                on_delete_selected=_delete_selected,
+                on_undo=_undo,
+                on_redo=_redo,
+            )
         elif top_lvl == "L2":
             render_module_internals("canvas_container", state, top_id, _refresh_ledger_and_view, on_dive_l3=_dive_into_l3)
         else:
+            sync_node_positions(state.blueprint)
             dpg.delete_item("canvas_container", children_only=True)
             with dpg.child_window(parent="canvas_container", tag="l3_editor_wrap", height=-185, border=False):
                 pass
-            render_node_canvas("l3_editor_wrap", state.blueprint, f"L3:{top_id}", state=state, on_graph_change=_refresh_ledger_only, zoom=zoom_state["value"])
+            render_node_canvas(
+                "l3_editor_wrap",
+                state.blueprint,
+                f"L3:{top_id}",
+                state=state,
+                on_graph_change=_refresh_ledger_only,
+                zoom=zoom_state["value"],
+                on_add_node=_add_node,
+                on_delete_selected=_delete_selected,
+                on_undo=_undo,
+                on_redo=_redo,
+            )
             # Inline TensorWrangle code editor if a Wrangle node exists in this L3 graph
             l3_sg = state.blueprint.l3_graphs.get(top_id)
             if l3_sg is not None:
