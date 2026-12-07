@@ -1,8 +1,8 @@
-"""Schema and preset smoke test for the ArchLoom skeleton."""
+"""Schema and preset smoke test for the WeaselLM skeleton."""
 
-from archloom.presets.llama import build_llama_preset
-from archloom.registry.nodes import resolve_node_ports
-from archloom.schema import ArchBlueprint, SymbolicDim
+from weasellm.presets.llama import build_llama_preset
+from weasellm.registry.nodes import resolve_node_ports
+from weasellm.schema import ArchBlueprint, SymbolicDim
 
 
 def test_llama_preset_roundtrip() -> None:

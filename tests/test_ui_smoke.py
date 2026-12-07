@@ -8,8 +8,8 @@ import sys
 
 import dearpygui.dearpygui as dpg
 
-from archloom.ui.app import build_ui
-from archloom.ui.state import AppState
+from weasellm.ui.app import build_ui
+from weasellm.ui.state import AppState
 
 
 def test_ui_builds_without_torch() -> None:
@@ -24,7 +24,7 @@ def test_ui_builds_without_torch() -> None:
     # Verify in a fresh subprocess that importing/building UI never imports torch
     code = (
         "import sys, dearpygui.dearpygui as dpg; "
-        "from archloom.ui.app import build_ui; from archloom.ui.state import AppState; "
+        "from weasellm.ui.app import build_ui; from weasellm.ui.state import AppState; "
         "dpg.create_context(); build_ui(AppState()); dpg.destroy_context(); "
         "assert 'torch' not in sys.modules"
     )

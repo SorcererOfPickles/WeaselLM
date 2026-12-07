@@ -7,12 +7,12 @@ from pathlib import Path
 
 import torch
 
-from archloom.compiler.codegen import generate_pytorch
-from archloom.compiler.dag import analyze_dag
-from archloom.compiler.resolve import resolve_blueprint
-from archloom.compiler.shape_infer import infer_shapes_and_ledger
-from archloom.registry.nodes import NODE_REGISTRY, resolve_node_ports
-from archloom.schema import (
+from weasellm.compiler.codegen import generate_pytorch
+from weasellm.compiler.dag import analyze_dag
+from weasellm.compiler.resolve import resolve_blueprint
+from weasellm.compiler.shape_infer import infer_shapes_and_ledger
+from weasellm.registry.nodes import NODE_REGISTRY, resolve_node_ports
+from weasellm.schema import (
     ArchBlueprint,
     ArchMeta,
     EdgeDef,
@@ -20,7 +20,7 @@ from archloom.schema import (
     GraphDef,
     NodeDef,
 )
-from archloom.ui.state import AppState
+from weasellm.ui.state import AppState
 
 
 def test_l3_registry_and_dynamic_ports() -> None:
@@ -97,7 +97,7 @@ def test_tensor_wrangle_codegen_and_execution(tmp_path: Path) -> None:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    model = mod.ArchLoomModel()
+    model = mod.WeaselLMModel()
     x = torch.randint(0, 64, (2, 8))
     logits = model(x)
     assert logits.shape == (2, 8, 64)

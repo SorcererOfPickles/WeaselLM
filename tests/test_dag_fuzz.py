@@ -5,11 +5,11 @@ from __future__ import annotations
 import ast
 import random
 
-from archloom.compiler.codegen import generate_pytorch
-from archloom.compiler.dag import analyze_dag
-from archloom.compiler.resolve import resolve_blueprint
-from archloom.compiler.shape_infer import infer_shapes_and_ledger
-from archloom.schema import (
+from weasellm.compiler.codegen import generate_pytorch
+from weasellm.compiler.dag import analyze_dag
+from weasellm.compiler.resolve import resolve_blueprint
+from weasellm.compiler.shape_infer import infer_shapes_and_ledger
+from weasellm.schema import (
     ArchBlueprint,
     ArchMeta,
     EdgeDef,

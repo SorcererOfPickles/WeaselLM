@@ -1,0 +1,211 @@
+"""Standalone WeaselLM Wind-Tunnel Benchmark Script."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import statistics
+import time
+from pathlib import Path
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from model_proxy import WeaselLMModel, Attention, RMSNorm, SwiGLU
+
+
+class LlamaBaseline(nn.Module):
+    def __init__(self, vocab_size: int, d_model: int, n_layers: int, n_heads: int, n_kv_heads: int, ffn_mult: float) -> None:
+        super().__init__()
+        self.embed = nn.Embedding(vocab_size, d_model)
+        self.layers = nn.ModuleList([
+            nn.ModuleDict({
+                "norm1": RMSNorm(d_model),
+                "attn": Attention(d_model, n_heads, n_kv_heads),
+                "norm2": RMSNorm(d_model),
+                "ffn": SwiGLU(d_model, mult=ffn_mult),
+            })
+            for _ in range(n_layers)
+        ])
+        self.norm = RMSNorm(d_model)
+        self.head = nn.Linear(d_model, vocab_size, bias=False)
+        self.head.weight = self.embed.weight
+        self.apply(self._init_weights)
+
+    def _init_weights(self, module: nn.Module) -> None:
+        if isinstance(module, (nn.Linear, nn.Embedding)):
+            nn.init.normal_(module.weight, mean=0.0, std=0.02)
+
+    def forward(self, input_ids: torch.Tensor, labels: torch.Tensor | None = None):
+        x = self.embed(input_ids)
+        for blk in self.layers:
+            x = x + blk["attn"](blk["norm1"](x))
+            x = x + blk["ffn"](blk["norm2"](x))
+        logits = self.head(self.norm(x))
+        if labels is None:
+            return logits
+        shift_logits = logits[:, :-1, :].contiguous()
+        shift_labels = labels[:, 1:].contiguous()
+        loss = F.cross_entropy(shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1))
+        return logits, loss, {"ce_loss": loss, "aux_loss": loss.new_zeros(())}
+
+
+def _count_body_params(model: nn.Module) -> int:
+    total = 0
+    for name, p in model.named_parameters():
+        if "embed" in name or "lm_head" in name or "head" in name:
+            continue
+        total += p.numel()
+    return total
+
+
+def _make_batch_iterator(vocab_size: int, batch_size: int, seq_len: int, seed: int, synthetic: bool):
+    rng = torch.Generator().manual_seed(seed)
+    if not synthetic:
+        try:
+            from datasets import load_dataset  # type: ignore
+
+            ds = load_dataset("roneneldan/TinyStories", split="train", streaming=True)
+            buf: list[int] = []
+            for row in ds:
+                text = row.get("text", "")
+                # Lightweight byte/char-level fallback into vocab_size
+                buf.extend((ord(c) % vocab_size) for c in text)
+                buf.append(0)
+                while len(buf) >= batch_size * seq_len:
+                    chunk = buf[: batch_size * seq_len]
+                    buf = buf[batch_size * seq_len :]
+                    yield torch.tensor(chunk, dtype=torch.long).view(batch_size, seq_len)
+            return
+        except Exception:
+            pass
+
+    while True:
+        yield torch.randint(0, vocab_size, (batch_size, seq_len), generator=rng, dtype=torch.long)
+
+
+def train_one_run(
+    name: str,
+    model: nn.Module,
+    vocab_size: int,
+    seed: int,
+    max_tokens: int,
+    batch_size: int,
+    seq_len: int,
+    lr: float,
+    device: torch.device,
+    synthetic: bool,
+    log_file: Path | None,
+) -> tuple[float, float, float]:
+    torch.manual_seed(seed)
+    model = model.to(device)
+    model.train()
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.1)
+
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+
+    tokens_per_step = batch_size * seq_len
+    total_steps = max(1, max_tokens // tokens_per_step)
+    data_iter = _make_batch_iterator(vocab_size, batch_size, seq_len, seed, synthetic)
+
+    t0 = time.perf_counter()
+    last_loss = 0.0
+    for step in range(1, total_steps + 1):
+        batch = next(data_iter).to(device)
+        opt.zero_grad(set_to_none=True)
+        out = model(batch, labels=batch)
+        loss = out[1] if isinstance(out, tuple) else out.sum()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        # Report pure cross-entropy so MTP / MoE auxiliary objectives stay comparable.
+        if isinstance(out, tuple) and len(out) > 2 and isinstance(out[2], dict) and "ce_loss" in out[2]:
+            last_loss = float(out[2]["ce_loss"].item())
+        else:
+            last_loss = float(loss.item())
+
+        if log_file is not None:
+            rec = {"model": name, "seed": seed, "step": step, "tokens": step * tokens_per_step, "loss": last_loss}
+            with log_file.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec) + "\n")
+
+    elapsed = max(1e-6, time.perf_counter() - t0)
+    throughput = (total_steps * tokens_per_step) / elapsed
+    peak_vram_gb = (torch.cuda.max_memory_allocated(device) / (1024**3)) if device.type == "cuda" else 0.0
+    return last_loss, peak_vram_gb, throughput
+
+
+def run_dry_run(device: torch.device, vocab_size: int) -> None:
+    model = WeaselLMModel().to(device)
+    x = torch.randint(0, vocab_size, (2, 32), device=device)
+    out = model(x, labels=x)
+    loss = out[1] if isinstance(out, tuple) else out.sum()
+    loss.backward()
+    print(f"bench.py --dry-run OK on {device}: loss={loss.item():.4f}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="WeaselLM Wind-Tunnel Benchmark")
+    parser.add_argument("--dry-run", action="store_true", help="Run 1 forward+backward step")
+    parser.add_argument("--seeds", default="42,43,44", help="Comma-separated random seeds")
+    parser.add_argument("--max_tokens", type=int, default=50_000_000, help="Fixed token budget")
+    parser.add_argument("--batch_size", type=int, default=4, help="Micro-batch size")
+    parser.add_argument("--seq_len", type=int, default=512, help="Sequence length (scaled to ~2*d_proxy)")
+    parser.add_argument("--lr", type=float, default=3e-4, help="AdamW learning rate")
+    parser.add_argument("--synthetic", action="store_true", help="Use synthetic token stream (offline/fast)")
+    parser.add_argument("--log_jsonl", type=Path, default=None, help="Optional JSONL log path")
+    args = parser.parse_args()
+
+    baseline_spec = json.loads(Path("baseline_spec.json").read_text(encoding="utf-8"))
+    vocab_size = int(baseline_spec["vocab_size"])
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    if args.dry_run:
+        run_dry_run(device, vocab_size)
+        return
+
+    if args.log_jsonl is not None and args.log_jsonl.exists():
+        args.log_jsonl.unlink()
+
+    seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
+    proxy_losses, proxy_vrams, proxy_tps = [], [], []
+    base_losses, base_vrams, base_tps = [], [], []
+
+    proxy_body = _count_body_params(WeaselLMModel())
+    for seed in seeds:
+        pl, pv, pt = train_one_run(
+            "Proxy", WeaselLMModel(), vocab_size, seed, args.max_tokens, args.batch_size, args.seq_len, args.lr, device, args.synthetic, args.log_jsonl
+        )
+        proxy_losses.append(pl)
+        proxy_vrams.append(pv)
+        proxy_tps.append(pt)
+
+        base_model = LlamaBaseline(
+            vocab_size=vocab_size,
+            d_model=int(baseline_spec["d_model"]),
+            n_layers=int(baseline_spec["n_layers"]),
+            n_heads=int(baseline_spec["n_heads"]),
+            n_kv_heads=int(baseline_spec["n_kv_heads"]),
+            ffn_mult=float(baseline_spec["ffn_mult"]),
+        )
+        bl, bv, bt = train_one_run(
+            "LlamaBaseline", base_model, vocab_size, seed, args.max_tokens, args.batch_size, args.seq_len, args.lr, device, args.synthetic, args.log_jsonl
+        )
+        base_losses.append(bl)
+        base_vrams.append(bv)
+        base_tps.append(bt)
+
+    def _fmt(vals: list[float]) -> str:
+        mean = statistics.mean(vals)
+        std = statistics.stdev(vals) if len(vals) > 1 else 0.0
+        return f"{mean:.4f}+-{std:.4f}"
+
+    print("\nModel | Body Params | FLOPs/tok | Val Loss (mean+-std) | Peak VRAM (GB) | Throughput (tok/s)")
+    print(f"Proxy | {proxy_body:,} | - | {_fmt(proxy_losses)} | {max(proxy_vrams):.2f} | {statistics.mean(proxy_tps):.0f}")
+    print(f"LlamaBaseline | {baseline_spec['body_params']:,} | {baseline_spec['flops_per_token']:,} | {_fmt(base_losses)} | {max(base_vrams):.2f} | {statistics.mean(base_tps):.0f}")
+
+
+if __name__ == "__main__":
+    main()

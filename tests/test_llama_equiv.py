@@ -7,11 +7,11 @@ from pathlib import Path
 
 import torch
 
-from archloom.compiler.codegen import generate_pytorch
-from archloom.compiler.dag import analyze_dag
-from archloom.compiler.proxy_scale import build_proxy_blueprint
-from archloom.presets import build_llama_preset
-from archloom.ui.state import AppState
+from weasellm.compiler.codegen import generate_pytorch
+from weasellm.compiler.dag import analyze_dag
+from weasellm.compiler.proxy_scale import build_proxy_blueprint
+from weasellm.presets import build_llama_preset
+from weasellm.ui.state import AppState
 
 
 def _load_generated_module(model_py: str, tmp_path: Path):
@@ -32,7 +32,7 @@ def test_llama_numerical_equivalence_and_overfit(tmp_path: Path) -> None:
 
     mod = _load_generated_module(art.model_py, tmp_path)
     torch.manual_seed(42)
-    gen_model = mod.ArchLoomModel()
+    gen_model = mod.WeaselLMModel()
     gen_model.eval()
 
     # Hand-written reference forward using the same building blocks

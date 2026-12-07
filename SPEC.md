@@ -1,9 +1,9 @@
-# ArchLoom Technical Specification (v0.4.0 — Open-Source Desktop CAD)
+# WeaselLM Technical Specification (v0.4.0 — Open-Source Desktop CAD)
 
 > **定位：** 面向大模型架构消融与原型验证的**独立原生桌面 CAD 工具**。
 > 脱离浏览器与 Web 内核，基于 **Python + DearPyGui (C++ Dear ImGui GPU 渲染)**，以“可信口径的缩比风洞”为核心价值，以“零黑盒纯 PyTorch 代码导出”和“交互式积木画布”为开源工具体验闭环。
 >
-> *(注：公开开源发布前需核查 PyPI / GitHub 同名项目情况，npm 上已有 `@chtah/archloom`。) *
+> *(注：公开开源发布前需核查 PyPI / GitHub 同名项目情况，npm 上已有 `@chtah/weasellm`。) *
 
 ---
 
@@ -32,10 +32,10 @@
 - **Testing:** `pytest` + `hypothesis`（可选，用于 Shape 代数属性测试与 DAG Fuzz）
 
 ```text
-archloom/
+weasellm/
 ├── pyproject.toml
 ├── SPEC.md
-├── archloom/
+├── weasellm/
 │   ├── __init__.py
 │   ├── main.py                  # DearPyGui 启动入口（严禁 import torch）
 │   ├── schema.py                # architecture.json v0.4.0 Pydantic 定义与 DimExpr
@@ -56,7 +56,7 @@ archloom/
 │   └── ui/
 │       ├── fonts.py             # CJK 字体加载与 Windows High-DPI 初始化
 │       ├── history.py           # Undo / Redo 命令栈
-│       ├── state.py             # 工程状态管理与本地 .archloom.json 读写
+│       ├── state.py             # 工程状态管理与本地 .weasellm.json 读写
 │       ├── app.py               # 主窗口与菜单栏
 │       ├── canvas.py            # dpg.node_editor 画布、多选对齐、Subgraph 标签页
 │       ├── inspector.py         # 右侧属性面板（含 $var 引用与端口联动）
@@ -186,7 +186,7 @@ class LintDiagnostic(BaseModel):
 
 ---
 
-## 5. Compiler Pipeline Hardening (`archloom/compiler/`)
+## 5. Compiler Pipeline Hardening (`weasellm/compiler/`)
 
 1. **Variable Resolution (`resolve.py`)**: 解析 `$var` 引用，生成 `FullConfig` 与 `ProxyConfig`（`ProxyConfig` 显式替换 `vocab_size` 为 `proxy_scale.vocab_size`，并对 `scalable=True` 的 `Repeat` 缩比）。
 2. **DAG & Depth Analysis (`dag.py`)**: 环检测 + Kahn 拓扑排序；递归遍历 `Repeat` 计算真实残差展开深度 `total_layers`（唯一权威源）。

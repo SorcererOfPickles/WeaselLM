@@ -10,20 +10,20 @@ from pathlib import Path
 import pytest
 import torch
 
-from archloom.compiler.codegen import generate_pytorch
-from archloom.compiler.dag import analyze_dag
-from archloom.compiler.resolve import resolve_blueprint
-from archloom.compiler.shape_infer import infer_shapes_and_ledger
-from archloom.main import export_blueprint
-from archloom.presets import (
+from weasellm.compiler.codegen import generate_pytorch
+from weasellm.compiler.dag import analyze_dag
+from weasellm.compiler.resolve import resolve_blueprint
+from weasellm.compiler.shape_infer import infer_shapes_and_ledger
+from weasellm.main import export_blueprint
+from weasellm.presets import (
     build_llama_preset,
     build_looped_preset,
     build_moe_preset,
     build_photon_preset,
     build_yoco_preset,
 )
-from archloom.schema import ProxyScaleConfig
-from archloom.ui.state import AppState
+from weasellm.schema import ProxyScaleConfig
+from weasellm.ui.state import AppState
 
 PRESETS = {
     "llama": build_llama_preset,
@@ -75,7 +75,7 @@ def test_chunk_unchunk_parameters_counted_in_ledger(tmp_path: Path) -> None:
     inf = infer_shapes_and_ledger(resolved, dag)
     mod = _load(art.model_py, tmp_path, "photon_ledger")
     with torch.device("meta"):
-        model = mod.ArchLoomModel()
+        model = mod.WeaselLMModel()
     real = sum(p.numel() for p in model.parameters())
     assert inf.ledger.total_params == real
     # concat_proj: (k * d) -> d ; linear_split: d -> (k * d)
@@ -89,7 +89,7 @@ def test_yoco_cross_attention_stays_causal(tmp_path: Path) -> None:
     resolved, _, art = _build(bp)
     mod = _load(art.model_py, tmp_path, "yoco_causal")
     torch.manual_seed(0)
-    model = mod.ArchLoomModel().eval()
+    model = mod.WeaselLMModel().eval()
     x = torch.randint(0, resolved.global_config.vocab_size, (2, 16))
     with torch.no_grad():
         out = model(x)
@@ -115,7 +115,7 @@ def test_value_residual_works_with_chunked_cross_attention(tmp_path: Path) -> No
     resolved, _, art = _build(bp)
     mod = _load(art.model_py, tmp_path, "photon_vr")
     torch.manual_seed(0)
-    model = mod.ArchLoomModel()
+    model = mod.WeaselLMModel()
     x = torch.randint(0, resolved.global_config.vocab_size, (2, 16))
     logits, loss, _ = model(x, labels=x)
     loss.backward()
@@ -132,7 +132,7 @@ def test_mod_capacity_accepts_multi_input_repeat(tmp_path: Path) -> None:
     resolved, _, art = _build(bp)
     mod = _load(art.model_py, tmp_path, "yoco_mod")
     torch.manual_seed(0)
-    model = mod.ArchLoomModel()
+    model = mod.WeaselLMModel()
     x = torch.randint(0, resolved.global_config.vocab_size, (2, 16))
     logits, loss, _ = model(x, labels=x)
     loss.backward()
@@ -150,7 +150,7 @@ def test_mod_capacity_is_batch_independent(tmp_path: Path) -> None:
     resolved, _, art = _build(bp)
     mod = _load(art.model_py, tmp_path, "llama_mod")
     torch.manual_seed(0)
-    model = mod.ArchLoomModel().eval()
+    model = mod.WeaselLMModel().eval()
     x = torch.randint(0, resolved.global_config.vocab_size, (2, 16))
     with torch.no_grad():
         batched = model(x)
@@ -170,7 +170,7 @@ def test_moe_topk_clamped_to_num_experts(tmp_path: Path) -> None:
     inf = infer_shapes_and_ledger(resolved, dag)
     mod = _load(art.model_py, tmp_path, "moe_clamp")
     torch.manual_seed(0)
-    model = mod.ArchLoomModel()
+    model = mod.WeaselLMModel()
     x = torch.randint(0, resolved.global_config.vocab_size, (2, 8))
     logits, loss, _ = model(x, labels=x)
     assert torch.isfinite(loss) and torch.isfinite(logits).all()
@@ -199,7 +199,7 @@ def test_attention_mode_switch_rewires_ports(tmp_path: Path) -> None:
 
     resolved, _, art = _build(state.blueprint)
     mod = _load(art.model_py, tmp_path, "llama_cross")
-    model = mod.ArchLoomModel()
+    model = mod.WeaselLMModel()
     x = torch.randint(0, resolved.global_config.vocab_size, (2, 16))
     assert torch.isfinite(model(x, labels=x)[1])
 
@@ -247,7 +247,7 @@ def test_every_preset_trains_three_real_steps(tmp_path: Path) -> None:
         resolved, _, art = _build(_shrink(build()))
         mod = _load(art.model_py, tmp_path, f"train_{name}")
         torch.manual_seed(0)
-        model = mod.ArchLoomModel()
+        model = mod.WeaselLMModel()
         opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
         x = torch.randint(0, resolved.global_config.vocab_size, (2, 16))
         for _ in range(3):

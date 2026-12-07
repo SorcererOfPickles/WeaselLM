@@ -1,10 +1,16 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.pipcache/
 dist/
 build/
 *.spec
+# local screenshot / tour output (never commit binaries)
 tour_round_*/
 ui_round_*/
-archloom_export/
-archloom_ui_export/
+ui_eval*/
+ui_big*/
+*.png
+!docs/*.png
+weasellm_export/
+weasellm_ui_export/

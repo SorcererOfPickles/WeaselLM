@@ -5,13 +5,13 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from archloom.compiler.codegen import generate_pytorch
-from archloom.compiler.dag import analyze_dag
-from archloom.compiler.proxy_scale import build_proxy_blueprint, solve_analytical_baseline
-from archloom.compiler.resolve import resolve_blueprint
-from archloom.compiler.shape_infer import infer_shapes_and_ledger
-from archloom.main import export_blueprint
-from archloom.presets.llama import build_llama_preset
+from weasellm.compiler.codegen import generate_pytorch
+from weasellm.compiler.dag import analyze_dag
+from weasellm.compiler.proxy_scale import build_proxy_blueprint, solve_analytical_baseline
+from weasellm.compiler.resolve import resolve_blueprint
+from weasellm.compiler.shape_infer import infer_shapes_and_ledger
+from weasellm.main import export_blueprint
+from weasellm.presets.llama import build_llama_preset
 
 
 def test_m0_llama_full_pipeline() -> None:
@@ -32,7 +32,7 @@ def test_m0_llama_full_pipeline() -> None:
     artifacts = generate_pytorch(resolved.blueprint, dag)
     # Verify generated Python is syntactically valid
     ast.parse(artifacts.model_py)
-    assert "class ArchLoomModel(nn.Module):" in artifacts.model_py
+    assert "class WeaselLMModel(nn.Module):" in artifacts.model_py
     assert "class Subgraph_LlamaBlock(nn.Module):" in artifacts.model_py
     assert "--dry-run" in artifacts.model_py
 

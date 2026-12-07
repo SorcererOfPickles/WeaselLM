@@ -5,13 +5,13 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from archloom.compiler.codegen import generate_pytorch
-from archloom.compiler.dag import analyze_dag
-from archloom.compiler.resolve import resolve_blueprint
-from archloom.compiler.shape_infer import infer_shapes_and_ledger
-from archloom.main import export_blueprint
-from archloom.presets import build_looped_preset, build_photon_preset
-from archloom.schema import SymbolicDim
+from weasellm.compiler.codegen import generate_pytorch
+from weasellm.compiler.dag import analyze_dag
+from weasellm.compiler.resolve import resolve_blueprint
+from weasellm.compiler.shape_infer import infer_shapes_and_ledger
+from weasellm.main import export_blueprint
+from weasellm.presets import build_looped_preset, build_photon_preset
+from weasellm.schema import SymbolicDim
 
 
 def test_looped_preset_shared_weights() -> None:

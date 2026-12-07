@@ -9,12 +9,12 @@ from pathlib import Path
 
 import torch
 
-from archloom.compiler.codegen import generate_pytorch
-from archloom.compiler.dag import analyze_dag
-from archloom.compiler.proxy_scale import build_proxy_blueprint
-from archloom.compiler.shape_infer import infer_shapes_and_ledger
-from archloom.main import export_blueprint
-from archloom.presets import build_llama_preset, build_yoco_preset
+from weasellm.compiler.codegen import generate_pytorch
+from weasellm.compiler.dag import analyze_dag
+from weasellm.compiler.proxy_scale import build_proxy_blueprint
+from weasellm.compiler.shape_infer import infer_shapes_and_ledger
+from weasellm.main import export_blueprint
+from weasellm.presets import build_llama_preset, build_yoco_preset
 
 
 def _load(bp, tmp_path: Path, tag: str):
@@ -41,7 +41,7 @@ def test_mtp_adds_supervision_without_extra_params(tmp_path: Path) -> None:
     assert p_base == p_mtp, "MTP heads are tied to the embedding and must not add parameters"
 
     mod = _load(with_mtp, tmp_path, "mtp")
-    model = mod.ArchLoomModel()
+    model = mod.WeaselLMModel()
     x = torch.randint(0, with_mtp.global_config.vocab_size, (2, 16))
     _, total_loss, metrics = model(x, labels=x)
     assert total_loss.item() > metrics["ce_loss"].item(), "MTP auxiliary term must add to total loss"
@@ -65,7 +65,7 @@ def test_value_residual_and_softcap_render(tmp_path: Path) -> None:
     assert "cap * torch.tanh(scores / cap)" in art.model_py
 
     mod = _load(bp, tmp_path, "vr")
-    model = mod.ArchLoomModel()
+    model = mod.WeaselLMModel()
     x = torch.randint(0, bp.global_config.vocab_size, (2, 16))
     logits = model(x)
     assert torch.isfinite(logits).all()
@@ -79,7 +79,7 @@ def test_bitnet_ternary_linear(tmp_path: Path) -> None:
     art = generate_pytorch(bp, analyze_dag(bp))
     assert "self.lm_head = BitLinear(" in art.model_py
     mod = _load(bp, tmp_path, "bit")
-    model = mod.ArchLoomModel()
+    model = mod.WeaselLMModel()
     w = model.lm_head.weight
     assert w.dtype == torch.float32
     x = torch.randint(0, bp.global_config.vocab_size, (2, 8))
@@ -94,7 +94,7 @@ def test_mod_capacity_wraps_repeat(tmp_path: Path) -> None:
     art = generate_pytorch(bp, analyze_dag(bp))
     assert "MoDWrapper(" in art.model_py
     mod = _load(bp, tmp_path, "mod")
-    model = mod.ArchLoomModel()
+    model = mod.WeaselLMModel()
     x = torch.randint(0, bp.global_config.vocab_size, (2, 16))
     assert model(x).shape[-1] == bp.global_config.vocab_size
 

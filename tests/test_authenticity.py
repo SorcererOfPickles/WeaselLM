@@ -5,8 +5,8 @@ from __future__ import annotations
 import subprocess
 import sys
 
-from archloom.main import export_blueprint
-from archloom.presets import build_llama_preset, build_moe_preset
+from weasellm.main import export_blueprint
+from weasellm.presets import build_llama_preset, build_moe_preset
 
 
 def _dry_run(tmp_path, bp) -> subprocess.CompletedProcess:
@@ -22,7 +22,7 @@ def _dry_run(tmp_path, bp) -> subprocess.CompletedProcess:
 
 def test_l3_attention_uses_true_gqa_kv_dim() -> None:
     bp = build_llama_preset()
-    from archloom.ui.state import AppState
+    from weasellm.ui.state import AppState
 
     state = AppState()
     state.blueprint = bp
@@ -32,7 +32,7 @@ def test_l3_attention_uses_true_gqa_kv_dim() -> None:
     k_proj = next(n for n in l3.nodes if n.id == "k_proj")
     v_proj = next(n for n in l3.nodes if n.id == "v_proj")
 
-    from archloom.compiler.resolve import resolve_blueprint
+    from weasellm.compiler.resolve import resolve_blueprint
 
     resolved = resolve_blueprint(state.blueprint).blueprint.l3_graphs["attn"]
     rk = next(n for n in resolved.nodes if n.id == "k_proj")
@@ -60,7 +60,7 @@ def test_moe_shared_expert_with_sigmoid_gate_runs(tmp_path) -> None:
 
 def test_wrangle_gated_formula_runs(tmp_path) -> None:
     bp = build_llama_preset()
-    from archloom.ui.state import AppState
+    from weasellm.ui.state import AppState
 
     state = AppState()
     state.blueprint = bp

@@ -1,0 +1,120 @@
+"""Variable resolution ($var) for FullConfig and ProxyConfig."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from weasellm.schema import ArchBlueprint, LintDiagnostic, NodeDef, ParamValue
+
+
+@dataclass
+class ResolvedBlueprint:
+    """Blueprint with all $var references resolved to concrete scalar values."""
+
+    blueprint: ArchBlueprint
+    diagnostics: list[LintDiagnostic]
+
+
+def resolve_param(value: ParamValue, var_pool: dict[str, ParamValue]) -> ParamValue:
+    """Resolve a single parameter value against the config variable pool."""
+    if isinstance(value, str) and value.startswith("$"):
+        key = value[1:]
+        if key not in var_pool:
+            raise KeyError(f"Undefined config variable: {value}")
+        return var_pool[key]
+    return value
+
+
+def _resolve_nodes(
+    nodes: list[NodeDef],
+    var_pool: dict[str, ParamValue],
+    diagnostics: list[LintDiagnostic],
+    subgraph_id: str | None = None,
+    proxy: bool = False,
+    layer_ratio: float = 1.0,
+) -> None:
+    for node in nodes:
+        resolved_params: dict[str, ParamValue] = {}
+        for k, v in node.params.items():
+            try:
+                resolved_params[k] = resolve_param(v, var_pool)
+            except KeyError as exc:
+                diagnostics.append(
+                    LintDiagnostic(
+                        node_id=node.id,
+                        subgraph_id=subgraph_id,
+                        level="error",
+                        message=str(exc),
+                    )
+                )
+                resolved_params[k] = v
+
+        if proxy and node.type == "Repeat" and bool(resolved_params.get("scalable", True)):
+            times = resolved_params.get("times", 1)
+            if isinstance(times, (int, float)) and not isinstance(times, bool):
+                resolved_params["times"] = max(1, round(int(times) * layer_ratio))
+
+        node.params = resolved_params
+
+
+def resolve_blueprint(blueprint: ArchBlueprint, proxy: bool = False) -> ResolvedBlueprint:
+    """Resolve all '$var' parameter references in a blueprint (Full or Proxy mode)."""
+    bp = blueprint.model_copy(deep=True)
+    gc = bp.global_config
+    ps = gc.proxy_scale
+
+    var_pool: dict[str, ParamValue] = {
+        "vocab_size": ps.vocab_size if proxy else gc.vocab_size,
+        "d_model": ps.d_model if proxy else gc.d_model,
+        "n_heads": ps.n_heads if proxy else gc.n_heads,
+        "n_kv_heads": ps.n_kv_heads if proxy else gc.n_kv_heads,
+        "n_layers": gc.n_layers,
+        "max_seq_len": gc.max_seq_len,
+        "aux_loss_coef": gc.aux_loss_coef,
+    }
+
+    if proxy:
+        gc.vocab_size = ps.vocab_size
+        gc.d_model = ps.d_model
+        gc.n_heads = ps.n_heads
+        gc.n_kv_heads = ps.n_kv_heads
+
+    # Derived dims so blueprints never hardcode GQA widths
+    _d = int(var_pool["d_model"])
+    _h = max(1, int(var_pool["n_heads"]))
+    _kvh = max(1, int(var_pool["n_kv_heads"]))
+    var_pool["head_dim"] = _d // _h
+    var_pool["kv_dim"] = _kvh * (_d // _h)
+
+    diagnostics: list[LintDiagnostic] = []
+
+    for sg_id, sg in bp.subgraphs.items():
+        _resolve_nodes(
+            sg.nodes,
+            var_pool,
+            diagnostics,
+            subgraph_id=sg_id,
+            proxy=proxy,
+            layer_ratio=ps.layer_ratio,
+        )
+
+    for l3_id, l3_sg in bp.l3_graphs.items():
+        _resolve_nodes(
+            l3_sg.nodes,
+            var_pool,
+            diagnostics,
+            subgraph_id=f"L3:{l3_id}",
+            proxy=proxy,
+            layer_ratio=ps.layer_ratio,
+        )
+
+    _resolve_nodes(
+        bp.graph.nodes,
+        var_pool,
+        diagnostics,
+        subgraph_id=None,
+        proxy=proxy,
+        layer_ratio=ps.layer_ratio,
+    )
+
+    return ResolvedBlueprint(blueprint=bp, diagnostics=diagnostics)
