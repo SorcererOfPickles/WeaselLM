@@ -74,20 +74,20 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                         pass
 
                 with dpg.child_window(tag="right_panel", height=-1, border=False):
-                with dpg.child_window(tag="inspector_container", height=210):
-                    pass
-                with dpg.child_window(tag="ledger_container", height=285):
-                    pass
-                with dpg.child_window(tag="plot_container", height=180):
-                    with dpg.plot(label="风洞误差曲线" if state.plain_mode else "Wind-Tunnel Loss", tag="wt_plot", height=-1, width=-1):
-                        dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast)
-                        dpg.add_plot_axis(dpg.mvXAxis, label="训练步数" if state.plain_mode else "Step", tag="wt_x_axis")
-                        with dpg.plot_axis(dpg.mvYAxis, label="误差值" if state.plain_mode else "Loss", tag="wt_y_axis"):
-                            dpg.add_line_series([], [], label="当前模型" if state.plain_mode else "Proxy", tag="wt_proxy_series")
-                            dpg.add_line_series([], [], label="基准模型" if state.plain_mode else "LlamaBaseline", tag="wt_base_series")
-                with dpg.child_window(tag="log_container", height=-1):
-                    dpg.add_text("运行日志" if state.plain_mode else "Subprocess Log", tag="log_title", color=(180, 180, 180))
-                    dpg.add_text(state.last_log, tag="log_text", wrap=360)
+                    with dpg.child_window(tag="inspector_container", height=210):
+                        pass
+                    with dpg.child_window(tag="ledger_container", height=285):
+                        pass
+                    with dpg.child_window(tag="plot_container", height=180):
+                        with dpg.plot(label="风洞误差曲线" if state.plain_mode else "Wind-Tunnel Loss", tag="wt_plot", height=-1, width=-1):
+                            dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast)
+                            dpg.add_plot_axis(dpg.mvXAxis, label="训练步数" if state.plain_mode else "Step", tag="wt_x_axis")
+                            with dpg.plot_axis(dpg.mvYAxis, label="误差值" if state.plain_mode else "Loss", tag="wt_y_axis"):
+                                dpg.add_line_series([], [], label="当前模型" if state.plain_mode else "Proxy", tag="wt_proxy_series")
+                                dpg.add_line_series([], [], label="基准模型" if state.plain_mode else "LlamaBaseline", tag="wt_base_series")
+                    with dpg.child_window(tag="log_container", height=-1):
+                        dpg.add_text("运行日志" if state.plain_mode else "Subprocess Log", tag="log_title", color=(180, 180, 180))
+                        dpg.add_text(state.last_log, tag="log_text", wrap=360)
 
     def _select_layer(l_idx: int) -> None:
         state.selected_layer = l_idx
