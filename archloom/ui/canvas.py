@@ -6,10 +6,43 @@ from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
-from archloom.registry.nodes import resolve_node_ports
-from archloom.schema import ArchBlueprint, SymbolicDim, TensorShape
+from archloom.registry.nodes import NODE_REGISTRY, resolve_node_ports
+from archloom.schema import ArchBlueprint, NodeType, SymbolicDim, TensorShape
 from archloom.ui.state import AppState
 from archloom.ui.theme import get_node_theme, get_soft_grid_theme
+
+_LIVE_EDITOR_ID: int | str | None = None
+_LIVE_NODE_TAGS: dict[str, tuple[int | str, float]] = {}
+_LIVE_TAG_TO_NODE_ID: dict[int | str, str] = {}
+_LIVE_GRAPH_KEY: str | None = None
+
+
+def sync_node_positions(blueprint: ArchBlueprint) -> None:
+    """Persist dragged node positions back into blueprint before re-rendering/zooming."""
+    if _LIVE_GRAPH_KEY is None or not _LIVE_NODE_TAGS:
+        return
+    if _LIVE_GRAPH_KEY == "root":
+        nodes = blueprint.graph.nodes
+    elif _LIVE_GRAPH_KEY.startswith("L3:"):
+        sg = blueprint.l3_graphs.get(_LIVE_GRAPH_KEY[3:])
+        nodes = sg.nodes if sg else []
+    else:
+        sg = blueprint.subgraphs.get(_LIVE_GRAPH_KEY)
+        nodes = sg.nodes if sg else []
+    node_map = {n.id: n for n in nodes}
+    for nid, (tag, z) in list(_LIVE_NODE_TAGS.items()):
+        if nid in node_map and dpg.does_item_exist(tag):
+            pos = dpg.get_item_pos(tag)
+            if pos and z > 0:
+                node_map[nid].position = (round(pos[0] / z, 1), round(pos[1] / z, 1))
+
+
+def get_selected_node_ids() -> list[str]:
+    """Return node_ids currently selected in the active dpg.node_editor."""
+    if _LIVE_EDITOR_ID is None or not dpg.does_item_exist(_LIVE_EDITOR_ID):
+        return []
+    selected = dpg.get_selected_nodes(_LIVE_EDITOR_ID) or []
+    return [_LIVE_TAG_TO_NODE_ID[t] for t in selected if t in _LIVE_TAG_TO_NODE_ID]
 
 _PLAIN_PORT_NAMES: dict[str, str] = {
     "x": "输入",
@@ -93,8 +126,19 @@ def render_node_canvas(
     on_graph_change: Callable[[], None] | None = None,
     on_jump_subgraph: Callable[[str], None] | None = None,
     zoom: float = 1.0,
+    on_add_node: Callable[[NodeType], None] | None = None,
+    on_delete_selected: Callable[[], None] | None = None,
+    on_undo: Callable[[], None] | None = None,
+    on_redo: Callable[[], None] | None = None,
 ) -> None:
     """Populate a dpg.node_editor with left-to-right flow, soft grid, and Plain/Geek mode."""
+    global _LIVE_EDITOR_ID, _LIVE_GRAPH_KEY
+    sync_node_positions(blueprint)
+    _LIVE_NODE_TAGS.clear()
+    _LIVE_TAG_TO_NODE_ID.clear()
+    _LIVE_EDITOR_ID = None
+    _LIVE_GRAPH_KEY = graph_key
+
     dpg.delete_item(parent_tag, children_only=True)
     plain_mode = state.plain_mode if state is not None else True
 
@@ -212,6 +256,8 @@ def render_node_canvas(
                     label = plain if plain_mode else f"{plain} ({node.type})"
 
             with dpg.node(label=label, pos=[int(nx * zoom), int(ny * zoom)]) as nid_tag:
+                _LIVE_NODE_TAGS[node.id] = (nid_tag, zoom)
+                _LIVE_TAG_TO_NODE_ID[nid_tag] = node.id
                 dpg.bind_item_theme(nid_tag, get_node_theme(node.type))
                 if on_jump_subgraph is not None:
                     if node.type == "Repeat":
@@ -287,3 +333,23 @@ def render_node_canvas(
             if src_id is not None and dst_id is not None:
                 lid = dpg.add_node_link(src_id, dst_id, parent=editor_id)
                 link_to_edge_id[lid] = edge.id
+
+    _LIVE_EDITOR_ID = editor_id
+
+    # Right-click context menu on the node editor
+    is_l3 = graph_key.startswith("L3:")
+    with dpg.popup(editor_id, mousebutton=dpg.mvMouseButton_Right):
+        if on_add_node is not None:
+            with dpg.menu(label="添加节点" if plain_mode else "Add Node"):
+                for nt, spec in NODE_REGISTRY.items():
+                    is_l3_only = spec.category.startswith("L3_")
+                    if (is_l3 and (is_l3_only or nt == "Linear")) or (not is_l3 and not is_l3_only):
+                        lbl = _PLAIN_NAMES.get(nt, nt) if plain_mode else nt
+                        dpg.add_menu_item(label=lbl, user_data=nt, callback=lambda s, a, u: on_add_node(u))
+        if on_delete_selected is not None:
+            dpg.add_menu_item(label="删除选中节点 (Delete)" if plain_mode else "Delete Selected (Del)", callback=lambda: on_delete_selected())
+        dpg.add_separator()
+        if on_undo is not None:
+            dpg.add_menu_item(label="撤销" if plain_mode else "Undo", callback=lambda: on_undo())
+        if on_redo is not None:
+            dpg.add_menu_item(label="重做" if plain_mode else "Redo", callback=lambda: on_redo())

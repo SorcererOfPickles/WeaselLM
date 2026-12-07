@@ -9,7 +9,7 @@ import dearpygui.dearpygui as dpg
 
 from archloom.registry.nodes import NODE_REGISTRY
 from archloom.schema import NodeType
-from archloom.ui.canvas import render_node_canvas
+from archloom.ui.canvas import get_selected_node_ids, render_node_canvas, sync_node_positions
 from archloom.ui.diagram import render_2d_diagram, render_module_internals
 from archloom.ui.inspector import render_inspector_panel
 from archloom.ui.ledger import render_ledger_panel
@@ -257,6 +257,13 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.add_mouse_wheel_handler(callback=_on_mouse_wheel)
         dpg.add_key_press_handler(dpg.mvKey_U, callback=lambda: _dive_up())
         dpg.add_key_press_handler(dpg.mvKey_Back, callback=lambda: _dive_up())
+        dpg.add_key_press_handler(dpg.mvKey_Delete, callback=lambda: _delete_selected())
+
+    def _delete_selected() -> None:
+        ids = get_selected_node_ids()
+        if ids and state.delete_nodes(ids) > 0:
+            zoom_state["refresh_all"] = True
+            dpg.set_value("log_text", state.last_log)
 
     def _dive_up() -> None:
         if state.dive_up():

@@ -272,6 +272,25 @@ class AppState:
         self.last_log = f"Added node: {nid} ({node_type})"
         return nid
 
+    def delete_nodes(self, node_ids: list[str]) -> int:
+        if not node_ids:
+            return 0
+        self.history.push(self.blueprint)
+        g = self._active_graph_obj()
+        target_set = set(node_ids)
+        before = len(g.nodes)
+        g.nodes = [n for n in g.nodes if n.id not in target_set]
+        g.edges = [
+            e
+            for e in g.edges
+            if e.source.split(":", 1)[0] not in target_set and e.target.split(":", 1)[0] not in target_set
+        ]
+        removed = before - len(g.nodes)
+        if removed > 0:
+            self.recompute()
+            self.last_log = f"已删除 {removed} 个节点" if self.plain_mode else f"Deleted {removed} node(s)"
+        return removed
+
     def add_edge(self, source: str, target: str) -> str:
         self.history.push(self.blueprint)
         g = self._active_graph_obj()
