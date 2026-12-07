@@ -1,6 +1,6 @@
-# ArchLoom
+# WeaselLM
 
-**ArchLoom** is a native desktop CAD & zero-runtime PyTorch compiler for LLM architecture ablation and prototyping (Python + DearPyGui, zero browser/WebView).
+**WeaselLM** is a native desktop CAD & zero-runtime PyTorch compiler for LLM architecture ablation and prototyping (Python + DearPyGui, zero browser/WebView).
 
 ## Key Features
 - **4-Level Houdini-Style Dive-Inside Canvas**:

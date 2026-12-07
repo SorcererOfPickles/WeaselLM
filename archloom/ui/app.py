@@ -47,7 +47,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags: dict[str, int | str] = {}
     zoom_state = {"value": 1.0, "dirty": False, "refresh_all": False}
 
-    with dpg.window(tag="main_window", label="ArchLoom Studio (v0.4.0)"):
+    with dpg.window(tag="main_window", label="WeaselLM Studio (v0.4.0)"):
         with dpg.menu_bar():
             with dpg.menu(label="文件" if state.plain_mode else "File", tag="menu_file"):
                 dpg.add_menu_item(label="新建空白模型", callback=lambda: _new_blank())
@@ -706,7 +706,7 @@ def launch_app() -> None:
     zoom_state = tags["zoom_state"]
     render_view = tags["render_view"]
     refresh_all = tags["refresh_all"]
-    dpg.create_viewport(title="ArchLoom - Native LLM Architecture CAD", width=1360, height=820)
+    dpg.create_viewport(title="WeaselLM - Native LLM Architecture CAD", width=1360, height=820)
     dpg.setup_dearpygui()
     dpg.show_viewport()
     dpg.set_primary_window("main_window", True)

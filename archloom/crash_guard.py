@@ -38,7 +38,7 @@ def cleanup_worker_processes() -> None:
 def _show_native_error_box(msg: str) -> None:
     if sys.platform == "win32":
         try:
-            ctypes.windll.user32.MessageBoxW(0, msg, "ArchLoom Error", 0x10)
+            ctypes.windll.user32.MessageBoxW(0, msg, "WeaselLM Error", 0x10)
         except Exception:
             pass
 

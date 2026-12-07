@@ -165,7 +165,7 @@ def main() -> None:
             export_blueprint(bp, args.out, make_zip=args.zip)
         except ValueError as exc:
             raise SystemExit(f"archloom: {exc}")
-    elif args.command == "ui":
+    elif args.command in ("ui", None):
         from archloom.crash_guard import install_crash_guard
         from archloom.logging_setup import setup_logging
         from archloom.ui.app import launch_app
