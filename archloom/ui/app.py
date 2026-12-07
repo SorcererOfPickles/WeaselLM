@@ -64,7 +64,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             with dpg.menu(label="操作" if state.plain_mode else "Actions", tag="menu_actions"):
                 dpg.add_menu_item(label="Export & Run --dry-run (Subprocess)", callback=lambda: _run_dry_run())
                 dpg.add_menu_item(label="Run Wind Tunnel (2-Seed Synthetic)", callback=lambda: _start_wind_tunnel())
-            dpg.add_spacer(width=820)
+            dpg.add_spacer(tag="toolbar_spacer", width=950)
             btn_wt = dpg.add_button(label="启动风洞测试", tag="btn_wind_tunnel", callback=lambda: _toggle_wind_tunnel())
             dpg.bind_item_theme(btn_wt, get_primary_button_theme())
             dpg.add_button(label="导出代码", tag="btn_dry_run", callback=lambda: _run_dry_run())

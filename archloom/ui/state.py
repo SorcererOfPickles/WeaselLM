@@ -215,11 +215,70 @@ class AppState:
             idx += 1
             new_id = f"{sg_id}_L{self.selected_layer}_{idx}"
         self.blueprint.subgraphs[new_id] = self.blueprint.subgraphs[sg_id].model_copy(deep=True)
+
+        # Actually split the Repeat node in root graph so modifying new_id affects compiled model & ledger
+        n_layers = max(1, self.blueprint.global_config.n_layers)
+        start = 0
+        target_node = None
+        local_offset = 1
+        total_times = 1
+        for node in self.blueprint.graph.nodes:
+            if node.type != "Repeat":
+                continue
+            raw = node.params.get("times", n_layers)
+            times = max(1, n_layers if raw == "$n_layers" else int(raw))
+            if str(node.params.get("subgraph", "")) == sg_id and start < self.selected_layer <= start + times:
+                target_node = node
+                local_offset = self.selected_layer - start
+                total_times = times
+                break
+            start += times
+
+        if target_node is not None and total_times > 1:
+            tid = target_node.id
+            in_edge = next((e for e in self.blueprint.graph.edges if e.target.startswith(f"{tid}:")), None)
+            out_edge = next((e for e in self.blueprint.graph.edges if e.source.startswith(f"{tid}:")), None)
+            if in_edge is not None and out_edge is not None:
+                chain_nodes: list[NodeDef] = []
+                base_params = dict(target_node.params)
+                if local_offset > 1:
+                    p_pre = dict(base_params)
+                    p_pre["times"] = local_offset - 1
+                    chain_nodes.append(NodeDef(id=f"{tid}_pre_{self.selected_layer}", type="Repeat", params=p_pre, position=target_node.position))
+                p_cur = dict(base_params)
+                p_cur["times"] = 1
+                p_cur["subgraph"] = new_id
+                p_cur["share_weights"] = False
+                cur_nid = f"{tid}_u_{self.selected_layer}"
+                chain_nodes.append(NodeDef(id=cur_nid, type="Repeat", params=p_cur, position=target_node.position))
+                if local_offset < total_times:
+                    p_post = dict(base_params)
+                    p_post["times"] = total_times - local_offset
+                    chain_nodes.append(NodeDef(id=f"{tid}_post_{self.selected_layer}", type="Repeat", params=p_post, position=target_node.position))
+
+                new_nodes = []
+                for n in self.blueprint.graph.nodes:
+                    if n.id == tid:
+                        new_nodes.extend(chain_nodes)
+                    else:
+                        new_nodes.append(n)
+                self.blueprint.graph.nodes = new_nodes
+
+                new_edges = [e for e in self.blueprint.graph.edges if e.id not in (in_edge.id, out_edge.id)]
+                prev_src = in_edge.source
+                for ci, cn in enumerate(chain_nodes):
+                    new_edges.append(EdgeDef(id=f"{tid}_ue_{self.selected_layer}_{ci}", **{"from": prev_src, "to": f"{cn.id}:x"}))
+                    prev_src = f"{cn.id}:out"
+                new_edges.append(EdgeDef(id=out_edge.id, **{"from": prev_src, "to": out_edge.target}))
+                self.blueprint.graph.edges = new_edges
+        elif target_node is not None and total_times == 1:
+            target_node.params["subgraph"] = new_id
+
         if self.nav_stack and self.nav_stack[-1][0] == "L1":
             self.nav_stack[-1] = ("L1", new_id)
             self.active_graph = new_id
         self.recompute()
-        self.last_log = f"Made unique copy: {new_id}"
+        self.last_log = f"已独立定制第 {self.selected_layer} 层: {new_id}"
         return new_id
 
     def reset_blank(self) -> None:
