@@ -270,8 +270,6 @@ def render_node_canvas(
                         with dpg.item_handler_registry() as ihr:
                             dpg.add_item_double_clicked_handler(user_data=node.id, callback=lambda s, a, u: on_jump_subgraph(u))
                         dpg.bind_item_handler_registry(nid_tag, ihr)
-                        with dpg.tooltip(nid_tag):
-                            dpg.add_text("双击或点击下方按钮进入内部" if plain_mode else "Double-click or click button to Dive Inside")
 
                 if plain_mode:
                     desc = _PLAIN_DESCS.get(node.type, "")
@@ -298,11 +296,13 @@ def render_node_canvas(
                 if on_jump_subgraph is not None and not graph_key.startswith("L3:"):
                     if node.type in ("Attention", "MoE", "SwiGLU"):
                         with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Static):
-                            dpg.add_button(
+                            btn_dive = dpg.add_button(
                                 label="查看内部 ->" if plain_mode else "Level 2 ->",
                                 user_data=node.id,
                                 callback=lambda s, a, u: on_jump_subgraph(u),
                             )
+                            with dpg.tooltip(btn_dive):
+                                dpg.add_text("点击或双击节点进入内部" if plain_mode else "Click or double-click to Dive Inside")
 
         max_x = max((n.position[0] for n in nodes), default=550.0)
         if graph_key == "root" and len(nodes) <= 5:
