@@ -1,0 +1,400 @@
+"""Application state and subprocess runner for ArchLoom UI (never imports torch)."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+from archloom.compiler.dag import CompiledDAG, analyze_dag
+from archloom.compiler.proxy_scale import BaselineSpec, build_proxy_blueprint, solve_analytical_baseline
+from archloom.compiler.resolve import resolve_blueprint
+from archloom.compiler.shape_infer import InferenceResult, infer_shapes_and_ledger
+from archloom.presets import build_llama_preset, build_looped_preset, build_moe_preset, build_photon_preset
+from archloom.registry.nodes import NODE_REGISTRY
+from archloom.schema import ArchBlueprint, EdgeDef, NodeDef, NodeType
+from archloom.ui.history import UndoRedoStack
+
+
+class AppState:
+    def __init__(self) -> None:
+        self.blueprint: ArchBlueprint = build_llama_preset()
+        self.active_graph: str = "diagram"
+        self.nav_stack: list[tuple[str, str]] = [("L0", "模型总览")]
+        self.plain_mode: bool = True
+        self.selected_layer: int = 1
+        self.bridges: list[tuple[int, int]] = []
+        self.history = UndoRedoStack()
+        self.dag_full: CompiledDAG | None = None
+        self.inf_full: InferenceResult | None = None
+        self.inf_proxy: InferenceResult | None = None
+        self.baseline: BaselineSpec | None = None
+        self.last_log: str = "Ready."
+        self.bench_proc: subprocess.Popen[str] | None = None
+        self.bench_log_path: Path | None = None
+        self.proxy_steps: list[float] = []
+        self.proxy_losses: list[float] = []
+        self.base_steps: list[float] = []
+        self.base_losses: list[float] = []
+        self.recompute()
+
+    def load_preset(self, name: str) -> None:
+        presets = {
+            "llama": build_llama_preset,
+            "looped": build_looped_preset,
+            "moe": build_moe_preset,
+            "photon": build_photon_preset,
+        }
+        if name in presets:
+            self.history.push(self.blueprint)
+            self.blueprint = presets[name]()
+            self.active_graph = "diagram"
+            self.nav_stack = [("L0", "模型总览")]
+            self.recompute()
+            self.last_log = f"Loaded preset: {name}"
+
+    def dive_into(self, level_type: str, target_id: str) -> None:
+        self.nav_stack.append((level_type, target_id))
+        if level_type == "L1":
+            self.active_graph = target_id
+        elif level_type == "L2":
+            self.active_graph = f"L2:{target_id}"
+        elif level_type == "L3":
+            self.ensure_l3_graph(target_id)
+            self.active_graph = f"L3:{target_id}"
+        self.last_log = f"Dived into {level_type}:{target_id}"
+
+    def ensure_l3_graph(self, module_id: str) -> None:
+        from archloom.schema import SubgraphDef
+
+        if module_id in self.blueprint.l3_graphs:
+            return
+
+        # Detect module type from current L1 subgraph
+        mod_type = "Attention"
+        sg_id = self.nav_stack[-2][1] if len(self.nav_stack) >= 2 else "llama_block"
+        sg = self.blueprint.subgraphs.get(sg_id)
+        if sg is not None:
+            found = next((n for n in sg.nodes if n.id == module_id), None)
+            if found is not None:
+                mod_type = found.type
+
+        if mod_type == "SwiGLU" or module_id == "ffn":
+            self.blueprint.l3_graphs[module_id] = SubgraphDef(
+                inputs=["x"],
+                outputs=["out"],
+                nodes=[
+                    NodeDef(id="gate_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(180.0, 60.0)),
+                    NodeDef(id="silu", type="Activation", params={"fn": "silu"}, position=(440.0, 60.0)),
+                    NodeDef(id="up_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(180.0, 280.0)),
+                    NodeDef(id="mul", type="MathOp", params={"op": "mul"}, position=(680.0, 170.0)),
+                    NodeDef(
+                        id="wrangle_1",
+                        type="TensorWrangle",
+                        params={
+                            "label": "自定义张量算子 (Wrangle)",
+                            "inputs": ["x"],
+                            "outputs": ["out"],
+                            "init_code": "self.lam = nn.Parameter(torch.tensor(1.0))",
+                            "forward_code": "out = self.lam * x",
+                            "output_shapes": {"out": "same_as(x)"},
+                        },
+                        position=(920.0, 170.0),
+                    ),
+                    NodeDef(id="down_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(1180.0, 170.0)),
+                ],
+                edges=[
+                    EdgeDef(id="l3_f1", **{"from": "in:x", "to": "gate_proj:x"}),
+                    EdgeDef(id="l3_f2", **{"from": "gate_proj:out", "to": "silu:x"}),
+                    EdgeDef(id="l3_f3", **{"from": "in:x", "to": "up_proj:x"}),
+                    EdgeDef(id="l3_f4", **{"from": "silu:out", "to": "mul:a"}),
+                    EdgeDef(id="l3_f5", **{"from": "up_proj:out", "to": "mul:b"}),
+                    EdgeDef(id="l3_f6", **{"from": "mul:out", "to": "wrangle_1:x"}),
+                    EdgeDef(id="l3_f7", **{"from": "wrangle_1:out", "to": "down_proj:x"}),
+                    EdgeDef(id="l3_f8", **{"from": "down_proj:out", "to": "out:out"}),
+                ],
+            )
+            return
+
+        # Default L3 VOP graph for Attention
+        self.blueprint.l3_graphs[module_id] = SubgraphDef(
+            inputs=["x"],
+            outputs=["out"],
+            nodes=[
+                NodeDef(id="q_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(180.0, 40.0)),
+                NodeDef(id="k_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(180.0, 220.0)),
+                NodeDef(id="v_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(180.0, 400.0)),
+                NodeDef(id="sdpa", type="SDPA_Core", params={"mask_type": "causal", "window_size": 512, "scale": 0.0}, position=(460.0, 220.0)),
+                NodeDef(
+                    id="wrangle_1",
+                    type="TensorWrangle",
+                    params={
+                        "label": "自定义张量算子 (Wrangle)",
+                        "inputs": ["x"],
+                        "outputs": ["out"],
+                        "init_code": "self.lam = nn.Parameter(torch.tensor(1.0))",
+                        "forward_code": "out = self.lam * x",
+                        "output_shapes": {"out": "same_as(x)"},
+                    },
+                    position=(740.0, 220.0),
+                ),
+                NodeDef(id="o_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(1020.0, 220.0)),
+            ],
+            edges=[
+                EdgeDef(id="l3_e1", **{"from": "in:x", "to": "q_proj:x"}),
+                EdgeDef(id="l3_e2", **{"from": "in:x", "to": "k_proj:x"}),
+                EdgeDef(id="l3_e3", **{"from": "in:x", "to": "v_proj:x"}),
+                EdgeDef(id="l3_e4", **{"from": "q_proj:out", "to": "sdpa:q"}),
+                EdgeDef(id="l3_e5", **{"from": "k_proj:out", "to": "sdpa:k"}),
+                EdgeDef(id="l3_e6", **{"from": "v_proj:out", "to": "sdpa:v"}),
+                EdgeDef(id="l3_e7", **{"from": "sdpa:out", "to": "wrangle_1:x"}),
+                EdgeDef(id="l3_e8", **{"from": "wrangle_1:out", "to": "o_proj:x"}),
+                EdgeDef(id="l3_e9", **{"from": "o_proj:out", "to": "out:out"}),
+            ],
+        )
+
+    def dive_up(self) -> bool:
+        if len(self.nav_stack) <= 1:
+            return False
+        self.nav_stack.pop()
+        top_lvl, top_id = self.nav_stack[-1]
+        if top_lvl == "L0":
+            self.active_graph = "diagram"
+        elif top_lvl == "L1":
+            self.active_graph = top_id
+        else:
+            self.active_graph = f"{top_lvl}:{top_id}"
+        return True
+
+    def jump_to_crumb(self, idx: int) -> None:
+        if 0 <= idx < len(self.nav_stack):
+            self.nav_stack = self.nav_stack[: idx + 1]
+            top_lvl, top_id = self.nav_stack[-1]
+            if top_lvl == "L0":
+                self.active_graph = "diagram"
+            elif top_lvl == "L1":
+                self.active_graph = top_id
+            else:
+                self.active_graph = f"{top_lvl}:{top_id}"
+
+    def make_unique_subgraph(self, sg_id: str) -> str:
+        if sg_id not in self.blueprint.subgraphs:
+            return sg_id
+        self.history.push(self.blueprint)
+        new_id = f"{sg_id}_L{self.selected_layer}"
+        idx = 1
+        while new_id in self.blueprint.subgraphs:
+            idx += 1
+            new_id = f"{sg_id}_L{self.selected_layer}_{idx}"
+        self.blueprint.subgraphs[new_id] = self.blueprint.subgraphs[sg_id].model_copy(deep=True)
+        if self.nav_stack and self.nav_stack[-1][0] == "L1":
+            self.nav_stack[-1] = ("L1", new_id)
+            self.active_graph = new_id
+        self.recompute()
+        self.last_log = f"Made unique copy: {new_id}"
+        return new_id
+
+    def reset_blank(self) -> None:
+        from archloom.schema import ArchMeta, GraphDef
+
+        self.history.push(self.blueprint)
+        self.blueprint = ArchBlueprint(
+            meta=ArchMeta(name="Blank Model", description="Custom architecture from scratch."),
+            graph=GraphDef(nodes=[], edges=[]),
+        )
+        self.active_graph = "root"
+        self.recompute()
+        self.last_log = "Created blank model (switch to Root Graph to add nodes)"
+
+    def toggle_bridge(self, from_layer: int, to_layer: int) -> None:
+        pair = (from_layer, to_layer)
+        if pair in self.bridges:
+            self.bridges.remove(pair)
+            self.last_log = f"Removed bridge L{from_layer} -> L{to_layer}"
+        else:
+            self.bridges.append(pair)
+            self.last_log = f"Added Cross-Layer Bridge L{from_layer} -> L{to_layer}"
+
+    def set_block_attention_mode(self, mask_type: str) -> None:
+        self.history.push(self.blueprint)
+        for sg in self.blueprint.subgraphs.values():
+            for n in sg.nodes:
+                if n.type == "Attention":
+                    n.params["mask_type"] = mask_type
+        self.recompute()
+        self.last_log = f"Switched Attention to {mask_type}"
+
+    def set_block_ffn_type(self, ffn_type: str) -> None:
+        self.history.push(self.blueprint)
+        for sg in self.blueprint.subgraphs.values():
+            for n in sg.nodes:
+                if n.id == "ffn" or n.type in ("SwiGLU", "MoE"):
+                    if ffn_type == "MoE":
+                        n.type = "MoE"
+                        n.params = {"dim": "$d_model", "num_experts": 8, "top_k": 2, "mult": 2.6667}
+                    else:
+                        n.type = "SwiGLU"
+                        n.params = {"dim": "$d_model", "mult": 2.6667}
+        self.recompute()
+        self.last_log = f"Switched FFN to {ffn_type}"
+
+    def _active_graph_obj(self):
+        if self.active_graph in ("root", "diagram"):
+            return self.blueprint.graph
+        if self.active_graph.startswith("L3:"):
+            return self.blueprint.l3_graphs[self.active_graph[3:]]
+        return self.blueprint.subgraphs[self.active_graph]
+
+    def add_node(self, node_type: NodeType, pos: tuple[float, float] = (320.0, 240.0)) -> str:
+        self.history.push(self.blueprint)
+        g = self._active_graph_obj()
+        existing = {n.id for n in g.nodes}
+        idx = 1
+        while f"{node_type.lower()}_{idx}" in existing:
+            idx += 1
+        nid = f"{node_type.lower()}_{idx}"
+        spec = NODE_REGISTRY[node_type]
+        g.nodes.append(NodeDef(id=nid, type=node_type, params=dict(spec.default_params), position=pos))
+        self.recompute()
+        self.last_log = f"Added node: {nid} ({node_type})"
+        return nid
+
+    def add_edge(self, source: str, target: str) -> str:
+        self.history.push(self.blueprint)
+        g = self._active_graph_obj()
+        existing = {e.id for e in g.edges}
+        idx = len(g.edges) + 1
+        while f"e_{idx}" in existing:
+            idx += 1
+        eid = f"e_{idx}"
+        g.edges.append(EdgeDef(id=eid, **{"from": source, "to": target}))
+        self.recompute()
+        self.last_log = f"Linked: {source} -> {target}"
+        return eid
+
+    def delete_edge(self, edge_id: str) -> None:
+        self.history.push(self.blueprint)
+        g = self._active_graph_obj()
+        g.edges = [e for e in g.edges if e.id != edge_id]
+        self.recompute()
+        self.last_log = f"Unlinked edge: {edge_id}"
+
+    def undo(self) -> bool:
+        prev = self.history.undo(self.blueprint)
+        if prev is None:
+            return False
+        self.blueprint = prev
+        self.recompute()
+        self.last_log = "Undo"
+        return True
+
+    def redo(self) -> bool:
+        nxt = self.history.redo(self.blueprint)
+        if nxt is None:
+            return False
+        self.blueprint = nxt
+        self.recompute()
+        self.last_log = "Redo"
+        return True
+
+    def save_json(self, path: Path) -> None:
+        path.write_text(self.blueprint.model_dump_json(indent=2, by_alias=True), encoding="utf-8")
+        self.last_log = f"Saved: {path}"
+
+    def load_json(self, path: Path) -> None:
+        self.history.push(self.blueprint)
+        self.blueprint = ArchBlueprint.model_validate_json(path.read_text(encoding="utf-8"))
+        self.active_graph = "root"
+        self.recompute()
+        self.last_log = f"Loaded: {path}"
+
+    def recompute(self) -> None:
+        res_full = resolve_blueprint(self.blueprint, proxy=False)
+        self.dag_full = analyze_dag(res_full.blueprint)
+        self.inf_full = infer_shapes_and_ledger(res_full.blueprint, self.dag_full)
+
+        proxy_bp = build_proxy_blueprint(self.blueprint)
+        dag_proxy = analyze_dag(proxy_bp)
+        self.inf_proxy = infer_shapes_and_ledger(proxy_bp, dag_proxy)
+        self.baseline = solve_analytical_baseline(
+            self.inf_proxy.ledger.active_body_params,
+            self.inf_proxy.ledger.flops_per_token,
+            proxy_bp,
+        )
+
+    def run_dry_run_subprocess(self, out_dir: Path) -> str:
+        from archloom.main import export_blueprint
+
+        export_blueprint(self.blueprint, out_dir)
+        model_py = out_dir / "full_model" / "model.py"
+        proc = subprocess.run(
+            [sys.executable, str(model_py), "--dry-run"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        output = (proc.stdout or "") + (proc.stderr or "")
+        self.last_log = output.strip() or f"Exit code: {proc.returncode}"
+        return self.last_log
+
+    def start_wind_tunnel_subprocess(self, out_dir: Path) -> None:
+        from archloom.main import export_blueprint
+
+        export_blueprint(self.blueprint, out_dir)
+        wt_dir = out_dir / "wind_tunnel"
+        log_path = wt_dir / "bench_log.jsonl"
+        if log_path.exists():
+            log_path.unlink()
+        self.bench_log_path = log_path
+        self.proxy_steps.clear()
+        self.proxy_losses.clear()
+        self.base_steps.clear()
+        self.base_losses.clear()
+        self.bench_proc = subprocess.Popen(
+            [
+                sys.executable,
+                "bench.py",
+                "--synthetic",
+                "--seeds",
+                "42,43",
+                "--max_tokens",
+                "4096",
+                "--seq_len",
+                "128",
+                "--batch_size",
+                "4",
+                "--log_jsonl",
+                str(log_path),
+            ],
+            cwd=str(wt_dir),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        self.last_log = "Wind tunnel started (2-seed synthetic)..."
+
+    def poll_wind_tunnel(self) -> bool:
+        import json
+
+        if self.bench_log_path is not None and self.bench_log_path.exists():
+            lines = self.bench_log_path.read_text(encoding="utf-8").splitlines()
+            self.proxy_steps.clear()
+            self.proxy_losses.clear()
+            self.base_steps.clear()
+            self.base_losses.clear()
+            for ln in lines:
+                if not ln.strip():
+                    continue
+                rec = json.loads(ln)
+                if rec.get("model") == "Proxy":
+                    self.proxy_steps.append(float(len(self.proxy_steps) + 1))
+                    self.proxy_losses.append(float(rec["loss"]))
+                elif rec.get("model") == "LlamaBaseline":
+                    self.base_steps.append(float(len(self.base_steps) + 1))
+                    self.base_losses.append(float(rec["loss"]))
+        if self.bench_proc is not None and self.bench_proc.poll() is not None:
+            out = self.bench_proc.stdout.read() if self.bench_proc.stdout else ""
+            self.last_log = out.strip() or f"Wind tunnel finished (code {self.bench_proc.returncode})"
+            self.bench_proc = None
+            return True
+        return False

@@ -1,0 +1,232 @@
+# ArchLoom Technical Specification (v0.4.0 — Open-Source Desktop CAD)
+
+> **定位：** 面向大模型架构消融与原型验证的**独立原生桌面 CAD 工具**。
+> 脱离浏览器与 Web 内核，基于 **Python + DearPyGui (C++ Dear ImGui GPU 渲染)**，以“可信口径的缩比风洞”为核心价值，以“零黑盒纯 PyTorch 代码导出”和“交互式积木画布”为开源工具体验闭环。
+>
+> *(注：公开开源发布前需核查 PyPI / GitHub 同名项目情况，npm 上已有 `@chtah/archloom`。) *
+
+---
+
+## 1. System Overview & Hard Rules
+
+核心链路：
+`DearPyGui 交互画布` -> `architecture.json (v0.4.0)` -> `纯 Python 静态编译器` -> `导出工程目录 / ZIP（纯 PyTorch model.py + 严谨口径风洞 bench.py）` -> `独立子进程执行 --dry-run 与风洞实测`
+
+### Hard Rules (Constraints)
+1. **Zero-Browser Native Desktop:** 不使用 Electron / Chromium / WebView，不启本地 Web 服务。
+2. **GUI / Torch 严格进程隔离:** **GUI 进程永远禁止 `import torch`**。所有 `--dry-run`、`allclose` 和 `bench.py` 训练均通过 `subprocess` 调用外部 Python 解释器执行，防止 CUDA 初始化阻塞界面或显存泄漏拖垮编辑器。
+3. **Zero-Runtime Export:** 导出的 `model.py` 与 `model_proxy.py` 必须是零黑盒依赖的纯 PyTorch 2.x 代码。
+4. **Static-First Compiler:** 拓扑排序、符号 Shape 推导、参数量/FLOPs/显存估算与代码生成均在无 PyTorch/无 GPU 环境下纯静态完成。
+5. **No Low-Level Ops & No Distributed Config:** 不做 `MatMul`/`Softmax` 级拆解，不包含 TP/PP/EP 并行配置。
+6. **v0.4 范围克制（10 个积木）：** 初版砍掉高数值风险的 `HybridSlot`（fp16 长序列 parallel scan）与 `block_local`（两者均移入 v0.5+ Roadmap），聚焦 **7 个基础积木 + `MoE` + `Chunk`/`Unchunk`**，确保 3 套核心预设（Llama / Looped / PHOTON）全部高可靠落地。
+
+---
+
+## 2. Tech Stack & Repo Structure
+
+- **GUI Framework:** Python 3.10+ + `dearpygui>=2.0`（内置 `node_editor`、`plot`、`file_dialog`）
+  - **Windows 体验必选项：** 显式通过 `dpg.add_font` 加载系统 CJK 字体（如 `msyh.ttc` / Noto Sans CJK）、开启 Windows High-DPI 缩放支持、自建命令模式 `Undo/Redo` 栈与节点对齐辅助。
+- **Schema & Validation:** `pydantic>=2.0`
+- **Export:** Python 标准库 `json` + `zipfile`
+- **Verification & Wind Tunnel (Subprocess):** `torch>=2.2`, `datasets`（TinyStories）
+- **Testing:** `pytest` + `hypothesis`（可选，用于 Shape 代数属性测试与 DAG Fuzz）
+
+```text
+archloom/
+├── pyproject.toml
+├── SPEC.md
+├── archloom/
+│   ├── __init__.py
+│   ├── main.py                  # DearPyGui 启动入口（严禁 import torch）
+│   ├── schema.py                # architecture.json v0.4.0 Pydantic 定义与 DimExpr
+│   ├── registry/
+│   │   └── nodes.py             # 10 个积木元数据、动态端口、Shape/FLOPs 规则
+│   ├── compiler/
+│   │   ├── resolve.py           # $var 解析，生成 FullConfig / ProxyConfig
+│   │   ├── dag.py               # 环检测、Kahn 拓扑排序、权威层数展开统计
+│   │   ├── shape_infer.py       # 多轴 DimExpr 推导、Body/Embed 拆分账本、FLOPs、Linter
+│   │   ├── proxy_scale.py       # 缩比词表替换、Repeat 缩比与解析法基线求解
+│   │   └── codegen.py           # 参数化 Subgraph、函数式 aux_loss、orig_len 传递
+│   ├── templates/
+│   │   └── bench.py.tmpl        # 多 seed、固定 token 预算、解析基线对齐风洞脚本
+│   ├── presets/
+│   │   ├── llama.py             # 预设 1：标准 Llama (GQA + RoPE + SwiGLU)
+│   │   ├── looped.py            # 预设 2：权重共享 Looped Transformer
+│   │   └── photon.py            # 预设 3：Chunk/Unchunk + Cross-Attn 分层架构
+│   └── ui/
+│       ├── fonts.py             # CJK 字体加载与 Windows High-DPI 初始化
+│       ├── history.py           # Undo / Redo 命令栈
+│       ├── state.py             # 工程状态管理与本地 .archloom.json 读写
+│       ├── app.py               # 主窗口与菜单栏
+│       ├── canvas.py            # dpg.node_editor 画布、多选对齐、Subgraph 标签页
+│       ├── inspector.py         # 右侧属性面板（含 $var 引用与端口联动）
+│       ├── ledger.py            # 拆账面板（Total / Body / Active Body / Embed / FLOPs）
+│       └── wind_tunnel_panel.py # Subprocess 调用 --dry-run / bench.py + 实时 dpg.plot
+└── tests/
+    ├── test_shape_algebra.py    # DimExpr gcd 幂等性与跨轴属性测试
+    ├── test_dag_fuzz.py         # 随机合法 DAG fuzz -> codegen -> meta dry-run
+    ├── test_llama_equiv.py      # Llama 预设 vs 手写参考实现 logits allclose + 100步过拟合
+    └── test_wind_tunnel.py      # 解析基线匹配与多 seed bench 逻辑测试
+```
+
+---
+
+## 3. Unified Schema (`schema_version: "0.4.0"`)
+
+> 统一使用 `0.4.0` 版本号；消除 `GlobalConfig.n_layers` 与 `Repeat.times` 的双源冲突——`GlobalConfig.vars`（或显式超参）仅提供 `$var` 默认值，**图的拓扑与 `Repeat.times` 是层数的唯一权威数据源（SSOT）**。
+
+```python
+from typing import Literal, Union
+from pydantic import BaseModel, Field
+
+class SymbolicDim(BaseModel):
+    """
+    有理数符号维度，支持独立序列轴（如 "S", "S_kv", "S_enc"）以防 Cross-Attention 误匹配。
+    每次乘除自动做 gcd 约分，确保 S -> Chunk(4) -> Unchunk(4) 严格还原为 S。
+    """
+    axis: str                         # e.g. "B", "S", "S_1"
+    num: int = 1
+    den: int = 1
+
+DimExpr = Union[int, SymbolicDim]
+
+NodeType = Literal[
+    "TokenEmbedding",
+    "RMSNorm",
+    "Attention",
+    "SwiGLU",
+    "MoE",
+    "Linear",
+    "Add",
+    "Repeat",
+    "Chunk",
+    "Unchunk",
+]
+
+ParamValue = Union[str, int, float, bool]
+
+class ProxyScaleConfig(BaseModel):
+    vocab_size: int = 4096            # 独立缩比词表，避免 32k 词表吞噬 70%+ 参数预算
+    d_model: int = 256
+    n_heads: int = 4
+    n_kv_heads: int = 2
+    layer_ratio: float = 0.25         # scalable=True 的 Repeat 缩放后最小为 1
+    aspect_ratio_tol: float = 0.35    # 基线与代理的宽高比 (d_model / L) 容差带
+    baseline_match: Literal["active_body_params", "total_body_params"] = "active_body_params"
+
+class GlobalConfig(BaseModel):
+    vocab_size: int = 32000
+    d_model: int = 1024
+    n_heads: int = 16
+    n_kv_heads: int = 4
+    n_layers: int = 16                # 仅作为 "$n_layers" 变量池默认值，权威层数由图内 Repeat 统计
+    max_seq_len: int = 4096
+    aux_loss_coef: float = 0.01
+    proxy_scale: ProxyScaleConfig = Field(default_factory=ProxyScaleConfig)
+
+class NodeDef(BaseModel):
+    id: str
+    type: NodeType
+    label: str | None = None
+    params: dict[str, ParamValue]     # 支持 "$d_model", "$n_layers" 等引用
+    position: tuple[float, float] = (0.0, 0.0)
+
+class EdgeDef(BaseModel):
+    id: str                           # 必填，供 Linter 精确标红连线
+    source: str = Field(alias="from") # "node_id:port" 或 "in:port"
+    target: str = Field(alias="to")   # "node_id:port" 或 "out:port"
+
+class SubgraphDef(BaseModel):
+    inputs: list[str]
+    outputs: list[str]
+    nodes: list[NodeDef]
+    edges: list[EdgeDef]
+
+class GraphDef(BaseModel):
+    inputs: list[str] = Field(default_factory=lambda: ["ids"])
+    outputs: list[str] = Field(default_factory=lambda: ["logits"])
+    nodes: list[NodeDef]
+    edges: list[EdgeDef]
+
+class ArchMeta(BaseModel):
+    name: str
+    description: str = ""
+
+class ArchBlueprint(BaseModel):
+    schema_version: Literal["0.4.0"] = "0.4.0"
+    meta: ArchMeta
+    global_config: GlobalConfig
+    subgraphs: dict[str, SubgraphDef] = Field(default_factory=dict)
+    graph: GraphDef
+
+class LintDiagnostic(BaseModel):
+    node_id: str | None = None
+    edge_id: str | None = None
+    subgraph_id: str | None = None
+    level: Literal["error", "warn"]
+    message: str
+```
+
+---
+
+## 4. Node Registry (v0.4 精选 10 个核心积木)
+
+| NodeType | Ports (`In -> Out`) | Key Params | Shape Rule | PyTorch Mapping & Codegen Contract |
+| :--- | :--- | :--- | :--- | :--- |
+| **TokenEmbedding** | `ids -> out` | `vocab_size`, `dim` | `[B, S] -> [B, S, D]` | `nn.Embedding(vocab_size, dim)`（账本归类为 Embed 参数） |
+| **RMSNorm** | `x -> out` | `dim`, `eps` | Keep | 自定义 `RMSNorm(nn.Module)` |
+| **Attention** | `attn_mode="self"`: `x -> out`<br>`attn_mode="cross"`: `q, kv -> out` | `dim`, `n_heads`, `n_kv_heads`, `attn_mode`, `rope_mode` (`"self"` \| `"none"`), `mask_type` (`"causal"` \| `"sliding_window"`), `window_size` | `self`: `[B, S, D]`<br>`cross`: `[B, S_q, D]`（允许独立序列轴） | GQA + RoPE + `F.scaled_dot_product_attention`。`causal` 走 `is_causal=True`；`sliding_window` 在 `cross` 或带窗场景使用带状因果掩码并附带 Linter 显存告警 |
+| **SwiGLU** | `x -> out` | `dim`, `mult` | Keep | Gate/Up/Down 3 个 `nn.Linear` + `F.silu` |
+| **MoE** | `x -> out` | `dim`, `num_experts`, `top_k`, `mult` | Keep | Top-K Router + Expert FFN；**返回 `(out, aux_loss)` 函数式透传，严禁内部 `append` 副作用** |
+| **Linear** | `x -> out` | `in_dim`, `out_dim`, `bias`, `tie_weights`, `tie_to` | `[..., in] -> [..., out]` | `nn.Linear`；若 `tie_to` 指向 `TokenEmbedding` 则生成权重共享且账本归为 Head 参数 |
+| **Add** | `a, b -> out` | `mode` (`"add"` \| `"weighted"` \| `"gated"`) | `shape(a) == shape(b)`（同一序列轴且比例一致）| `a + b` / Learnable Weight / Sigmoid Gate |
+| **Repeat** | Dynamic (继承 `subgraph`) | `subgraph`, `times`, `share_weights`, `scalable` | Recursive | `share_weights=False` 生成 `nn.ModuleList`；`True` 生成共享权重循环 |
+| **Chunk** | `x -> out` | `chunk_size` (`k`), `method` (`"concat_proj"` \| `"mean_pool"`), `out_dim`, `pad_to_multiple` | `[B, S, D] -> [B, S/k, D_out]` | 自动 `F.pad` 到 `k` 的倍数；**`mean_pool` 必须使用 `pad_mask` 做 masked mean**；显式产出并记录 `orig_len` 张量/元数据 |
+| **Unchunk** | `x -> out` | `chunk_size` (`k`), `method` (`"repeat"` \| `"linear_split"`), `out_dim`, `source_chunk` | `[B, S/k, D] -> [B, S, D_out]` | Repeat / LinearSplit + Reshape，**读取配对 `source_chunk` 传入的显式 `orig_len` 精确切片还原** |
+
+---
+
+## 5. Compiler Pipeline Hardening (`archloom/compiler/`)
+
+1. **Variable Resolution (`resolve.py`)**: 解析 `$var` 引用，生成 `FullConfig` 与 `ProxyConfig`（`ProxyConfig` 显式替换 `vocab_size` 为 `proxy_scale.vocab_size`，并对 `scalable=True` 的 `Repeat` 缩比）。
+2. **DAG & Depth Analysis (`dag.py`)**: 环检测 + Kahn 拓扑排序；递归遍历 `Repeat` 计算真实残差展开深度 `total_layers`（唯一权威源）。
+3. **Symbolic Shape, FLOPs & Split Ledger (`shape_infer.py`)**:
+   - 多轴 `DimExpr`（`gcd` 约分 + 独立序列轴识别）沿拓扑序推导张量维度；
+   - **账本拆分**：严格拆分为 `Total Params`、`Body Params`、`Active Body Params`、`Embed+Head Params`、`FLOPs/token`、权重显存（FP16/Q4）及 32K/128K KV Cache。
+4. **Codegen (`codegen.py`)**:
+   - **参数化 Subgraph 类：** 每个 `SubgraphDef` 编译为按调用点传入 `dim_in` / `dim_out` 等实例化参数的 `nn.Module` 类（若同一子图被多个不同尺度调用点复用，各自独立实例化互不干扰）。
+   - **纯函数式 `aux_loss` 汇集：** 所有模块按局部返回值累加 `aux_loss`（`out, layer_aux = block(...)` -> `total_aux = total_aux + layer_aux`），完美兼容 `torch.compile`、梯度累积与 `checkpoint`。
+   - **显式 `orig_len` 携带：** 编译器在存在 `Chunk -> ... -> Unchunk` 的作用域内自动维护 `chunk_lengths: dict[str, int]`（在 `Subgraph` 或顶层 `forward` 间作为显式参数/返回值透传），确保 `Unchunk` 精确截断恢复动态长度。
+   - **统一 `forward` 与 `_init_weights`：** `forward(self, input_ids, labels=None)` 推理返回 `logits`，训练返回 `(logits, total_loss, metrics)`；残差投影缩放使用 `dag.py` 统计的真实 `total_layers`。
+
+---
+
+## 6. Rigorous Wind Tunnel (`bench.py`)
+
+### 解决欠定问题：解析求解基线 + 宽高比约束
+- **禁止自由搜参：** 根据标准 Llama-style 层的解析参数公式（含 SwiGLU $3 \cdot d \cdot d_{ff}$ 与 GQA $2 d^2 (1 + n_{kv}/n_h)$），直接根据目标 **Active Body Params** 解析求解基线 `d_model` 与 `n_layers`：
+  - 优先保持与代理模型相同的层数或宽高比带（`|d_base/L_base - d_proxy/L_proxy| <= aspect_ratio_tol`）；
+  - 对齐至 `head_dim` 整数倍，同时校核 **Body Params 偏差 < 3%** 且 **FLOPs/token 偏差 < 5%**。
+
+### 统计显著性要求
+- **固定 Token 预算 + 多种子：** 默认连续跑 `--seeds 42,43,44`（3 seeds），固定训练 token 总数（如 TinyStories 30M–50M tokens）与统一词表（`proxy_scale.vocab_size`）。
+- **实时与最终报告：** 训练过程向标准输出/JSONL 写入每步 loss（供 DearPyGui `dpg.plot` 实时渲染），结束输出完整对比表：
+  ```text
+  Model | Body Params (Active/Total) | Embed+Head | FLOPs/tok | Val Loss (mean±std) | Peak VRAM (GB) | Throughput (tok/s)
+  ```
+
+---
+
+## 7. Validation Matrix & Milestones (Vertical Slice First)
+
+### 强制测试矩阵 (`tests/`)
+1. **`test_llama_equiv.py`（数值等价 + 可训练性）：** 拷贝手写参考 Llama 权重至导出的 `model.py`，校验前向 `logits` 满足 `torch.allclose(..., atol=1e-5, rtol=1e-4)`；固定 seed 跑 100 步单 batch 过拟合，断言 `loss` 显著下降。
+2. **`test_shape_algebra.py`（代数属性测试）：** 验证 `DimExpr` 在任意 `Chunk(k) -> Unchunk(k)` 链上满足 `gcd` 幂等还原及多轴隔离。
+3. **`test_dag_fuzz.py`（Fuzz 测试）：** 随机生成合法有向无环图 → `codegen` → `torch.device("meta")` dry-run 零报错。
+4. **`test_wind_tunnel.py`：** 验证解析法 Llama 基线求解误差与 `bench.py --dry-run` 端到端通过。
+
+### Milestones（先竖切，再横向铺开）
+- **M0 (Vertical Slice — 第一刀竖切)：** 只用 `Llama` 预设，从 `schema -> resolve -> dag -> shape_infer -> codegen -> allclose & 100步过拟合 -> bench.py 解析基线与多 seed 对比表` 全线贯通。
+- **M1 (Full Compiler Core & Rigorous Ledger)：** 补全 `DimExpr` 多轴代数、完整拆分账本（Body/Embed/FLOPs）、DAG Fuzz 测试与 ZIP/目录导出。
+- **M2 (DearPyGui Open-Source Desktop Studio)：** 搭建独立原生窗口（High-DPI + CJK 字体）、`dpg.node_editor` 交互画布（Undo/Redo、多选对齐、Subgraph 标签页）、属性检查器、实时账本与 Linter 标红、subprocess `--dry-run` 与风洞实时 `dpg.plot` 曲线。
+- **M3 (Experimental Primitives & Presets)：** 补齐 `Chunk`/`Unchunk`（masked mean + `orig_len` 显式流转）、Cross-Attention、`MoE`（函数式 `aux_loss`），交付 `Looped` 与 `PHOTON` 预设并通过全套等价性与风洞验证。

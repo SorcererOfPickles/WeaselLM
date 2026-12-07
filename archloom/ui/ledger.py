@@ -1,0 +1,66 @@
+"""Split parameter, FLOPs, and linter diagnostics panel."""
+
+from __future__ import annotations
+
+import dearpygui.dearpygui as dpg
+
+from archloom.ui.state import AppState
+
+
+def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
+    dpg.delete_item(parent_tag, children_only=True)
+    if state.inf_full is None or state.inf_proxy is None or state.baseline is None:
+        return
+
+    lf = state.inf_full.ledger
+    lp = state.inf_proxy.ledger
+    b = state.baseline
+
+    if state.plain_mode:
+        dpg.add_text("模型体检报告", parent=parent_tag, color=(130, 200, 255))
+        dpg.add_text(f"  总参数量:   {lf.total_params / 1e6:.1f} M ({lf.total_params:,})", parent=parent_tag)
+        dpg.add_text(f"  模型体积:   {lf.weights_fp16_mb:.1f} MB (FP16)", parent=parent_tag)
+        if lf.weights_fp16_mb < 1024:
+            hint = "普通笔记本 / 消费级显卡轻松可跑"
+        elif lf.weights_fp16_mb < 8192:
+            hint = "主流桌面显卡 (如 4070) 可跑"
+        else:
+            hint = "需要大显存工作站"
+        dpg.add_text(f"  硬件门槛:   {hint}", parent=parent_tag, color=(150, 230, 150))
+
+        # Plain-language architecture commentary
+        is_moe = any(n.type == "MoE" for sg in state.blueprint.subgraphs.values() for n in sg.nodes)
+        is_looped = any(n.type == "Repeat" and bool(n.params.get("share_weights", False)) for n in state.blueprint.graph.nodes)
+        is_sw = any(n.type == "Attention" and n.params.get("mask_type") == "sliding_window" for sg in state.blueprint.subgraphs.values() for n in sg.nodes)
+        dpg.add_separator(parent=parent_tag)
+        dpg.add_text("架构点评:", parent=parent_tag, color=(255, 215, 130))
+        if is_moe:
+            dpg.add_text("  • 已启用多专家分工 (MoE)：总参数大但每次只激活部分专家，推理更快。", parent=parent_tag, wrap=350, color=(180, 235, 180))
+        if is_looped:
+            dpg.add_text("  • 已启用权重共享循环：参数量极省，适合探索深度推理。", parent=parent_tag, wrap=350, color=(180, 235, 180))
+        if is_sw:
+            dpg.add_text("  • 已启用局部滑窗：大幅节省长文显存，建议保留至少一层全局注意力。", parent=parent_tag, wrap=350, color=(255, 220, 130))
+        if not (is_moe or is_looped or is_sw):
+            dpg.add_text("  • 标准全连接堆叠 (Llama)：结构均衡，适合作为消融实验的基准线。", parent=parent_tag, wrap=350, color=(180, 210, 240))
+    else:
+        dpg.add_text("Full Model Ledger", parent=parent_tag, color=(130, 200, 255))
+        dpg.add_text(f"  Total Params:       {lf.total_params:,}", parent=parent_tag)
+        dpg.add_text(f"  Body Params:        {lf.body_params:,}", parent=parent_tag)
+        dpg.add_text(f"  Active Body Params: {lf.active_body_params:,}", parent=parent_tag)
+        dpg.add_text(f"  Embed+Head Params:  {lf.embed_head_params:,}", parent=parent_tag)
+        dpg.add_text(f"  FP16 / Q4 Weights:  {lf.weights_fp16_mb:.1f} MB / {lf.weights_q4_mb:.1f} MB", parent=parent_tag)
+        dpg.add_text(f"  KV Cache (32K/128K):{lf.kv_cache_32k_gb:.2f} GB / {lf.kv_cache_128k_gb:.2f} GB", parent=parent_tag)
+
+        dpg.add_separator(parent=parent_tag)
+        dpg.add_text("Wind-Tunnel Proxy & Baseline", parent=parent_tag, color=(130, 255, 180))
+        dpg.add_text(f"  Proxy Body Params:  {lp.body_params:,}", parent=parent_tag)
+        dpg.add_text(f"  Baseline Match:     d={b.d_model}, L={b.n_layers}, Body={b.body_params:,}", parent=parent_tag)
+
+    dpg.add_separator(parent=parent_tag)
+    diags = state.inf_full.diagnostics
+    dpg.add_text(f"Linter Diagnostics ({len(diags)})", parent=parent_tag, color=(255, 200, 100))
+    if not diags:
+        dpg.add_text("  No errors or warnings.", parent=parent_tag, color=(150, 230, 150))
+    for diag in diags:
+        col = (255, 100, 100) if diag.level == "error" else (255, 210, 100)
+        dpg.add_text(f"  [{diag.level.upper()}] {diag.message}", parent=parent_tag, color=col)

@@ -1,0 +1,363 @@
+"""DearPyGui native desktop studio for ArchLoom (never imports torch)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import dearpygui.dearpygui as dpg
+
+from archloom.registry.nodes import NODE_REGISTRY
+from archloom.schema import NodeType
+from archloom.ui.canvas import render_node_canvas
+from archloom.ui.diagram import render_2d_diagram, render_module_internals
+from archloom.ui.inspector import render_inspector_panel
+from archloom.ui.ledger import render_ledger_panel
+from archloom.ui.state import AppState
+
+
+def _load_cjk_font_if_available() -> None:
+    font_candidates = [
+        Path(r"C:\Windows\Fonts\msyh.ttc"),
+        Path(r"C:\Windows\Fonts\simhei.ttf"),
+    ]
+    for fp in font_candidates:
+        if fp.exists():
+            with dpg.font_registry():
+                with dpg.font(str(fp), 16) as default_font:
+                    dpg.add_font_range_hint(dpg.mvFontRangeHint_Chinese_Full)
+                dpg.bind_font(default_font)
+            break
+
+
+def build_ui(state: AppState) -> dict[str, int | str]:
+    """Construct all DearPyGui windows and widgets; returns key tags for testing."""
+    _load_cjk_font_if_available()
+
+    tags: dict[str, int | str] = {}
+    zoom_state = {"value": 1.0, "dirty": False, "refresh_all": False}
+
+    with dpg.window(tag="main_window", label="ArchLoom Studio (v0.4.0)"):
+        with dpg.menu_bar():
+            with dpg.menu(label="Presets"):
+                dpg.add_menu_item(label="Llama (标准堆叠)", callback=lambda: _switch_preset("llama"))
+                dpg.add_menu_item(label="Looped (权重共享循环)", callback=lambda: _switch_preset("looped"))
+                dpg.add_menu_item(label="MoE (多专家分工)", callback=lambda: _switch_preset("moe"))
+                dpg.add_separator()
+                dpg.add_menu_item(label="从零新建空白模型 (Blank)", callback=lambda: _new_blank())
+            with dpg.menu(label="Edit"):
+                dpg.add_menu_item(label="Undo", callback=lambda: _undo())
+                dpg.add_menu_item(label="Redo", callback=lambda: _redo())
+                with dpg.menu(label="Add Node", tag="add_node_menu"):
+                    pass
+            with dpg.menu(label="Actions"):
+                dpg.add_menu_item(label="Export & Run --dry-run (Subprocess)", callback=lambda: _run_dry_run())
+                dpg.add_menu_item(label="Run Wind Tunnel (2-Seed Synthetic)", callback=lambda: _start_wind_tunnel())
+
+        with dpg.group(horizontal=True):
+            with dpg.child_window(tag="left_panel", width=920, height=-1):
+                with dpg.group(horizontal=True, tag="graph_tabs_bar"):
+                    pass
+                with dpg.child_window(tag="canvas_container", border=False):
+                    pass
+
+            with dpg.child_window(tag="right_panel", width=-1, height=-1):
+                with dpg.child_window(tag="inspector_container", height=230):
+                    pass
+                with dpg.child_window(tag="ledger_container", height=250):
+                    pass
+                with dpg.child_window(tag="plot_container", height=180):
+                    with dpg.plot(label="Wind-Tunnel Loss", height=-1, width=-1):
+                        dpg.add_plot_legend()
+                        dpg.add_plot_axis(dpg.mvXAxis, label="Step", tag="wt_x_axis")
+                        with dpg.plot_axis(dpg.mvYAxis, label="Loss", tag="wt_y_axis"):
+                            dpg.add_line_series([], [], label="Proxy", tag="wt_proxy_series")
+                            dpg.add_line_series([], [], label="LlamaBaseline", tag="wt_base_series")
+                with dpg.child_window(tag="log_container", height=-1):
+                    dpg.add_text("Subprocess Log", color=(180, 180, 180))
+                    dpg.add_text(state.last_log, tag="log_text", wrap=360)
+
+    def _select_layer(l_idx: int) -> None:
+        state.selected_layer = l_idx
+        sg_target = next(iter(state.blueprint.subgraphs.keys()), "llama_block")
+        state.dive_into("L1", sg_target)
+        zoom_state["refresh_all"] = True
+
+    def _dive_into_module(mod_id: str) -> None:
+        state.dive_into("L2", mod_id)
+        zoom_state["refresh_all"] = True
+
+    def _dive_into_l3(mod_id: str) -> None:
+        state.dive_into("L3", mod_id)
+        zoom_state["refresh_all"] = True
+
+    def _render_active_view() -> None:
+        top_lvl, top_id = state.nav_stack[-1]
+        if top_lvl == "L0":
+            render_2d_diagram("canvas_container", state, zoom=zoom_state["value"], on_select_layer=_select_layer)
+        elif top_lvl == "L1":
+            render_node_canvas("canvas_container", state.blueprint, top_id, state=state, on_graph_change=_refresh_ledger_only, on_jump_subgraph=_dive_into_module, zoom=zoom_state["value"])
+        elif top_lvl == "L2":
+            render_module_internals("canvas_container", state, top_id, _refresh_ledger_and_view, on_dive_l3=_dive_into_l3)
+        else:
+            dpg.delete_item("canvas_container", children_only=True)
+            with dpg.child_window(parent="canvas_container", tag="l3_editor_wrap", height=-165, border=False):
+                pass
+            render_node_canvas("l3_editor_wrap", state.blueprint, f"L3:{top_id}", state=state, on_graph_change=_refresh_ledger_only, zoom=zoom_state["value"])
+            # Inline TensorWrangle code editor if a Wrangle node exists in this L3 graph
+            l3_sg = state.blueprint.l3_graphs.get(top_id)
+            if l3_sg is not None:
+                wrangle = next((n for n in l3_sg.nodes if n.type == "TensorWrangle"), None)
+                if wrangle is not None:
+                    with dpg.child_window(parent="canvas_container", height=155, border=True):
+                        dpg.add_text(f"TensorWrangle 代码编辑: {wrangle.id}", color=(210, 150, 255))
+                        dpg.add_input_text(
+                            label="init_code",
+                            default_value=str(wrangle.params.get("init_code", "")),
+                            width=640,
+                            user_data=wrangle,
+                            callback=lambda s, a, w: _update_wrangle(w, "init_code", a),
+                        )
+                        dpg.add_input_text(
+                            label="forward_code",
+                            default_value=str(wrangle.params.get("forward_code", "")),
+                            multiline=True,
+                            height=54,
+                            width=640,
+                            user_data=wrangle,
+                            callback=lambda s, a, w: _update_wrangle(w, "forward_code", a),
+                        )
+
+    def _update_wrangle(node_obj, field: str, val: str) -> None:
+        node_obj.params[field] = val
+        state.recompute()
+        _refresh_ledger_only()
+
+    def _refresh_all() -> None:
+        dpg.delete_item("graph_tabs_bar", children_only=True)
+        # Breadcrumb bar
+        for idx, (lvl, lbl) in enumerate(state.nav_stack):
+            if idx > 0:
+                dpg.add_text(">", parent="graph_tabs_bar")
+            disp_lbl = "L3 张量图" if lvl == "L3" else lbl
+            dpg.add_button(label=disp_lbl, parent="graph_tabs_bar", user_data=idx, callback=lambda s, a, u: _jump_crumb(u))
+
+        # Rebuild Add Node menu strictly for current level
+        top_lvl, top_id = state.nav_stack[-1]
+        if dpg.does_item_exist("add_node_menu"):
+            dpg.delete_item("add_node_menu", children_only=True)
+            for nt, spec in NODE_REGISTRY.items():
+                is_l3_only = spec.category.startswith("L3_")
+                if top_lvl == "L3":
+                    if is_l3_only or nt == "Linear":
+                        dpg.add_menu_item(label=nt, parent="add_node_menu", user_data=nt, callback=lambda s, a, u: _add_node(u))
+                else:
+                    if not is_l3_only:
+                        dpg.add_menu_item(label=nt, parent="add_node_menu", user_data=nt, callback=lambda s, a, u: _add_node(u))
+
+        # Shared vs Unique banner in Level 1
+        if top_lvl == "L1":
+            dpg.add_button(label="转为独立副本 (Make Unique)", parent="graph_tabs_bar", user_data=top_id, callback=lambda s, a, u: _make_unique(u))
+
+        mode_lbl = "科普" if state.plain_mode else "极客"
+        dpg.add_button(label=f"模式:{mode_lbl}", parent="graph_tabs_bar", callback=lambda: _toggle_mode())
+        dpg.add_button(label="-", parent="graph_tabs_bar", callback=lambda: _apply_zoom(zoom_state["value"] * 0.9))
+        dpg.add_button(label="+", parent="graph_tabs_bar", callback=lambda: _apply_zoom(zoom_state["value"] * 1.1))
+        _render_active_view()
+        render_inspector_panel("inspector_container", state, _refresh_ledger_and_view)
+        render_ledger_panel("ledger_container", state)
+
+    def _apply_zoom(new_zoom: float) -> None:
+        zoom_state["value"] = max(0.5, min(2.0, new_zoom))
+        zoom_state["dirty"] = True
+
+    def _on_mouse_wheel(sender: int | str, app_data: float) -> None:
+        pos = dpg.get_mouse_pos(local=False)
+        if pos and pos[0] < 920:
+            factor = 1.1 if app_data > 0 else 0.9
+            _apply_zoom(zoom_state["value"] * factor)
+
+    with dpg.handler_registry():
+        dpg.add_mouse_wheel_handler(callback=_on_mouse_wheel)
+        dpg.add_key_press_handler(dpg.mvKey_U, callback=lambda: _dive_up())
+        dpg.add_key_press_handler(dpg.mvKey_Back, callback=lambda: _dive_up())
+
+    def _dive_up() -> None:
+        if state.dive_up():
+            _refresh_all()
+
+    def _jump_crumb(idx: int) -> None:
+        state.jump_to_crumb(idx)
+        _refresh_all()
+
+    def _make_unique(sg_id: str) -> None:
+        state.make_unique_subgraph(sg_id)
+        _refresh_all()
+
+    def _refresh_ledger_only() -> None:
+        render_ledger_panel("ledger_container", state)
+        dpg.set_value("log_text", state.last_log)
+
+    def _refresh_ledger_and_view() -> None:
+        _refresh_ledger_only()
+        zoom_state["dirty"] = True
+
+    def _switch_graph(key: str) -> None:
+        state.active_graph = key
+        _render_active_view()
+
+    def _toggle_mode() -> None:
+        state.plain_mode = not state.plain_mode
+        _refresh_all()
+
+    def _undo() -> None:
+        if state.undo():
+            _refresh_all()
+            dpg.set_value("log_text", state.last_log)
+
+    def _redo() -> None:
+        if state.redo():
+            _refresh_all()
+            dpg.set_value("log_text", state.last_log)
+
+    def _add_node(node_type: NodeType) -> None:
+        spec = NODE_REGISTRY[node_type]
+        top_lvl = state.nav_stack[-1][0]
+        if spec.category.startswith("L3_") and top_lvl != "L3":
+            state.last_log = f"提示: {node_type} 是 Level 3 原子积木，请先钻入 Level 3 后再添加。"
+            dpg.set_value("log_text", state.last_log)
+            return
+        state.add_node(node_type)
+        zoom_state["refresh_all"] = True
+        dpg.set_value("log_text", state.last_log)
+
+    def _switch_preset(name: str) -> None:
+        state.load_preset(name)
+        _refresh_all()
+        dpg.set_value("log_text", state.last_log)
+
+    def _new_blank() -> None:
+        state.reset_blank()
+        _refresh_all()
+        dpg.set_value("log_text", state.last_log)
+
+    def _run_dry_run() -> None:
+        out = state.run_dry_run_subprocess(Path("archloom_ui_export"))
+        dpg.set_value("log_text", out)
+
+    def _start_wind_tunnel() -> None:
+        state.start_wind_tunnel_subprocess(Path("archloom_ui_export"))
+        dpg.set_value("log_text", state.last_log)
+
+    _refresh_all()
+    tags["main_window"] = "main_window"
+    tags["zoom_state"] = zoom_state  # type: ignore[assignment]
+    tags["render_view"] = _render_active_view  # type: ignore[assignment]
+    tags["refresh_all"] = _refresh_all  # type: ignore[assignment]
+    return tags
+
+
+def run_dogfood_tour(out_dir: Path) -> None:
+    """Headed automated tour: capture L0/L1/L2/L3 screenshots, layout.json, and dry-run log."""
+    import json
+    import subprocess
+    import sys
+
+    from archloom.main import export_blueprint
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dpg.create_context()
+    state = AppState()
+    tags = build_ui(state)
+    refresh_all = tags["refresh_all"]
+
+    dpg.create_viewport(title="ArchLoom - Dogfood Tour", width=1360, height=820)
+    dpg.setup_dearpygui()
+    dpg.show_viewport()
+    dpg.set_primary_window("main_window", True)
+
+    def _pump(n: int = 6) -> None:
+        for _ in range(n):
+            if dpg.is_dearpygui_running():
+                dpg.render_dearpygui_frame()
+
+    layout_report: dict[str, object] = {}
+
+    def _snap(name: str) -> None:
+        refresh_all()  # type: ignore[operator]
+        _pump(8)
+        png_path = out_dir / f"{name}.png"
+        dpg.output_frame_buffer(str(png_path))
+        _pump(3)
+        top_lvl, top_id = state.nav_stack[-1]
+        nodes_info = []
+        if top_lvl == "L1" and top_id in state.blueprint.subgraphs:
+            nodes_info = [{"id": n.id, "type": n.type, "pos": list(n.position)} for n in state.blueprint.subgraphs[top_id].nodes]
+        elif top_lvl == "L3" and top_id in state.blueprint.l3_graphs:
+            nodes_info = [{"id": n.id, "type": n.type, "pos": list(n.position)} for n in state.blueprint.l3_graphs[top_id].nodes]
+        layout_report[name] = {
+            "nav_stack": state.nav_stack,
+            "plain_mode": state.plain_mode,
+            "nodes": nodes_info,
+        }
+
+    # L0 Overview
+    _snap("L0_overview")
+    # L1 Block
+    state.dive_into("L1", "llama_block")
+    _snap("L1_block")
+    # L2 Attn
+    state.dive_into("L2", "attn")
+    _snap("L2_attn")
+    # L3 Attn Wrangle
+    state.dive_into("L3", "attn")
+    _snap("L3_wrangle")
+    # Back to L1 -> L2 FFN
+    state.jump_to_crumb(1)
+    state.dive_into("L2", "ffn")
+    _snap("L2_ffn")
+
+    dpg.destroy_context()
+
+    (out_dir / "layout.json").write_text(json.dumps(layout_report, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    # Export and run --dry-run
+    export_dir = out_dir / "export"
+    export_blueprint(state.blueprint, export_dir)
+    logs: list[str] = []
+    for label, cmd, cwd in [
+        ("model.py --dry-run", [sys.executable, str(export_dir / "full_model" / "model.py"), "--dry-run"], export_dir / "full_model"),
+        ("bench.py --dry-run", [sys.executable, str(export_dir / "wind_tunnel" / "bench.py"), "--dry-run"], export_dir / "wind_tunnel"),
+    ]:
+        proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=60)
+        logs.append(f"=== {label} (rc={proc.returncode}) ===\n{proc.stdout}{proc.stderr}")
+    (out_dir / "run.log").write_text("\n".join(logs), encoding="utf-8")
+
+
+def launch_app() -> None:
+    dpg.create_context()
+    state = AppState()
+    tags = build_ui(state)
+    zoom_state = tags["zoom_state"]
+    render_view = tags["render_view"]
+    refresh_all = tags["refresh_all"]
+    dpg.create_viewport(title="ArchLoom - Native LLM Architecture CAD", width=1360, height=820)
+    dpg.setup_dearpygui()
+    dpg.show_viewport()
+    dpg.set_primary_window("main_window", True)
+    while dpg.is_dearpygui_running():
+        if zoom_state["refresh_all"]:  # type: ignore[index]
+            zoom_state["refresh_all"] = False  # type: ignore[index]
+            zoom_state["dirty"] = False  # type: ignore[index]
+            refresh_all()  # type: ignore[operator]
+        elif zoom_state["dirty"]:  # type: ignore[index]
+            zoom_state["dirty"] = False  # type: ignore[index]
+            render_view()  # type: ignore[operator]
+        finished = state.poll_wind_tunnel()
+        if state.proxy_steps:
+            dpg.set_value("wt_proxy_series", [state.proxy_steps, state.proxy_losses])
+        if state.base_steps:
+            dpg.set_value("wt_base_series", [state.base_steps, state.base_losses])
+        if finished:
+            dpg.set_value("log_text", state.last_log)
+        dpg.render_dearpygui_frame()
+    dpg.destroy_context()

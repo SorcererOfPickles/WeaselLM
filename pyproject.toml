@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "archloom"
+version = "0.4.0"
+description = "Native desktop CAD and zero-runtime PyTorch compiler for LLM architecture ablation"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2.0",
+]
+
+[project.optional-dependencies]
+ui = [
+    "dearpygui>=2.0",
+]
+torch = [
+    "torch>=2.2",
+    "datasets>=2.18",
+]
+dev = [
+    "pytest>=8.0",
+    "hypothesis>=6.100",
+]
+
+[project.scripts]
+archloom = "archloom.main:main"
+
+[tool.setuptools.packages.find]
+include = ["archloom*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

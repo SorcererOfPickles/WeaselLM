@@ -1,0 +1,118 @@
+"""CLI entrypoint for ArchLoom (never imports torch in this process)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import zipfile
+from pathlib import Path
+
+from archloom.compiler.codegen import generate_pytorch
+from archloom.compiler.dag import analyze_dag
+from archloom.compiler.proxy_scale import build_proxy_blueprint, solve_analytical_baseline
+from archloom.compiler.resolve import resolve_blueprint
+from archloom.compiler.shape_infer import infer_shapes_and_ledger
+from archloom.presets import build_llama_preset, build_looped_preset, build_photon_preset
+from archloom.schema import ArchBlueprint
+
+
+def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = False) -> None:
+    """Compile a blueprint and write full_model + wind_tunnel artifacts to out_dir."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "architecture.json").write_text(
+        blueprint.model_dump_json(indent=2, by_alias=True), encoding="utf-8"
+    )
+
+    # Full model
+    res_full = resolve_blueprint(blueprint, proxy=False)
+    dag_full = analyze_dag(res_full.blueprint)
+    inf_full = infer_shapes_and_ledger(res_full.blueprint, dag_full)
+    art_full = generate_pytorch(res_full.blueprint, dag_full)
+
+    full_dir = out_dir / "full_model"
+    full_dir.mkdir(exist_ok=True)
+    (full_dir / "model.py").write_text(art_full.model_py, encoding="utf-8")
+    (full_dir / "config.json").write_text(art_full.config_json, encoding="utf-8")
+
+    # Proxy model + analytical baseline
+    proxy_bp = build_proxy_blueprint(blueprint)
+    dag_proxy = analyze_dag(proxy_bp)
+    inf_proxy = infer_shapes_and_ledger(proxy_bp, dag_proxy)
+    art_proxy = generate_pytorch(proxy_bp, dag_proxy)
+    baseline = solve_analytical_baseline(
+        inf_proxy.ledger.active_body_params,
+        inf_proxy.ledger.flops_per_token,
+        proxy_bp,
+    )
+
+    wt_dir = out_dir / "wind_tunnel"
+    wt_dir.mkdir(exist_ok=True)
+    (wt_dir / "model_proxy.py").write_text(art_proxy.model_py, encoding="utf-8")
+    (wt_dir / "baseline_spec.json").write_text(
+        json.dumps(baseline.__dict__, indent=2), encoding="utf-8"
+    )
+    tmpl_path = Path(__file__).parent / "templates" / "bench.py.tmpl"
+    if tmpl_path.exists():
+        (wt_dir / "bench.py").write_text(tmpl_path.read_text(encoding="utf-8"), encoding="utf-8")
+    (out_dir / "requirements.txt").write_text("torch>=2.2\ndatasets>=2.18\n", encoding="utf-8")
+
+    if make_zip:
+        zip_path = out_dir.with_suffix(".zip")
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for f in out_dir.rglob("*"):
+                if f.is_file():
+                    zf.write(f, f.relative_to(out_dir.parent))
+
+    print(f"Exported ArchLoom bundle to {out_dir}")
+    print(
+        f"  Full  | Total: {inf_full.ledger.total_params:,} | "
+        f"Body: {inf_full.ledger.body_params:,} | "
+        f"Embed+Head: {inf_full.ledger.embed_head_params:,}"
+    )
+    print(
+        f"  Proxy | Total: {inf_proxy.ledger.total_params:,} | "
+        f"Body: {inf_proxy.ledger.body_params:,} | "
+        f"Baseline Match: d={baseline.d_model}, L={baseline.n_layers}, "
+        f"Body={baseline.body_params:,}"
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="archloom", description="ArchLoom M0 Compiler CLI")
+    parser.add_argument("--dogfood-tour", type=Path, default=None, help="Run automated UI tour & dry-run to output dir")
+    sub = parser.add_subparsers(dest="command")
+
+    build_p = sub.add_parser("build", help="Compile a preset or JSON blueprint")
+    build_p.add_argument("target", help="Preset name ('llama', 'looped', 'photon') or path to architecture.json")
+    build_p.add_argument("--out", type=Path, default=Path("archloom_export"), help="Output directory")
+    build_p.add_argument("--zip", action="store_true", help="Also package exported directory as .zip")
+
+    sub.add_parser("ui", help="Launch DearPyGui native desktop studio")
+
+    args = parser.parse_args()
+    if args.dogfood_tour is not None:
+        from archloom.ui.app import run_dogfood_tour
+
+        run_dogfood_tour(args.dogfood_tour)
+        return
+    if args.command == "build":
+        presets = {
+            "llama": build_llama_preset,
+            "looped": build_looped_preset,
+            "photon": build_photon_preset,
+        }
+        if args.target in presets:
+            bp = presets[args.target]()
+        else:
+            bp = ArchBlueprint.model_validate_json(Path(args.target).read_text(encoding="utf-8"))
+        export_blueprint(bp, args.out, make_zip=args.zip)
+    elif args.command == "ui":
+        from archloom.ui.app import launch_app
+
+        launch_app()
+    else:
+        parser.print_help()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,58 @@
+"""Tests for Looped, PHOTON, MoE, and ZIP export."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+from archloom.compiler.codegen import generate_pytorch
+from archloom.compiler.dag import analyze_dag
+from archloom.compiler.resolve import resolve_blueprint
+from archloom.compiler.shape_infer import infer_shapes_and_ledger
+from archloom.main import export_blueprint
+from archloom.presets import build_looped_preset, build_photon_preset
+from archloom.schema import SymbolicDim
+
+
+def test_looped_preset_shared_weights() -> None:
+    bp = build_looped_preset()
+    res = resolve_blueprint(bp, proxy=False)
+    dag = analyze_dag(res.blueprint)
+    assert not dag.diagnostics
+
+    inf = infer_shapes_and_ledger(res.blueprint, dag)
+    assert not inf.diagnostics
+    # Shared weights: body_params should be ~1 layer, not 16 layers
+    assert inf.ledger.body_params < 15_000_000
+
+    art = generate_pytorch(res.blueprint, dag)
+    ast.parse(art.model_py)
+    assert "for _ in range(16):" in art.model_py
+
+
+def test_photon_preset_chunk_unchunk_and_cross_attn() -> None:
+    bp = build_photon_preset()
+    res = resolve_blueprint(bp, proxy=False)
+    dag = analyze_dag(res.blueprint)
+    assert not dag.diagnostics
+
+    inf = infer_shapes_and_ledger(res.blueprint, dag)
+    assert not inf.diagnostics
+    # Verify Chunk(4) -> Unchunk(4) restores S
+    unchunk_edge = inf.edge_shapes["pe6"]
+    assert isinstance(unchunk_edge[1], SymbolicDim)
+    assert (unchunk_edge[1].num, unchunk_edge[1].den) == (1, 1)
+
+    art = generate_pytorch(res.blueprint, dag)
+    ast.parse(art.model_py)
+    assert "class Chunk(nn.Module):" in art.model_py
+    assert "class Unchunk(nn.Module):" in art.model_py
+    assert "kv=v_unchunk_out" in art.model_py
+
+
+def test_export_with_zip_and_bench(tmp_path: Path) -> None:
+    out_dir = tmp_path / "photon_bundle"
+    export_blueprint(build_photon_preset(), out_dir, make_zip=True)
+    assert (out_dir / "wind_tunnel" / "bench.py").exists()
+    assert (out_dir / "requirements.txt").exists()
+    assert out_dir.with_suffix(".zip").exists()
