@@ -48,13 +48,13 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
         dpg.add_separator(parent=parent_tag)
         dpg.add_text("架构点评:", parent=parent_tag, color=(255, 215, 130))
         if is_moe:
-            dpg.add_text("  • 已启用多专家分工：总参数大但每次只激活部分专家，推理更快。", parent=parent_tag, wrap=350, color=(180, 235, 180))
+            dpg.add_text("• 已启用多专家分工：总参数大但每次只激活部分专家，推理更快。", parent=parent_tag, wrap=330, color=(180, 235, 180))
         if is_looped:
-            dpg.add_text("  • 已启用权重共享循环：参数量极省，适合探索深度推理。", parent=parent_tag, wrap=350, color=(180, 235, 180))
+            dpg.add_text("• 已启用权重共享循环：参数量极省，适合探索深度推理。", parent=parent_tag, wrap=330, color=(180, 235, 180))
         if is_sw:
-            dpg.add_text("  • 已启用局部滑窗：大幅节省长文显存，建议保留至少一层全局注意力。", parent=parent_tag, wrap=350, color=(255, 220, 130))
+            dpg.add_text("• 已启用局部滑窗：大幅节省长文显存，建议保留至少一层全局注意力。", parent=parent_tag, wrap=330, color=(255, 220, 130))
         if not (is_moe or is_looped or is_sw):
-            dpg.add_text("  • 标准全连接堆叠：结构均衡，适合作为消融实验的基准线。", parent=parent_tag, wrap=350, color=(180, 210, 240))
+            dpg.add_text("• 标准全连接堆叠：结构均衡，适合作为消融实验的基准线。", parent=parent_tag, wrap=330, color=(180, 210, 240))
     else:
         dpg.add_text("Full Model Ledger", parent=parent_tag, color=(130, 200, 255))
         dpg.add_text(f"  Total Params:       {lf.total_params:,}", parent=parent_tag)

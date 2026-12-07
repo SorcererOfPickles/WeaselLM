@@ -34,6 +34,8 @@ _PLAIN_BLUEPRINT_NAMES: dict[str, str] = {
     "Llama-Style Baseline": "标准堆叠模型",
     "Looped Transformer": "循环共享模型",
     "MoE (8x2 Experts)": "多专家分工模型",
+    "PHOTON Hierarchical": "分层压缩模型",
+    "YOCO (跨层 KV 共享)": "跨层 KV 共享模型",
 }
 
 
