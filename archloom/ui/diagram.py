@@ -16,6 +16,7 @@ from archloom.ui.theme import (
     TEXT_ACCENT,
     TEXT_MUTED,
     TEXT_PRIMARY,
+    get_accent_button_theme,
 )
 
 _ATTN_MODE_TO_ZH = {"self": "自注意力", "cross": "交叉注意力"}
@@ -57,6 +58,19 @@ def _draw_centered_box(
     dpg.draw_text((tx, ty), text, size=font_size, color=(245, 248, 255, 255))
 
 
+def _parent_extent(parent_tag: int | str, fallback: tuple[int, int] = (878, 500)) -> tuple[int, int]:
+    """Best-effort size of the host child window (0 on the very first frame)."""
+    try:
+        w, h = dpg.get_item_rect_size(parent_tag)
+    except Exception:  # noqa: BLE001 - layout not ready yet
+        w = h = 0
+    if not w or w < 400:
+        w = fallback[0]
+    if not h or h < 260:
+        h = fallback[1]
+    return int(w), int(h)
+
+
 def render_2d_diagram(
     parent_tag: int | str,
     state: AppState,
@@ -75,15 +89,15 @@ def render_2d_diagram(
     )
     plain = state.plain_mode
 
+    parent_w, parent_h = _parent_extent(parent_tag)
     fs = max(10, int(14 * zoom))
     fs_sm = max(9, int(12 * zoom))
-    canvas_w = int(890 * zoom)
+    canvas_w = min(854, max(700, parent_w - 20))
     cx = canvas_w // 2
     box_w = int(340 * zoom)
     box_h = int(30 * zoom)
-    exp_w = int(760 * zoom)
-    exp_h = int(78 * zoom)
-    gap = int(10 * zoom)
+    gap = int(9 * zoom)
+    layer_gap = int(7 * zoom)
 
     # Determine which layer indices to display (max 8 compact + 1 expanded)
     if n_layers <= 8:
@@ -107,13 +121,25 @@ def render_2d_diagram(
             if lower:
                 yoco_split = int(lower[0].params.get("times", 8))
 
-    # Compute total height
-    y = int(48 * zoom)
-    total_h = y + (box_h + gap) * 5 + len(display_layers) * (box_h + int(6 * zoom)) + exp_h + int(52 * zoom)
+    # Compute total height (exact, so the canvas never forces a scrollbar)
+    y = int(40 * zoom)
+    layer_rows = sum(1 for item in display_layers if item is not None)
+    gap_rows = sum(1 for item in display_layers if item is None)
+    content_bottom = (
+        y
+        + 2 * (box_h + gap)
+        + layer_rows * (int(26 * zoom) + layer_gap)
+        + gap_rows * int(24 * zoom)
+        + 2 * (box_h + gap)
+        + box_h
+        + int(14 * zoom)
+        + int(30 * zoom)
+    )
+    canvas_h = max(int(300 * zoom), parent_h - 30, content_bottom + int(16 * zoom))
     clickable_rects: list[tuple[int, int, int, int, int]] = []
 
-    with dpg.drawlist(width=canvas_w, height=max(int(700 * zoom), total_h + int(70 * zoom)), parent=parent_tag) as dl_id:
-        dpg.draw_rectangle((0, 0), (canvas_w, max(int(700 * zoom), total_h + int(70 * zoom))), fill=BG_CANVAS, color=BORDER_SUBTLE, rounding=CARD_ROUNDING)
+    with dpg.drawlist(width=canvas_w, height=canvas_h, parent=parent_tag) as dl_id:
+        dpg.draw_rectangle((0, 0), (canvas_w, canvas_h), fill=BG_CANVAS, color=BORDER_SUBTLE, rounding=CARD_ROUNDING)
 
         if plain:
             if yoco_split:
@@ -122,7 +148,7 @@ def render_2d_diagram(
                 arch_name = "循环共享架构"
             else:
                 arch_name = "标准堆叠架构"
-            title = f"{arch_name}  |  共 {n_layers} 层（点击任意层可钻入查看）"
+            title = f"{arch_name}  |  共 {n_layers} 层 · 点击任意层可钻入，底部开关可切换"
         else:
             if yoco_split:
                 arch_name = "YOCO Architecture"
@@ -134,7 +160,7 @@ def render_2d_diagram(
         dpg.draw_text((int(20 * zoom), int(12 * zoom)), title, size=max(11, int(16 * zoom)), color=TEXT_PRIMARY)
 
         # 1. Top: Input Text
-        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, '输入文本: "天空是"' if plain else "Input: token_ids [B, S]", (52, 98, 152, 235), (112, 172, 232, 255), fs)
+        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, '输入文本：“天空是”' if plain else "Input: token_ids [B, S]", (52, 98, 152, 235), (112, 172, 232, 255), fs)
         dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=ARROW_COLOR, thickness=2, size=5)
         y += box_h + gap
 
@@ -149,7 +175,12 @@ def render_2d_diagram(
         layer_y: dict[int, tuple[int, int]] = {}
         for item in display_layers:
             if item is None:
-                dpg.draw_text((cx - int(45 * zoom), y + int(4 * zoom)), f"... 共 {n_layers} 层 ...", size=fs_sm, color=(170, 180, 195, 255))
+                dpg.draw_text(
+                    (cx - int(52 * zoom), y + int(3 * zoom)),
+                    f"⋯ 共 {n_layers} 层 ⋯",
+                    size=max(11, fs_sm),
+                    color=(196, 208, 224, 255),
+                )
                 y += int(24 * zoom)
                 continue
 
@@ -165,11 +196,11 @@ def render_2d_diagram(
                 else:
                     fill_c, bord_c = (65, 125, 90, 200), (115, 185, 145, 230)
                 if is_looped and plain:
-                    lbl = f"第 {item} 层 (共享同一组参数 - 点击钻入)"
+                    lbl = f"第 {item} 层（共享同一组参数 · 点击钻入）"
                 elif plain and is_cross:
-                    lbl = f"第 {item} 层 (交叉注意力 · 复用 KV)"
+                    lbl = f"第 {item} 层（交叉注意力 · 复用 KV）"
                 elif plain:
-                    lbl = f"第 {item} 层 (点击钻入)"
+                    lbl = f"第 {item} 层（点击钻入）"
                 else:
                     lbl = f"Layer {item} (Dive Inside)"
                 bx = cx - box_w // 2
@@ -177,7 +208,7 @@ def render_2d_diagram(
                 _draw_centered_box(bx, y, box_w, bh, lbl, fill_c, bord_c, fs_sm)
                 clickable_rects.append((bx, y, bx + box_w, y + bh, item))
                 layer_y[item] = (y, bh)
-                y += bh + int(8 * zoom)
+                y += bh + layer_gap
 
         stack_bot_y = y - int(6 * zoom)
 
@@ -198,32 +229,43 @@ def render_2d_diagram(
                 dpg.draw_line((rx, uy), (cx + box_w // 2 + 2, uy), color=bus_color, thickness=2)
                 dpg.draw_arrow((cx + box_w // 2 + 2, uy), (rx, uy), color=bus_color, thickness=2, size=5)
             dpg.draw_text(
-                (rx + int(10 * zoom), split_y - int(40 * zoom)),
+                (rx + int(10 * zoom), (split_y + top_y) // 2 - int(22 * zoom)),
                 "KV 共享总线\n（只缓存一次）" if plain else "Shared KV cache",
                 size=fs_sm,
                 color=bus_color,
             )
-            # Half-stack captions on the left margin (kept clear of the layer boxes).
+            # Half-stack captions sit close to the tower and are vertically centered
+            # on the rows they describe, so the bracket reads as a group marker.
             if upper_ys:
-                left_x = int(18 * zoom)
-                bracket_x = cx - box_w // 2 - int(14 * zoom)
-                upper_c = min(upper_ys)
-                lower_c = layer_y[min(layer_y)][0] + layer_y[min(layer_y)][1] // 2
-                dpg.draw_text(
-                    (left_x, upper_c - int(14 * zoom)),
+                bracket_x = cx - box_w // 2 - int(16 * zoom)
+                label_x = bracket_x - int(76 * zoom)
+
+                def _half_caption(items: list[int], caption: str, color: tuple[int, int, int, int]) -> None:
+                    if not items:
+                        return
+                    top = layer_y[items[0]][0] + int(2 * zoom)
+                    bottom = layer_y[items[-1]][0] + layer_y[items[-1]][1] - int(2 * zoom)
+                    center = (top + bottom) // 2
+                    dpg.draw_line((bracket_x, top), (bracket_x, bottom), color=color, thickness=2)
+                    dpg.draw_line((bracket_x, center), (bracket_x - int(7 * zoom), center), color=color, thickness=2)
+                    dpg.draw_text(
+                        (label_x, center - int(15 * zoom)),
+                        caption,
+                        size=max(11, fs_sm),
+                        color=color,
+                    )
+
+                layer_items = [i for i in display_layers if isinstance(i, int)]
+                _half_caption(
+                    [i for i in layer_items if i > yoco_split],
                     f"上半 {n_layers - yoco_split} 层\n交叉注意力" if plain else "upper half\ncross-attention",
-                    size=fs_sm,
-                    color=bus_color,
+                    bus_color,
                 )
-                dpg.draw_line((bracket_x, upper_c), (bracket_x + int(8 * zoom), upper_c), color=bus_color, thickness=2)
-                dpg.draw_line((bracket_x, upper_c), (bracket_x, stack_bot_y - int(20 * zoom)), color=bus_color, thickness=2)
-                dpg.draw_text(
-                    (left_x, lower_c - int(14 * zoom)),
+                _half_caption(
+                    [i for i in layer_items if i <= yoco_split],
                     f"下半 {yoco_split} 层\n自注意力" if plain else "lower half\nself-attention",
-                    size=fs_sm,
-                    color=(150, 200, 165, 255),
+                    (150, 205, 168, 255),
                 )
-                dpg.draw_line((bracket_x, lower_c), (bracket_x + int(8 * zoom), lower_c), color=(150, 200, 165, 255), thickness=2)
 
         # Draw Cross-Layer Bridges on the left of the tower
         for b_idx, (src_l, dst_l) in enumerate(state.bridges):
@@ -255,28 +297,40 @@ def render_2d_diagram(
         dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=ARROW_COLOR, thickness=2, size=5)
         y += box_h + gap
 
-        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, '预测输出: "蓝色的"' if plain else "Output: logits [B, S, V]", (212, 126, 56, 240), (248, 182, 116, 255), fs)
+        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, '预测输出：“蓝色的”' if plain else "Output: logits [B, S, V]", (212, 126, 56, 240), (248, 182, 116, 255), fs)
 
-        # Bottom toggles: MTP head + MoD capacity
+        # Bottom toggles: MTP head + MoD capacity (the visible set is centered as a group)
         mtp_node = next((n for n in state.blueprint.graph.nodes if n.type == "MTP"), None)
         rep_node = next((n for n in state.blueprint.graph.nodes if n.type == "Repeat"), None)
-        ty = y + box_h + int(18 * zoom)
+        ty = y + box_h + int(14 * zoom)
         chip_w = int(238 * zoom)
         chip_h = int(30 * zoom)
+        chips: list[tuple[str, bool, int]] = []
         if mtp_node is not None:
             on = float(mtp_node.params.get("weight", 0.0)) > 0
             n_extra = int(mtp_node.params.get("num_extra_heads", 2))
-            lbl = f"MTP 多词元预测 ×{n_extra}  [{'开' if on else '关'}]"
-            bx = cx - chip_w - int(8 * zoom)
-            _draw_centered_box(bx, ty, chip_w, chip_h, lbl, (58, 120, 92, 235) if on else (54, 60, 72, 200), (120, 210, 160, 255) if on else (110, 118, 130, 180), fs_sm)
-            clickable_rects.append((bx, ty, bx + chip_w, ty + chip_h, -10))
+            chips.append((f"MTP 多词元预测 ×{n_extra}  [{'开' if on else '关'}]", on, -10))
         if rep_node is not None:
             cap = float(rep_node.params.get("mod_capacity", 1.0))
             on = cap < 1.0
-            lbl = f"MoD 深度混合容量 {int(cap * 100)}%  [{'开' if on else '关'}]"
-            bx = cx + int(8 * zoom)
-            _draw_centered_box(bx, ty, chip_w, chip_h, lbl, (58, 120, 92, 235) if on else (54, 60, 72, 200), (120, 210, 160, 255) if on else (110, 118, 130, 180), fs_sm)
-            clickable_rects.append((bx, ty, bx + chip_w, ty + chip_h, -11))
+            chips.append((f"MoD 深度混合容量 {int(cap * 100)}%  [{'开' if on else '关'}]", on, -11))
+        if chips:
+            chip_gap = int(16 * zoom)
+            group_w = len(chips) * chip_w + (len(chips) - 1) * chip_gap
+            bx = cx - group_w // 2
+            for lbl, on, handler_id in chips:
+                _draw_centered_box(
+                    bx,
+                    ty,
+                    chip_w,
+                    chip_h,
+                    lbl,
+                    (52, 118, 86, 240) if on else (58, 66, 84, 235),
+                    (130, 220, 172, 255) if on else (126, 142, 168, 255),
+                    fs_sm,
+                )
+                clickable_rects.append((bx, ty, bx + chip_w, ty + chip_h, handler_id))
+                bx += chip_w + chip_gap
 
     if on_select_layer is not None:
         def _on_click(sender: int | str, app_data: int) -> None:
@@ -310,14 +364,15 @@ def render_module_internals(
 
     plain = state.plain_mode
     mod_title = {"attn": "注意力模块", "ffn": "前馈网络"}.get(module_id, module_id) if plain else module_id
-    dpg.add_text(f"模块内部结构: {mod_title}" if plain else f"Level 2 模块内部: {module_id}", parent=parent_tag, color=TEXT_ACCENT)
+    dpg.add_text(f"模块内部结构：{mod_title}" if plain else f"Level 2 模块内部：{module_id}", parent=parent_tag, color=TEXT_ACCENT)
     if on_dive_l3 is not None:
-        dpg.add_button(
+        dive_btn = dpg.add_button(
             label="查看底层算子图" if plain else "钻入 Level 3 张量代数图 (L3 VOP / TensorWrangle)",
             parent=parent_tag,
             user_data=module_id,
             callback=lambda s, a, u: on_dive_l3(u),
         )
+        dpg.bind_item_theme(dive_btn, get_accent_button_theme())
     dpg.add_separator(parent=parent_tag)
 
     if node is None:
@@ -332,12 +387,13 @@ def render_module_internals(
         attn_mode = str(node.params.get("attn_mode", "self"))
 
         # Visual horizontal ImDrawList flowchart for Level 2 (horizontally centered)
-        w_dl = 890
-        h_dl = 175
+        parent_w, _ = _parent_extent(parent_tag)
+        w_dl = min(854, max(600, parent_w - 16))
+        h_dl = 145
         with dpg.drawlist(width=w_dl, height=h_dl, parent=parent_tag) as l2_dl:
             dpg.draw_rectangle((0, 0), (w_dl, h_dl), fill=BG_CANVAS, color=BORDER_SUBTLE, rounding=CARD_ROUNDING)
-            hint_txt = "点击任意卡片可查看底层算子图" if plain else "点击任意卡片可钻入 Level 3 张量代数图"
-            dpg.draw_text((16, 12), hint_txt, size=13, color=TEXT_MUTED)
+            hint_txt = "提示：点击任意卡片可查看底层算子图" if plain else "提示：点击任意卡片可钻入 Level 3 张量代数图"
+            dpg.draw_text((16, 12), hint_txt, size=13, color=(198, 210, 226, 255))
 
             mask_lbl = _MASK_TYPE_TO_ZH.get(mask_type, mask_type) if plain else mask_type
             rope_lbl = _ROPE_MODE_TO_ZH.get(rope_display, rope_display) if plain else rope_display
@@ -363,7 +419,7 @@ def render_module_internals(
             cgap = 24
             total_cards_w = sum(c[3] for c in cards) + cgap * (len(cards) - 1)
             cx_card = max(14, (w_dl - total_cards_w) // 2)
-            cy_card = 58
+            cy_card = 50
             ch_card = 68
             for c_idx, (c_lbl, c_fill, c_bord, cw) in enumerate(cards):
                 dpg.draw_rectangle((cx_card, cy_card), (cx_card + cw, cy_card + ch_card), fill=c_fill, color=c_bord, rounding=CARD_ROUNDING)
@@ -476,13 +532,14 @@ def render_module_internals(
         )
     elif node.type == "SwiGLU":
         mult = float(node.params.get("mult", 2.6667))
-        w_dl = 890
-        h_dl = 215
+        parent_w, _ = _parent_extent(parent_tag)
+        w_dl = min(854, max(600, parent_w - 16))
+        h_dl = 190
         ox = (w_dl - 810) // 2 - 16
         with dpg.drawlist(width=w_dl, height=h_dl, parent=parent_tag) as l2_ffn_dl:
             dpg.draw_rectangle((0, 0), (w_dl, h_dl), fill=BG_CANVAS, color=BORDER_SUBTLE, rounding=CARD_ROUNDING)
-            ffn_hint = "双路门控加工流（点击任意卡片可查看底层算子图）" if plain else "SwiGLU 双路门控流 (点击任意卡片钻入 Level 3 张量代数图)"
-            dpg.draw_text((16, 12), ffn_hint, size=13, color=TEXT_MUTED)
+            ffn_hint = "双路门控加工流（提示：点击任意卡片可查看底层算子图）" if plain else "SwiGLU 双路门控流（提示：点击任意卡片可钻入 Level 3）"
+            dpg.draw_text((16, 12), ffn_hint, size=13, color=(198, 210, 226, 255))
 
             # Input x
             _draw_centered_box(16 + ox, 86, 76, 48, "输入" if plain else "输入 x", (66, 134, 202, 230), (132, 192, 248, 255), 13)
@@ -526,6 +583,7 @@ def render_module_internals(
             max_value=8.0,
             min_clamped=True,
             max_clamped=True,
+            width=200,
             parent=parent_tag,
             callback=lambda s, a: _set_mult(a),
         )
@@ -544,11 +602,12 @@ def render_module_internals(
         mult = float(node.params.get("mult", 2.6667))
         shared_exp = bool(node.params.get("shared_expert", False))
 
-        w_dl = 890
-        h_dl = 175
+        parent_w, _ = _parent_extent(parent_tag)
+        w_dl = min(854, max(600, parent_w - 16))
+        h_dl = 165
         with dpg.drawlist(width=w_dl, height=h_dl, parent=parent_tag) as l2_moe_dl:
             dpg.draw_rectangle((0, 0), (w_dl, h_dl), fill=BG_CANVAS, color=BORDER_SUBTLE, rounding=CARD_ROUNDING)
-            dpg.draw_text((16, 12), "多专家路由分工流（点击任意卡片可查看底层算子图）", size=13, color=TEXT_MUTED)
+            dpg.draw_text((16, 12), "提示：多专家路由分工流（点击任意卡片可查看底层算子图）", size=13, color=(198, 210, 226, 255))
 
             cards = [
                 ("输入", (55, 115, 175, 220), (120, 175, 235, 255), 74),
@@ -563,7 +622,8 @@ def render_module_internals(
                 ("加权汇合", (102, 108, 124, 230), (165, 175, 195, 255), 96),
                 ("输出", (185, 105, 45, 220), (240, 170, 100, 255), 74),
             ]
-            cx_c = 44
+            total_cw = sum(c[3] for c in cards) + 28 * (len(cards) - 1)
+            cx_c = max(14, (w_dl - total_cw) // 2)
             for c_idx, (c_lbl, c_fill, c_bord, cw) in enumerate(cards):
                 dpg.draw_rectangle((cx_c, 54), (cx_c + cw, 122), fill=c_fill, color=c_bord, rounding=6)
                 lines = c_lbl.split("\n")

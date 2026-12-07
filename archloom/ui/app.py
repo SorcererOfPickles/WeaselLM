@@ -14,7 +14,14 @@ from archloom.ui.diagram import render_2d_diagram, render_module_internals
 from archloom.ui.inspector import render_inspector_panel
 from archloom.ui.ledger import render_ledger_panel
 from archloom.ui.state import AppState
-from archloom.ui.theme import apply_global_theme, get_danger_red_button_theme, get_primary_button_theme
+from archloom.ui.theme import (
+    apply_global_theme,
+    get_accent_button_theme,
+    get_compact_log_theme,
+    get_compact_panel_theme,
+    get_danger_red_button_theme,
+    get_primary_button_theme,
+)
 from archloom.ui.tutorial import TUTORIAL_STEPS, render_tutorial_banner
 
 
@@ -69,7 +76,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 with dpg.child_window(tag="left_panel", height=-1, border=False):
                     with dpg.group(horizontal=True, tag="graph_tabs_bar"):
                         pass
-                    with dpg.child_window(tag="tutorial_container", height=212, border=True, show=state.show_tutorial):
+                    with dpg.child_window(tag="tutorial_container", width=854, height=190, border=True, show=state.show_tutorial):
                         pass
                     with dpg.child_window(tag="canvas_container", border=False):
                         pass
@@ -78,16 +85,17 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     with dpg.child_window(tag="inspector_container", height=210):
                         pass
                     with dpg.child_window(tag="ledger_container", height=285):
-                        pass
-                    with dpg.child_window(tag="plot_container", height=180):
-                        with dpg.plot(label="风洞误差曲线" if state.plain_mode else "Wind-Tunnel Loss", tag="wt_plot", height=-1, width=-1):
+                        dpg.bind_item_theme("ledger_container", get_compact_panel_theme())
+                    with dpg.child_window(tag="plot_container", height=160):
+                        with dpg.plot(label="风洞误差曲线（横轴：训练步数）" if state.plain_mode else "Wind-Tunnel Loss (x: step)", tag="wt_plot", height=-1, width=-1):
                             dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast)
-                            dpg.add_plot_axis(dpg.mvXAxis, label="训练步数" if state.plain_mode else "Step", tag="wt_x_axis")
-                            with dpg.plot_axis(dpg.mvYAxis, label="误差值" if state.plain_mode else "Loss", tag="wt_y_axis"):
+                            dpg.add_plot_axis(dpg.mvXAxis, label="", tag="wt_x_axis")
+                            with dpg.plot_axis(dpg.mvYAxis, label="", tag="wt_y_axis"):
                                 dpg.add_line_series([], [], label="当前模型" if state.plain_mode else "Proxy", tag="wt_proxy_series")
                                 dpg.add_line_series([], [], label="基准模型" if state.plain_mode else "LlamaBaseline", tag="wt_base_series")
                     with dpg.child_window(tag="log_container", height=-1):
-                        dpg.add_text("运行日志" if state.plain_mode else "Subprocess Log", tag="log_title", color=(180, 180, 180))
+                        dpg.bind_item_theme("log_container", get_compact_log_theme())
+                        dpg.add_text("运行日志" if state.plain_mode else "Subprocess Log", tag="log_title", color=(150, 210, 255))
                         dpg.add_text(state.last_log, tag="log_text", wrap=360)
 
     def _select_layer(l_idx: int) -> None:
@@ -152,7 +160,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         else:
             sync_node_positions(state.blueprint)
             dpg.delete_item("canvas_container", children_only=True)
-            with dpg.child_window(parent="canvas_container", tag="l3_editor_wrap", height=-185, border=False):
+            with dpg.child_window(parent="canvas_container", tag="l3_editor_wrap", height=-170, border=False):
                 pass
             render_node_canvas(
                 "l3_editor_wrap",
@@ -175,18 +183,18 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     init_val = str(wrangle.params.get("init_code", ""))
                     fwd_val = str(wrangle.params.get("forward_code", ""))
                     ok, status_msg = _check_wrangle_syntax(init_val, fwd_val)
-                    with dpg.child_window(parent="canvas_container", height=175, border=True):
+                    with dpg.child_window(parent="canvas_container", height=150, border=True):
                         with dpg.group(horizontal=True):
                             if state.plain_mode:
                                 dpg.add_text("自定义张量变换：算子 #1", color=(210, 150, 255))
                                 dpg.add_text(
-                                    f"  |  输入形状 [批大小, 序列长, {d_model}] -> 输出形状 [批大小, 序列长, {d_model}]",
+                                    f"  |  输入形状 [批大小, 序列长, {d_model}] → 输出形状 [批大小, 序列长, {d_model}]",
                                     color=(150, 215, 255),
                                 )
                             else:
                                 dpg.add_text(f"TensorWrangle 代码编辑: {wrangle.id}", color=(210, 150, 255))
                                 dpg.add_text(
-                                    f"  |  输入 x: [B, S, {d_model}]  ->  输出 out: [B, S, {d_model}]",
+                                    f"  |  输入 x: [B, S, {d_model}]  →  输出 out: [B, S, {d_model}]",
                                     color=(150, 215, 255),
                                 )
                             dpg.add_text(
@@ -197,7 +205,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                         dpg.add_input_text(
                             label="初始化代码" if state.plain_mode else "init_code",
                             default_value=init_val,
-                            width=640,
+                            width=780,
                             user_data=wrangle,
                             callback=lambda s, a, w: _update_wrangle(w, "init_code", a),
                         )
@@ -206,7 +214,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                             default_value=fwd_val,
                             multiline=True,
                             height=64,
-                            width=640,
+                            width=780,
                             user_data=wrangle,
                             callback=lambda s, a, w: _update_wrangle(w, "forward_code", a),
                         )
@@ -231,11 +239,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if dpg.does_item_exist("menu_actions"):
             dpg.configure_item("menu_actions", label="操作" if state.plain_mode else "Actions")
         if dpg.does_item_exist("wt_plot"):
-            dpg.configure_item("wt_plot", label="风洞误差曲线" if state.plain_mode else "Wind-Tunnel Loss")
+            dpg.configure_item("wt_plot", label="风洞误差曲线（横轴：训练步数）" if state.plain_mode else "Wind-Tunnel Loss (x: step)")
         if dpg.does_item_exist("wt_x_axis"):
-            dpg.configure_item("wt_x_axis", label="训练步数" if state.plain_mode else "Step")
+            dpg.configure_item("wt_x_axis", label="")
         if dpg.does_item_exist("wt_y_axis"):
-            dpg.configure_item("wt_y_axis", label="误差值" if state.plain_mode else "Loss")
+            dpg.configure_item("wt_y_axis", label="")
         if dpg.does_item_exist("wt_proxy_series"):
             dpg.configure_item("wt_proxy_series", label="当前模型" if state.plain_mode else "Proxy")
         if dpg.does_item_exist("wt_base_series"):
@@ -251,14 +259,22 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             "attn": "注意力模块",
             "ffn": "前馈网络",
         }
+        last_crumb = len(state.nav_stack) - 1
         for idx, (lvl, lbl) in enumerate(state.nav_stack):
             if idx > 0:
-                dpg.add_text(">", parent="graph_tabs_bar")
+                dpg.add_text("›", parent="graph_tabs_bar", color=(120, 136, 160))
             if state.plain_mode:
                 disp_lbl = "底层算子图" if lvl == "L3" else plain_crumb_map.get(lbl, lbl)
             else:
                 disp_lbl = "L3 张量图" if lvl == "L3" else lbl
-            dpg.add_button(label=disp_lbl, parent="graph_tabs_bar", user_data=idx, callback=lambda s, a, u: _jump_crumb(u))
+            if idx == last_crumb:
+                # Current page: plain label, so it does not read as clickable.
+                dpg.add_text(disp_lbl, parent="graph_tabs_bar", color=(240, 244, 252))
+            else:
+                crumb_btn = dpg.add_button(label=disp_lbl, parent="graph_tabs_bar", user_data=idx, callback=lambda s, a, u: _jump_crumb(u))
+                dpg.bind_item_theme(crumb_btn, get_accent_button_theme())
+                with dpg.tooltip(crumb_btn):
+                    dpg.add_text("返回此层级" if state.plain_mode else "Jump back to this level")
 
         # Rebuild Add Node menu strictly for current level
         top_lvl, top_id = state.nav_stack[-1]
@@ -275,18 +291,29 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
         # Shared vs Unique banner in Level 1
         if top_lvl == "L1":
-            dpg.add_button(
+            dpg.add_text("│", parent="graph_tabs_bar", color=(88, 102, 124))
+            unique_btn = dpg.add_button(
                 label="独立定制此层" if state.plain_mode else "转为独立副本 (Make Unique)",
                 parent="graph_tabs_bar",
                 user_data=top_id,
                 callback=lambda s, a, u: _make_unique(u),
             )
+            dpg.bind_item_theme(unique_btn, get_accent_button_theme())
 
+        dpg.add_text("│", parent="graph_tabs_bar", color=(88, 102, 124))
         mode_lbl = "科普" if state.plain_mode else "极客"
-        dpg.add_button(label=f"模式:{mode_lbl}", parent="graph_tabs_bar", callback=lambda: _toggle_mode())
-        dpg.add_button(label="新手教程", parent="graph_tabs_bar", callback=lambda: _toggle_tutorial())
-        dpg.add_button(label="-", parent="graph_tabs_bar", callback=lambda: _apply_zoom(zoom_state["value"] * 0.9))
-        dpg.add_button(label="+", parent="graph_tabs_bar", callback=lambda: _apply_zoom(zoom_state["value"] * 1.1))
+        mode_btn = dpg.add_button(label=f"模式：{mode_lbl}", parent="graph_tabs_bar", callback=lambda: _toggle_mode())
+        with dpg.tooltip(mode_btn):
+            dpg.add_text("切换科普 / 极客术语" if state.plain_mode else "Switch between plain and technical wording")
+        tut_btn = dpg.add_button(label="新手教程", parent="graph_tabs_bar", callback=lambda: _toggle_tutorial())
+        with dpg.tooltip(tut_btn):
+            dpg.add_text("展开或收起教程面板" if state.plain_mode else "Show / hide the tutorial panel")
+        zoom_out_btn = dpg.add_button(label="-", parent="graph_tabs_bar", callback=lambda: _apply_zoom(zoom_state["value"] * 0.9))
+        with dpg.tooltip(zoom_out_btn):
+            dpg.add_text("缩小画布" if state.plain_mode else "Zoom out")
+        zoom_in_btn = dpg.add_button(label="+", parent="graph_tabs_bar", callback=lambda: _apply_zoom(zoom_state["value"] * 1.1))
+        with dpg.tooltip(zoom_in_btn):
+            dpg.add_text("放大画布" if state.plain_mode else "Zoom in")
         dpg.configure_item("tutorial_container", show=state.show_tutorial)
         if state.show_tutorial:
             render_tutorial_banner("tutorial_container", state, _goto_tutorial_step, _toggle_tutorial)

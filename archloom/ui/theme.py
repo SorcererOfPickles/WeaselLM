@@ -9,7 +9,7 @@ BG_WINDOW = (24, 28, 38, 255)
 BG_PANEL = (32, 37, 49, 255)
 BG_CANVAS = (36, 42, 56, 255)
 BG_CARD = (42, 49, 66, 255)
-GRID_LINE = (65, 76, 98, 35)
+GRID_LINE = (78, 90, 116, 80)
 BORDER_SUBTLE = (62, 72, 92, 255)
 LINK_COLOR = (145, 195, 245, 220)
 ARROW_COLOR = (165, 195, 228, 230)
@@ -74,6 +74,17 @@ def apply_global_theme() -> None:
                 dpg.add_theme_color(dpg.mvThemeCol_Button, (48, 56, 70, 255))
                 dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, (64, 76, 96, 255))
                 dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, (78, 94, 120, 255))
+                # Node-editor colors also live in the global theme: some DPG builds
+                # ignore per-item node themes for the grid/link colors.
+                dpg.add_theme_color(dpg.mvNodeCol_GridBackground, BG_CANVAS, category=dpg.mvThemeCat_Nodes)
+                dpg.add_theme_color(dpg.mvNodeCol_GridLine, GRID_LINE, category=dpg.mvThemeCat_Nodes)
+                dpg.add_theme_color(dpg.mvNodeCol_Link, LINK_COLOR, category=dpg.mvThemeCat_Nodes)
+                dpg.add_theme_color(dpg.mvNodeCol_LinkHovered, (190, 225, 255, 255), category=dpg.mvThemeCat_Nodes)
+                dpg.add_theme_color(dpg.mvNodeCol_NodeBackground, BG_CARD, category=dpg.mvThemeCat_Nodes)
+                dpg.add_theme_color(dpg.mvNodeCol_NodeBackgroundHovered, (48, 56, 76, 255), category=dpg.mvThemeCat_Nodes)
+                dpg.add_theme_color(dpg.mvNodeCol_NodeBackgroundSelected, (54, 64, 86, 255), category=dpg.mvThemeCat_Nodes)
+                dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, BORDER_SUBTLE, category=dpg.mvThemeCat_Nodes)
+                dpg.add_theme_color(dpg.mvNodeCol_Pin, (214, 196, 96, 255), category=dpg.mvThemeCat_Nodes)
     dpg.bind_theme(tag)
 
 
@@ -105,6 +116,46 @@ def get_primary_button_theme() -> int | str:
             dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, (60, 165, 100, 255))
             dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, (38, 118, 70, 255))
             dpg.add_theme_color(dpg.mvThemeCol_Text, (255, 255, 255, 255))
+    return tag
+
+
+def get_compact_panel_theme() -> int | str:
+    """Slightly tighter spacing for dense report panels (ledger)."""
+    tag = "theme_compact_panel"
+    if dpg.does_item_exist(tag):
+        return tag
+    with dpg.theme(tag=tag):
+        with dpg.theme_component(dpg.mvAll):
+            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 10, 8)
+            dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 8, 3)
+    return tag
+
+
+def get_compact_log_theme() -> int | str:
+    """Tighter padding/spacing so the narrow run-log card can show two lines."""
+    tag = "theme_compact_log"
+    if dpg.does_item_exist(tag):
+        return tag
+    with dpg.theme(tag=tag):
+        with dpg.theme_component(dpg.mvAll):
+            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 8, 4)
+            dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 8, 4)
+    return tag
+
+
+def get_accent_button_theme() -> int | str:
+    """Subtle outlined button used for in-canvas 'dive inside' actions."""
+    tag = "theme_accent_btn"
+    if dpg.does_item_exist(tag):
+        return tag
+    with dpg.theme(tag=tag):
+        with dpg.theme_component(dpg.mvButton):
+            dpg.add_theme_color(dpg.mvThemeCol_Button, (52, 68, 92, 255))
+            dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, (68, 92, 124, 255))
+            dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, (44, 58, 78, 255))
+            dpg.add_theme_color(dpg.mvThemeCol_Text, (158, 214, 255, 255))
+            dpg.add_theme_color(dpg.mvThemeCol_Border, (98, 138, 178, 255))
+            dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, 1)
     return tag
 
 

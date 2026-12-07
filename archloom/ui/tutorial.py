@@ -82,15 +82,15 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
         "0.1", "画布缩放与面板宽度",
         "熟悉界面基本操作。",
         "在画布内滚动鼠标滚轮放大/缩小；拖动左右两栏之间的分隔线调整右侧面板宽度；在画布空白处点右键打开菜单。",
-        "画布缩放只改变节点显示的坐标与间距，不改变 architecture.json 里的 pos 数值；拖动后的位置会在下一次重绘前写回蓝图。",
+        "画布缩放只改变节点显示的坐标与间距，不会改动蓝图里保存的位置；拖动后的位置会在下一次重绘前写回蓝图。",
         "不涉及模型结构变化。",
         "llama", ("L0",),
     ),
     TutorialStep(
         "0.2", "逐层钻入与返回",
         "理解四级视图的边界。",
-        "点击单塔里任意「第 X 层」进入 L1；点注意力卡片上的「查看内部」进入 L2；在 L2 点「钻入 Level 3」进入 L3；按 U 或 Backspace 逐级返回。",
-        "L0 = 全模型拓扑，L1 = 单层内部的模块连接，L2 = 单个模块的机制参数，L3 = 模块内部的张量算子图。面包屑显示当前路径。",
+        "点击单塔里任意「第 X 层」进入层内部；点「查看内部」进入模块内部；在模块内部点「查看底层算子图」进入算子视图；按 U 键或退格键逐级返回。",
+        "四个视图依次是：全模型拓扑（L0）、单层模块连接（L1）、模块参数（L2）、张量算子图（L3）；界面面包屑用中文名显示当前路径，点面包屑可直接跳回。",
         "视图变化不改变数值结果。",
         "llama", ("L0",), _nav_deep,
     ),
@@ -294,15 +294,15 @@ def render_tutorial_banner(
 
     with dpg.group(horizontal=True, parent=parent_tag):
         dpg.add_text(f"教程 {idx + 1}/{total}", color=TEXT_ACCENT)
-        dpg.add_button(label="< 上一关", callback=lambda: on_select_step(max(0, idx - 1)))
-        dpg.add_button(label="下一关 >", callback=lambda: on_select_step(min(total - 1, idx + 1)))
+        dpg.add_button(label="‹ 上一关", callback=lambda: on_select_step(max(0, idx - 1)))
+        dpg.add_button(label="下一关 ›", callback=lambda: on_select_step(min(total - 1, idx + 1)))
         dpg.add_text(step.code, color=TEXT_MUTED)
         if done:
             dpg.add_text("✓ 已完成", color=TEXT_SUCCESS)
         dpg.add_spacer(width=6)
         dpg.add_button(label="隐藏", callback=lambda: on_close())
 
-    dpg.add_text(f"{step.title} — {step.goal}", parent=parent_tag, color=TEXT_PRIMARY, wrap=880)
-    dpg.add_text(f"操作：{step.steps}", parent=parent_tag, color=TEXT_WARN, wrap=880)
-    dpg.add_text(f"原理：{step.detail}", parent=parent_tag, color=TEXT_MUTED, wrap=880)
-    dpg.add_text(f"影响：{step.impact}", parent=parent_tag, color=TEXT_SUCCESS, wrap=880)
+    dpg.add_text(f"{step.title} — {step.goal}", parent=parent_tag, color=TEXT_PRIMARY, wrap=810)
+    dpg.add_text(f"操作：{step.steps}", parent=parent_tag, color=TEXT_WARN, wrap=810)
+    dpg.add_text(f"原理：{step.detail}", parent=parent_tag, color=TEXT_MUTED, wrap=810)
+    dpg.add_text(f"影响：{step.impact}", parent=parent_tag, color=TEXT_SUCCESS, wrap=810)

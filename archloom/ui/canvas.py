@@ -9,7 +9,7 @@ import dearpygui.dearpygui as dpg
 from archloom.registry.nodes import NODE_REGISTRY, resolve_node_ports
 from archloom.schema import ArchBlueprint, NodeType, SymbolicDim, TensorShape
 from archloom.ui.state import AppState
-from archloom.ui.theme import get_node_theme, get_soft_grid_theme
+from archloom.ui.theme import get_accent_button_theme, get_node_theme, get_soft_grid_theme
 
 _LIVE_EDITOR_ID: int | str | None = None
 _LIVE_NODE_TAGS: dict[str, tuple[int | str, float]] = {}
@@ -190,12 +190,17 @@ def render_node_canvas(
                 on_graph_change()
 
     if graph_key != "root":
-        dpg.add_text("拖拽端口连线 · 滚轮缩放 · 按 U 返回上一级", parent=parent_tag, color=(150, 160, 175))
+        dpg.add_text(
+            "拖拽端口连线 · 滚轮缩放 · 右键打开菜单 · 按 U 返回上一级",
+            parent=parent_tag,
+            color=(186, 198, 216),
+        )
 
+    # The built-in minimap overlays the bottom-right of the canvas and covers
+    # real node ports on these compact graphs, so it is intentionally omitted.
     with dpg.node_editor(
         parent=parent_tag,
-        minimap=True,
-        minimap_location=dpg.mvNodeMiniMap_Location_BottomRight,
+        minimap=False,
         callback=_on_link,
         delink_callback=_on_delink,
     ) as editor_id:
@@ -277,7 +282,7 @@ def render_node_canvas(
                         desc = "共享同一组参数反复思考" if node.params.get("share_weights", False) else "双击可查看内部结构"
                     if desc:
                         with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Static):
-                            dpg.add_text(desc, color=(170, 175, 185))
+                            dpg.add_text(desc, color=(188, 196, 210))
 
                 for p in in_p:
                     with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Input) as aid:
@@ -297,10 +302,11 @@ def render_node_canvas(
                     if node.type in ("Attention", "MoE", "SwiGLU"):
                         with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Static):
                             btn_dive = dpg.add_button(
-                                label="查看内部 ->" if plain_mode else "Level 2 ->",
+                                label="查看内部 →" if plain_mode else "Level 2 →",
                                 user_data=node.id,
                                 callback=lambda s, a, u: on_jump_subgraph(u),
                             )
+                            dpg.bind_item_theme(btn_dive, get_accent_button_theme())
                             with dpg.tooltip(btn_dive):
                                 dpg.add_text("点击或双击节点进入内部" if plain_mode else "Click or double-click to Dive Inside")
 
