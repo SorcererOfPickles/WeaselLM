@@ -82,8 +82,8 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
     TutorialStep(
         "0.1", "画布缩放与面板宽度",
         "熟悉界面基本操作。",
-        "在画布内滚动鼠标滚轮放大/缩小；拖动左右两栏之间的分隔线调整右侧面板宽度；在画布空白处点右键打开菜单。",
-        "画布缩放只改变节点显示的坐标与间距，不会改动蓝图里保存的位置；拖动后的位置会在下一次重绘前写回蓝图。",
+        "在画布内滚动鼠标滚轮放大/缩小；拖动左右两栏之间的竖直分隔线调整右侧面板宽度；在画布空白处点右键打开菜单。",
+        "画布缩放只改变节点显示的坐标与间距，不会改动蓝图里保存的位置；左栏保留固定最小宽度，画布不会被挤扁。",
         "不涉及模型结构变化。",
         "llama", ("L0",),
     ),
@@ -91,7 +91,7 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
         "0.2", "逐层钻入与返回",
         "理解四级视图的边界。",
         "点击单塔里任意「第 X 层」进入层内部；点「查看内部」进入模块内部；在模块内部点「查看底层算子图」进入算子视图；按 U 键或退格键逐级返回。",
-        "四个视图依次是：全模型拓扑（L0）、单层模块连接（L1）、模块参数（L2）、张量算子图（L3）；界面面包屑用中文名显示当前路径，点面包屑可直接跳回。",
+        "四个视图依次是：全模型拓扑（L0）、单层模块连接（L1）、模块参数（L2）、张量算子图（L3）；界面面包屑用中文名显示当前路径，点面包屑可直接跳回。模型总览层是只读的，添加节点必须在 L1 或 L3 里进行。",
         "视图变化不改变数值结果。",
         "llama", ("L0",), _nav_deep,
     ),
@@ -243,11 +243,11 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
 
 
 _EN_STEPS: dict[str, tuple[str, str, str, str]] = {
-    "0.1": ("Canvas zoom & panel width", "Scroll inside the canvas to zoom; drag the divider to resize the right panel; right-click the canvas for the menu.",
-            "Zoom only changes the drawn spacing, not the stored node positions.",
+    "0.1": ("Canvas zoom & panel width", "Scroll inside the canvas to zoom; drag the vertical divider between the two panes to resize the right panel; right-click the canvas for the menu.",
+            "Zoom only changes the drawn spacing, not the stored node positions. The left pane keeps a fixed minimum width so the canvas is never squeezed.",
             "No model change."),
     "0.2": ("Dive into layers and back", "Click any layer bar to open L1, use 'View inside' for L2, then 'Dive into tensor graph' for L3. Press U or Backspace to go back.",
-            "L0 = whole model, L1 = one block, L2 = one module, L3 = tensor operators.",
+            "L0 = whole model (read-only overview), L1 = one block, L2 = one module, L3 = tensor operators. Adding nodes is only possible inside L1/L3.",
             "No numeric change."),
     "0.3": ("Run the wind-tunnel baseline", "Click the green 'Start Wind Tunnel' button and wait for 16/16 steps; it turns red while running.",
             "A small proxy model trains together with a parameter-matched Llama baseline and logs cross-entropy per step.",

@@ -82,36 +82,38 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.bind_item_theme(btn_wt, get_primary_button_theme())
             dpg.add_button(label=t("action.export_code"), tag="btn_dry_run", callback=lambda: _run_dry_run())
 
-        # Fixed left column + fluid right column. The table variant used before could
-        # collapse the left column and clip the canvas when the window was resized or
-        # maximized, so this uses the plain group layout that has a stable minimum width.
-        with dpg.group(horizontal=True):
-            with dpg.child_window(tag="left_panel", width=912, height=-1, border=False):
-                with dpg.group(horizontal=True, tag="graph_tabs_bar"):
-                    pass
-                with dpg.child_window(tag="tutorial_container", width=-1, height=190, border=True, show=state.show_tutorial):
-                    pass
-                with dpg.child_window(tag="canvas_container", border=False):
-                    pass
+        # Left column has a fixed width (so the canvas is never squeezed) and the right
+        # column stretches; the border between them stays draggable.
+        with dpg.table(header_row=False, resizable=True, policy=dpg.mvTable_SizingFixedFit, borders_innerV=True, pad_outerX=False):
+            dpg.add_table_column(init_width_or_weight=912, width_fixed=True)
+            dpg.add_table_column(init_width_or_weight=420, width_stretch=True)
+            with dpg.table_row():
+                with dpg.child_window(tag="left_panel", width=-1, height=-1, border=False):
+                    with dpg.group(horizontal=True, tag="graph_tabs_bar"):
+                        pass
+                    with dpg.child_window(tag="tutorial_container", width=-1, height=190, border=True, show=state.show_tutorial):
+                        pass
+                    with dpg.child_window(tag="canvas_container", border=False):
+                        pass
 
-            with dpg.child_window(tag="right_panel", width=-1, height=-1, border=False):
-                with dpg.child_window(tag="inspector_container", height=210):
-                    pass
-                with dpg.child_window(tag="ledger_container", height=285):
-                    dpg.bind_item_theme("ledger_container", get_compact_panel_theme())
-                with dpg.child_window(tag="plot_container", height=160):
-                    with dpg.plot(label=t("panel.plot"), tag="wt_plot", height=-1, width=-1):
-                        dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast)
-                        dpg.add_plot_axis(dpg.mvXAxis, label="", tag="wt_x_axis")
-                        with dpg.plot_axis(dpg.mvYAxis, label="", tag="wt_y_axis"):
-                            dpg.add_line_series([], [], label=t("panel.series_proxy"), tag="wt_proxy_series")
-                            dpg.add_line_series([], [], label=t("panel.series_base"), tag="wt_base_series")
-                    dpg.set_axis_limits("wt_x_axis", 0.0, 20.0)
-                    dpg.set_axis_limits("wt_y_axis", 0.0, 9.0)
-                with dpg.child_window(tag="log_container", height=-1):
-                    dpg.bind_item_theme("log_container", get_compact_log_theme())
-                    dpg.add_text(t("panel.log"), tag="log_title", color=(150, 210, 255))
-                    dpg.add_text(state.last_log, tag="log_text", wrap=360)
+                with dpg.child_window(tag="right_panel", width=-1, height=-1, border=False):
+                    with dpg.child_window(tag="inspector_container", height=210):
+                        pass
+                    with dpg.child_window(tag="ledger_container", height=285):
+                        dpg.bind_item_theme("ledger_container", get_compact_panel_theme())
+                    with dpg.child_window(tag="plot_container", height=160):
+                        with dpg.plot(label=t("panel.plot"), tag="wt_plot", height=-1, width=-1):
+                            dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast)
+                            dpg.add_plot_axis(dpg.mvXAxis, label="", tag="wt_x_axis")
+                            with dpg.plot_axis(dpg.mvYAxis, label="", tag="wt_y_axis"):
+                                dpg.add_line_series([], [], label=t("panel.series_proxy"), tag="wt_proxy_series")
+                                dpg.add_line_series([], [], label=t("panel.series_base"), tag="wt_base_series")
+                        dpg.set_axis_limits("wt_x_axis", 0.0, 20.0)
+                        dpg.set_axis_limits("wt_y_axis", 0.0, 9.0)
+                    with dpg.child_window(tag="log_container", height=-1):
+                        dpg.bind_item_theme("log_container", get_compact_log_theme())
+                        dpg.add_text(t("panel.log"), tag="log_title", color=(150, 210, 255))
+                        dpg.add_text(state.last_log, tag="log_text", wrap=360)
 
     def _select_layer(l_idx: int) -> None:
         if l_idx == -10:  # toggle MTP heads
@@ -297,12 +299,19 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         top_lvl, top_id = state.nav_stack[-1]
         if dpg.does_item_exist("add_node_menu"):
             dpg.delete_item("add_node_menu", children_only=True)
+            if top_lvl == "L0":
+                # The overview tower has no editable node canvas; keep the entry disabled.
+                dpg.add_menu_item(
+                    label="请先钻入某一层" if not is_en() else "Dive into a layer first",
+                    parent="add_node_menu",
+                    enabled=False,
+                )
             for nt, spec in NODE_REGISTRY.items():
                 is_l3_only = spec.category.startswith("L3_")
                 if top_lvl == "L3":
                     if is_l3_only or nt == "Linear":
                         dpg.add_menu_item(label=nt, parent="add_node_menu", user_data=nt, callback=lambda s, a, u: _add_node(u))
-                else:
+                elif top_lvl == "L1":
                     if not is_l3_only:
                         dpg.add_menu_item(label=nt, parent="add_node_menu", user_data=nt, callback=lambda s, a, u: _add_node(u))
 
@@ -512,6 +521,15 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _add_node(node_type: NodeType) -> None:
         spec = NODE_REGISTRY[node_type]
         top_lvl = state.nav_stack[-1][0]
+        if top_lvl == "L0":
+            # L0 is the macro view: adding loose nodes here would break the whole tower.
+            state.last_log = (
+                "L0 is the overview — dive into a layer first, then add nodes there."
+                if is_en()
+                else "模型总览层不能直接加节点：请先点进某一层（L1）或算子图（L3）。"
+            )
+            dpg.set_value("log_text", state.last_log)
+            return
         if spec.category.startswith("L3_") and top_lvl != "L3":
             state.last_log = f"提示: {node_type} 是 Level 3 原子积木，请先钻入 Level 3 后再添加。"
             dpg.set_value("log_text", state.last_log)
