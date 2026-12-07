@@ -82,34 +82,36 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.bind_item_theme(btn_wt, get_primary_button_theme())
             dpg.add_button(label=t("action.export_code"), tag="btn_dry_run", callback=lambda: _run_dry_run())
 
-        with dpg.table(header_row=False, resizable=True, policy=dpg.mvTable_SizingStretchProp, borders_innerV=True):
-            dpg.add_table_column(init_width_or_weight=0.68)
-            dpg.add_table_column(init_width_or_weight=0.32)
-            with dpg.table_row():
-                with dpg.child_window(tag="left_panel", height=-1, border=False):
-                    with dpg.group(horizontal=True, tag="graph_tabs_bar"):
-                        pass
-                    with dpg.child_window(tag="tutorial_container", width=854, height=190, border=True, show=state.show_tutorial):
-                        pass
-                    with dpg.child_window(tag="canvas_container", border=False):
-                        pass
+        # Fixed left column + fluid right column. The table variant used before could
+        # collapse the left column and clip the canvas when the window was resized or
+        # maximized, so this uses the plain group layout that has a stable minimum width.
+        with dpg.group(horizontal=True):
+            with dpg.child_window(tag="left_panel", width=912, height=-1, border=False):
+                with dpg.group(horizontal=True, tag="graph_tabs_bar"):
+                    pass
+                with dpg.child_window(tag="tutorial_container", width=-1, height=190, border=True, show=state.show_tutorial):
+                    pass
+                with dpg.child_window(tag="canvas_container", border=False):
+                    pass
 
-                with dpg.child_window(tag="right_panel", height=-1, border=False):
-                    with dpg.child_window(tag="inspector_container", height=210):
-                        pass
-                    with dpg.child_window(tag="ledger_container", height=285):
-                        dpg.bind_item_theme("ledger_container", get_compact_panel_theme())
-                    with dpg.child_window(tag="plot_container", height=160):
-                        with dpg.plot(label=t("panel.plot"), tag="wt_plot", height=-1, width=-1):
-                            dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast)
-                            dpg.add_plot_axis(dpg.mvXAxis, label="", tag="wt_x_axis")
-                            with dpg.plot_axis(dpg.mvYAxis, label="", tag="wt_y_axis"):
-                                dpg.add_line_series([], [], label=t("panel.series_proxy"), tag="wt_proxy_series")
-                                dpg.add_line_series([], [], label=t("panel.series_base"), tag="wt_base_series")
-                    with dpg.child_window(tag="log_container", height=-1):
-                        dpg.bind_item_theme("log_container", get_compact_log_theme())
-                        dpg.add_text(t("panel.log"), tag="log_title", color=(150, 210, 255))
-                        dpg.add_text(state.last_log, tag="log_text", wrap=360)
+            with dpg.child_window(tag="right_panel", width=-1, height=-1, border=False):
+                with dpg.child_window(tag="inspector_container", height=210):
+                    pass
+                with dpg.child_window(tag="ledger_container", height=285):
+                    dpg.bind_item_theme("ledger_container", get_compact_panel_theme())
+                with dpg.child_window(tag="plot_container", height=160):
+                    with dpg.plot(label=t("panel.plot"), tag="wt_plot", height=-1, width=-1):
+                        dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast)
+                        dpg.add_plot_axis(dpg.mvXAxis, label="", tag="wt_x_axis")
+                        with dpg.plot_axis(dpg.mvYAxis, label="", tag="wt_y_axis"):
+                            dpg.add_line_series([], [], label=t("panel.series_proxy"), tag="wt_proxy_series")
+                            dpg.add_line_series([], [], label=t("panel.series_base"), tag="wt_base_series")
+                    dpg.set_axis_limits("wt_x_axis", 0.0, 20.0)
+                    dpg.set_axis_limits("wt_y_axis", 0.0, 9.0)
+                with dpg.child_window(tag="log_container", height=-1):
+                    dpg.bind_item_theme("log_container", get_compact_log_theme())
+                    dpg.add_text(t("panel.log"), tag="log_title", color=(150, 210, 255))
+                    dpg.add_text(state.last_log, tag="log_text", wrap=360)
 
     def _select_layer(l_idx: int) -> None:
         if l_idx == -10:  # toggle MTP heads
@@ -560,6 +562,20 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     return tags
 
 
+def _viewport_size(default_w: int, default_h: int) -> tuple[int, int]:
+    """Allow WEASELLM_VIEWPORT=1680x997 so layout can be checked at other sizes."""
+    import os
+
+    raw = os.environ.get("WEASELLM_VIEWPORT", "")
+    if "x" in raw:
+        try:
+            w, h = raw.lower().split("x", 1)
+            return max(1024, int(w)), max(600, int(h))
+        except Exception:
+            pass
+    return default_w, default_h
+
+
 def run_ui_tour(out_dir: Path) -> None:
     """Fast visual-review tour: inject simulated wind-tunnel curves and capture 5 numbered PNGs."""
     import os
@@ -585,7 +601,8 @@ def run_ui_tour(out_dir: Path) -> None:
         else "风洞模拟曲线已就绪：当前模型 4.82 对比 基准模型 5.09"
     )
 
-    dpg.create_viewport(title="ArchLoom - UI Tour", width=1360, height=820)
+    _vp_w, _vp_h = _viewport_size(1360, 820)
+    dpg.create_viewport(title="ArchLoom - UI Tour", width=_vp_w, height=_vp_h)
     dpg.setup_dearpygui()
     dpg.show_viewport()
     dpg.set_primary_window("main_window", True)
@@ -747,7 +764,8 @@ def launch_app() -> None:
     zoom_state = tags["zoom_state"]
     render_view = tags["render_view"]
     refresh_all = tags["refresh_all"]
-    dpg.create_viewport(title="WeaselLM - Native LLM Architecture CAD", width=1360, height=820)
+    _vp_w, _vp_h = _viewport_size(1360, 820)
+    dpg.create_viewport(title="WeaselLM - Native LLM Architecture CAD", width=_vp_w, height=_vp_h)
     dpg.setup_dearpygui()
     dpg.show_viewport()
     dpg.set_primary_window("main_window", True)
