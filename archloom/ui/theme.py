@@ -95,6 +95,19 @@ def get_soft_grid_theme() -> int | str:
     return tag
 
 
+def get_primary_button_theme() -> int | str:
+    tag = "theme_primary_green_btn"
+    if dpg.does_item_exist(tag):
+        return tag
+    with dpg.theme(tag=tag):
+        with dpg.theme_component(dpg.mvButton):
+            dpg.add_theme_color(dpg.mvThemeCol_Button, (46, 138, 82, 255))
+            dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, (60, 165, 100, 255))
+            dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, (38, 118, 70, 255))
+            dpg.add_theme_color(dpg.mvThemeCol_Text, (255, 255, 255, 255))
+    return tag
+
+
 def get_node_theme(node_type: str) -> int | str:
     tag = f"theme_node_{node_type}"
     if dpg.does_item_exist(tag):
