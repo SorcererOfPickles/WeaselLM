@@ -65,4 +65,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
         dpg.add_text(ok_msg, parent=parent_tag, color=(150, 230, 150))
     for diag in diags:
         col = (255, 100, 100) if diag.level == "error" else (255, 210, 100)
-        dpg.add_text(f"  [{diag.level.upper()}] {diag.message}", parent=parent_tag, wrap=360, color=col)
+        if state.plain_mode and "L3 自定义图已接管模块" in diag.message:
+            dpg.add_text("  提示：已启用自定义底层算子，导出时将使用该自定义结构", parent=parent_tag, wrap=360, color=col)
+        else:
+            dpg.add_text(f"  [{diag.level.upper()}] {diag.message}", parent=parent_tag, wrap=360, color=col)

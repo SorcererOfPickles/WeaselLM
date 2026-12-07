@@ -16,6 +16,12 @@ _PLAIN_PORT_NAMES: dict[str, str] = {
     "a": "主路",
     "b": "支路",
     "out": "输出",
+    "q": "查询",
+    "k": "键",
+    "v": "值",
+    "u": "输入序列",
+    "decay": "衰减门",
+    "state_out": "状态输出",
 }
 
 _PLAIN_NAMES: dict[str, str] = {
@@ -37,9 +43,9 @@ _PLAIN_NAMES: dict[str, str] = {
     "Activation": "激活函数",
     "Norm": "归一化",
     "LearnableParam": "可学习参数",
-    "SDPA_Core": "SDPA 核心块",
+    "SDPA_Core": "核心注意力计算",
     "Scan_Core": "Scan 扫描核",
-    "TensorWrangle": "Wrangle",
+    "TensorWrangle": "自定义算子 #1",
 }
 
 _PLAIN_DESCS: dict[str, str] = {
@@ -56,10 +62,10 @@ _PLAIN_DESCS: dict[str, str] = {
 }
 
 _L3_ROLE_NAMES: dict[str, str] = {
-    "q_proj": "Q 投影",
-    "k_proj": "K 投影",
-    "v_proj": "V 投影",
-    "o_proj": "Output 投影",
+    "q_proj": "查询投影",
+    "k_proj": "键投影",
+    "v_proj": "值投影",
+    "o_proj": "输出投影",
     "gate_proj": "Gate 投影",
     "up_proj": "Up 投影",
     "down_proj": "Down 投影",
@@ -197,7 +203,7 @@ def render_node_canvas(
                         if node.id in _L3_ROLE_NAMES:
                             label = _L3_ROLE_NAMES[node.id]
                         elif node.type == "TensorWrangle":
-                            label = f"Wrangle ({node.id})"
+                            label = "自定义算子 #1"
                         else:
                             label = plain
                     else:

@@ -66,17 +66,17 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     pass
 
             with dpg.child_window(tag="right_panel", width=-1, height=-1):
-                with dpg.child_window(tag="inspector_container", height=230):
+                with dpg.child_window(tag="inspector_container", height=210):
                     pass
-                with dpg.child_window(tag="ledger_container", height=250):
+                with dpg.child_window(tag="ledger_container", height=285):
                     pass
                 with dpg.child_window(tag="plot_container", height=180):
-                    with dpg.plot(label="风洞 Loss 曲线" if state.plain_mode else "Wind-Tunnel Loss", tag="wt_plot", height=-1, width=-1):
+                    with dpg.plot(label="风洞误差曲线" if state.plain_mode else "Wind-Tunnel Loss", tag="wt_plot", height=-1, width=-1):
                         dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast)
-                        dpg.add_plot_axis(dpg.mvXAxis, label="Step", tag="wt_x_axis")
-                        with dpg.plot_axis(dpg.mvYAxis, label="Loss", tag="wt_y_axis"):
-                            dpg.add_line_series([], [], label="Proxy", tag="wt_proxy_series")
-                            dpg.add_line_series([], [], label="LlamaBaseline", tag="wt_base_series")
+                        dpg.add_plot_axis(dpg.mvXAxis, label="训练步数" if state.plain_mode else "Step", tag="wt_x_axis")
+                        with dpg.plot_axis(dpg.mvYAxis, label="误差值" if state.plain_mode else "Loss", tag="wt_y_axis"):
+                            dpg.add_line_series([], [], label="当前模型" if state.plain_mode else "Proxy", tag="wt_proxy_series")
+                            dpg.add_line_series([], [], label="基准模型" if state.plain_mode else "LlamaBaseline", tag="wt_base_series")
                 with dpg.child_window(tag="log_container", height=-1):
                     dpg.add_text("运行日志" if state.plain_mode else "Subprocess Log", tag="log_title", color=(180, 180, 180))
                     dpg.add_text(state.last_log, tag="log_text", wrap=360)
@@ -130,11 +130,18 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     ok, status_msg = _check_wrangle_syntax(init_val, fwd_val)
                     with dpg.child_window(parent="canvas_container", height=175, border=True):
                         with dpg.group(horizontal=True):
-                            dpg.add_text(f"TensorWrangle 代码编辑: {wrangle.id}", color=(210, 150, 255))
-                            dpg.add_text(
-                                f"  |  输入 x: [B, S, {d_model}]  ->  输出 out: [B, S, {d_model}]",
-                                color=(150, 215, 255),
-                            )
+                            if state.plain_mode:
+                                dpg.add_text("自定义张量变换：算子 #1", color=(210, 150, 255))
+                                dpg.add_text(
+                                    f"  |  输入形状 [批大小, 序列长, {d_model}] -> 输出形状 [批大小, 序列长, {d_model}]",
+                                    color=(150, 215, 255),
+                                )
+                            else:
+                                dpg.add_text(f"TensorWrangle 代码编辑: {wrangle.id}", color=(210, 150, 255))
+                                dpg.add_text(
+                                    f"  |  输入 x: [B, S, {d_model}]  ->  输出 out: [B, S, {d_model}]",
+                                    color=(150, 215, 255),
+                                )
                             dpg.add_text(
                                 f"  |  {status_msg}",
                                 tag="wrangle_syntax_status",
@@ -177,7 +184,15 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if dpg.does_item_exist("menu_actions"):
             dpg.configure_item("menu_actions", label="操作" if state.plain_mode else "Actions")
         if dpg.does_item_exist("wt_plot"):
-            dpg.configure_item("wt_plot", label="风洞 Loss 曲线" if state.plain_mode else "Wind-Tunnel Loss")
+            dpg.configure_item("wt_plot", label="风洞误差曲线" if state.plain_mode else "Wind-Tunnel Loss")
+        if dpg.does_item_exist("wt_x_axis"):
+            dpg.configure_item("wt_x_axis", label="训练步数" if state.plain_mode else "Step")
+        if dpg.does_item_exist("wt_y_axis"):
+            dpg.configure_item("wt_y_axis", label="误差值" if state.plain_mode else "Loss")
+        if dpg.does_item_exist("wt_proxy_series"):
+            dpg.configure_item("wt_proxy_series", label="当前模型" if state.plain_mode else "Proxy")
+        if dpg.does_item_exist("wt_base_series"):
+            dpg.configure_item("wt_base_series", label="基准模型" if state.plain_mode else "LlamaBaseline")
         if dpg.does_item_exist("log_title"):
             dpg.set_value("log_title", "运行日志" if state.plain_mode else "Subprocess Log")
 
@@ -331,7 +346,7 @@ def run_ui_tour(out_dir: Path) -> None:
     state.proxy_losses = [round(8.35 - 3.6 * (1.0 - 0.86**i), 3) for i in range(1, 21)]
     state.base_steps = steps
     state.base_losses = [round(8.38 - 3.4 * (1.0 - 0.85**i), 3) for i in range(1, 21)]
-    state.last_log = "风洞模拟曲线已就绪: Proxy 4.82 vs Baseline 5.09"
+    state.last_log = "风洞模拟曲线已就绪：当前模型 4.82 对比 基准模型 5.09"
 
     dpg.create_viewport(title="ArchLoom - UI Tour", width=1360, height=820)
     dpg.setup_dearpygui()
