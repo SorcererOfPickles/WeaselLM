@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import dearpygui.dearpygui as dpg
@@ -92,6 +93,17 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         state.dive_into("L3", mod_id)
         zoom_state["refresh_all"] = True
 
+    def _check_wrangle_syntax(init_code: str, fwd_code: str) -> tuple[bool, str]:
+        for label, code in (("init_code", init_code), ("forward_code", fwd_code)):
+            src = code.strip()
+            if not src:
+                continue
+            try:
+                ast.parse(src)
+            except SyntaxError as exc:
+                return False, f"语法错误 ({label} L{exc.lineno}): {exc.msg}"
+        return True, "语法有效"
+
     def _render_active_view() -> None:
         top_lvl, top_id = state.nav_stack[-1]
         if top_lvl == "L0":
@@ -102,7 +114,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             render_module_internals("canvas_container", state, top_id, _refresh_ledger_and_view, on_dive_l3=_dive_into_l3)
         else:
             dpg.delete_item("canvas_container", children_only=True)
-            with dpg.child_window(parent="canvas_container", tag="l3_editor_wrap", height=-165, border=False):
+            with dpg.child_window(parent="canvas_container", tag="l3_editor_wrap", height=-185, border=False):
                 pass
             render_node_canvas("l3_editor_wrap", state.blueprint, f"L3:{top_id}", state=state, on_graph_change=_refresh_ledger_only, zoom=zoom_state["value"])
             # Inline TensorWrangle code editor if a Wrangle node exists in this L3 graph
@@ -110,20 +122,34 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             if l3_sg is not None:
                 wrangle = next((n for n in l3_sg.nodes if n.type == "TensorWrangle"), None)
                 if wrangle is not None:
-                    with dpg.child_window(parent="canvas_container", height=155, border=True):
-                        dpg.add_text(f"TensorWrangle 代码编辑: {wrangle.id}", color=(210, 150, 255))
+                    d_model = state.blueprint.global_config.d_model
+                    init_val = str(wrangle.params.get("init_code", ""))
+                    fwd_val = str(wrangle.params.get("forward_code", ""))
+                    ok, status_msg = _check_wrangle_syntax(init_val, fwd_val)
+                    with dpg.child_window(parent="canvas_container", height=175, border=True):
+                        with dpg.group(horizontal=True):
+                            dpg.add_text(f"TensorWrangle 代码编辑: {wrangle.id}", color=(210, 150, 255))
+                            dpg.add_text(
+                                f"  |  输入 x: [B, S, {d_model}]  ->  输出 out: [B, S, {d_model}]",
+                                color=(150, 215, 255),
+                            )
+                            dpg.add_text(
+                                f"  |  {status_msg}",
+                                tag="wrangle_syntax_status",
+                                color=(110, 235, 140) if ok else (255, 105, 105),
+                            )
                         dpg.add_input_text(
                             label="init_code",
-                            default_value=str(wrangle.params.get("init_code", "")),
+                            default_value=init_val,
                             width=640,
                             user_data=wrangle,
                             callback=lambda s, a, w: _update_wrangle(w, "init_code", a),
                         )
                         dpg.add_input_text(
                             label="forward_code",
-                            default_value=str(wrangle.params.get("forward_code", "")),
+                            default_value=fwd_val,
                             multiline=True,
-                            height=54,
+                            height=64,
                             width=640,
                             user_data=wrangle,
                             callback=lambda s, a, w: _update_wrangle(w, "forward_code", a),
@@ -131,6 +157,13 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _update_wrangle(node_obj, field: str, val: str) -> None:
         node_obj.params[field] = val
+        ok, status_msg = _check_wrangle_syntax(
+            str(node_obj.params.get("init_code", "")),
+            str(node_obj.params.get("forward_code", "")),
+        )
+        if dpg.does_item_exist("wrangle_syntax_status"):
+            dpg.set_value("wrangle_syntax_status", f"  |  {status_msg}")
+            dpg.configure_item("wrangle_syntax_status", color=(110, 235, 140) if ok else (255, 105, 105))
         state.recompute()
         _refresh_ledger_only()
 
@@ -294,6 +327,43 @@ def run_dogfood_tour(out_dir: Path) -> None:
                 dpg.render_dearpygui_frame()
 
     layout_report: dict[str, object] = {}
+
+    # Run a fast synthetic wind-tunnel benchmark before screenshots so the loss curve & log are populated
+    export_dir = (out_dir / "export").resolve()
+    export_blueprint(state.blueprint, export_dir)
+    wt_dir = export_dir / "wind_tunnel"
+    bench_jsonl = wt_dir / "bench_log.jsonl"
+    bench_proc = subprocess.run(
+        [
+            sys.executable,
+            "bench.py",
+            "--synthetic",
+            "--seeds",
+            "42",
+            "--max_tokens",
+            "1024",
+            "--seq_len",
+            "64",
+            "--batch_size",
+            "2",
+            "--log_jsonl",
+            str(bench_jsonl),
+        ],
+        cwd=str(wt_dir),
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    state.bench_log_path = bench_jsonl
+    state.poll_wind_tunnel()
+    state.last_log = (bench_proc.stdout or bench_proc.stderr or f"Wind tunnel rc={bench_proc.returncode}").strip()
+    if state.proxy_steps:
+        dpg.set_value("wt_proxy_series", [state.proxy_steps, state.proxy_losses])
+    if state.base_steps:
+        dpg.set_value("wt_base_series", [state.base_steps, state.base_losses])
+    dpg.fit_axis_data("wt_x_axis")
+    dpg.fit_axis_data("wt_y_axis")
+    dpg.set_value("log_text", state.last_log)
 
     def _snap(name: str) -> None:
         refresh_all()  # type: ignore[operator]

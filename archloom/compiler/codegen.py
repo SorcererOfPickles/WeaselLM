@@ -216,13 +216,57 @@ class Unchunk(nn.Module):
 
 
 class SDPA_Core(nn.Module):
-    def __init__(self, mask_type: str = "causal", scale: float = 0.0) -> None:
+    def __init__(
+        self,
+        mask_type: str = "causal",
+        scale: float = 0.0,
+        n_heads: int = 1,
+        n_kv_heads: int | None = None,
+        rope_mode: str = "none",
+        max_seq_len: int = 4096,
+    ) -> None:
         super().__init__()
         self.mask_type = mask_type
         self.scale = scale if scale > 0 else None
+        self.n_heads = max(1, int(n_heads))
+        self.n_kv_heads = max(1, int(n_kv_heads if n_kv_heads is not None else self.n_heads))
+        self.rope_mode = rope_mode
+        self.max_seq_len = max_seq_len
+        self._rope: RotaryEmbedding | None = None
 
     def forward(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
         if q.dim() == 3:
+            if self.n_heads > 1:
+                bsz, seq_len, dim = q.shape
+                kv_len = k.shape[1]
+                head_dim = dim // self.n_heads
+                kv_dim = self.n_kv_heads * head_dim
+                q_h = q.view(bsz, seq_len, self.n_heads, head_dim).transpose(1, 2)
+                k_in = k[..., :kv_dim] if k.shape[-1] > kv_dim else k
+                v_in = v[..., :kv_dim] if v.shape[-1] > kv_dim else v
+                k_h = k_in.view(bsz, kv_len, self.n_kv_heads, head_dim).transpose(1, 2)
+                v_h = v_in.view(bsz, kv_len, self.n_kv_heads, head_dim).transpose(1, 2)
+                if self.rope_mode == "self":
+                    if self._rope is None or self._rope.inv_freq.shape[0] * 2 != head_dim:
+                        self._rope = RotaryEmbedding(
+                            head_dim,
+                            max_seq_len=max(self.max_seq_len, seq_len, kv_len),
+                        ).to(q.device)
+                    cos, sin = self._rope(max(seq_len, kv_len), q.device, q.dtype)
+                    q_h = (q_h * cos[:, :, :seq_len, :]) + (_rotate_half(q_h) * sin[:, :, :seq_len, :])
+                    k_h = (k_h * cos[:, :, :kv_len, :]) + (_rotate_half(k_h) * sin[:, :, :kv_len, :])
+                n_rep = self.n_heads // self.n_kv_heads
+                if n_rep > 1:
+                    k_h = k_h.repeat_interleave(n_rep, dim=1)
+                    v_h = v_h.repeat_interleave(n_rep, dim=1)
+                out = F.scaled_dot_product_attention(
+                    q_h,
+                    k_h,
+                    v_h,
+                    is_causal=(self.mask_type == "causal"),
+                    scale=self.scale,
+                )
+                return out.transpose(1, 2).contiguous().view(bsz, seq_len, dim)
             out = F.scaled_dot_product_attention(
                 q.unsqueeze(1),
                 k.unsqueeze(1),
@@ -325,7 +369,14 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
             return f"self.{nid} = {cls_name}()"
         return f"self.{nid} = nn.ModuleList([{cls_name}() for _ in range({times})])"
     if node.type == "SDPA_Core":
-        return f"self.{nid} = SDPA_Core(mask_type={str(p.get('mask_type', 'causal'))!r}, scale={float(p.get('scale', 0.0))})"
+        n_heads = int(p.get("n_heads", 1))
+        n_kv_heads = int(p.get("n_kv_heads", n_heads))
+        rope_mode = str(p.get("rope_mode", "none"))
+        return (
+            f"self.{nid} = SDPA_Core(mask_type={str(p.get('mask_type', 'causal'))!r}, "
+            f"scale={float(p.get('scale', 0.0))}, n_heads={n_heads}, n_kv_heads={n_kv_heads}, "
+            f"rope_mode={rope_mode!r}, max_seq_len={max_seq})"
+        )
     if node.type == "Scan_Core":
         return f"self.{nid} = Scan_Core(mode={str(p.get('mode', 'linear_decay'))!r})"
     if node.type == "LearnableParam":

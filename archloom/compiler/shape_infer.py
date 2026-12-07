@@ -398,6 +398,18 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
     ledger.weights_fp16_mb = (ledger.total_params * 2) / (1024**2)
     ledger.weights_q4_mb = (ledger.total_params * 0.5) / (1024**2)
 
+    if blueprint.l3_graphs:
+        for mod_id in blueprint.l3_graphs:
+            cls_suffix = "".join(part.capitalize() for part in mod_id.split("_") if part)
+            diagnostics.append(
+                LintDiagnostic(
+                    node_id=mod_id,
+                    subgraph_id=f"L3:{mod_id}",
+                    level="warn",
+                    message=f"L3 自定义图已接管模块: {mod_id}（导出将使用 L3Module_{cls_suffix}）",
+                )
+            )
+
     return InferenceResult(
         edge_shapes=edge_shapes,
         ledger=ledger,

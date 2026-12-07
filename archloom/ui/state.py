@@ -62,6 +62,7 @@ class AppState:
         elif level_type == "L3":
             self.ensure_l3_graph(target_id)
             self.active_graph = f"L3:{target_id}"
+            self.recompute()
         self.last_log = f"Dived into {level_type}:{target_id}"
 
     def ensure_l3_graph(self, module_id: str) -> None:
@@ -116,15 +117,27 @@ class AppState:
             )
             return
 
-        # Default L3 VOP graph for Attention
+        # Default L3 VOP graph for Attention (GQA + RoPE semantically equivalent to L2)
         self.blueprint.l3_graphs[module_id] = SubgraphDef(
             inputs=["x"],
             outputs=["out"],
             nodes=[
-                NodeDef(id="q_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(115.0, 30.0)),
-                NodeDef(id="k_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(115.0, 165.0)),
-                NodeDef(id="v_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(115.0, 300.0)),
-                NodeDef(id="sdpa", type="SDPA_Core", params={"mask_type": "causal", "window_size": 512, "scale": 0.0}, position=(275.0, 165.0)),
+                NodeDef(id="q_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(135.0, 25.0)),
+                NodeDef(id="k_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(135.0, 165.0)),
+                NodeDef(id="v_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(135.0, 305.0)),
+                NodeDef(
+                    id="sdpa",
+                    type="SDPA_Core",
+                    params={
+                        "mask_type": "causal",
+                        "window_size": 512,
+                        "scale": 0.0,
+                        "n_heads": "$n_heads",
+                        "n_kv_heads": "$n_kv_heads",
+                        "rope_mode": "self",
+                    },
+                    position=(290.0, 165.0),
+                ),
                 NodeDef(
                     id="wrangle_1",
                     type="TensorWrangle",
@@ -138,7 +151,7 @@ class AppState:
                     },
                     position=(450.0, 165.0),
                 ),
-                NodeDef(id="o_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(630.0, 165.0)),
+                NodeDef(id="o_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(650.0, 165.0)),
             ],
             edges=[
                 EdgeDef(id="l3_e1", **{"from": "in:x", "to": "q_proj:x"}),

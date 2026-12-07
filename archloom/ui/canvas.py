@@ -53,9 +53,9 @@ _PLAIN_NAMES: dict[str, str] = {
     "Activation": "激活函数",
     "Norm": "归一化",
     "LearnableParam": "可学习参数",
-    "SDPA_Core": "SDPA 核心块 (受保护)",
-    "Scan_Core": "Scan 扫描核 (受保护)",
-    "TensorWrangle": "代码逃生舱 (Wrangle)",
+    "SDPA_Core": "SDPA 核心块",
+    "Scan_Core": "Scan 扫描核",
+    "TensorWrangle": "Wrangle",
 }
 
 _PLAIN_DESCS: dict[str, str] = {
@@ -72,10 +72,10 @@ _PLAIN_DESCS: dict[str, str] = {
 }
 
 _L3_ROLE_NAMES: dict[str, str] = {
-    "q_proj": "Q 线性投影",
-    "k_proj": "K 线性投影",
-    "v_proj": "V 线性投影",
-    "o_proj": "Output 线性投影",
+    "q_proj": "Q 投影",
+    "k_proj": "K 投影",
+    "v_proj": "V 投影",
+    "o_proj": "Output 投影",
     "gate_proj": "Gate 投影",
     "up_proj": "Up 投影",
     "down_proj": "Down 投影",
@@ -228,7 +228,12 @@ def render_node_canvas(
             else:
                 if graph_key.startswith("L3:"):
                     if plain_mode:
-                        label = _L3_ROLE_NAMES.get(node.id, f"{plain} ({node.id})")
+                        if node.id in _L3_ROLE_NAMES:
+                            label = _L3_ROLE_NAMES[node.id]
+                        elif node.type == "TensorWrangle":
+                            label = f"Wrangle ({node.id})"
+                        else:
+                            label = plain
                     else:
                         label = f"{plain} ({node.id}: {node.type})"
                 else:
@@ -282,9 +287,9 @@ def render_node_canvas(
         if graph_key == "root" and len(nodes) <= 5:
             out_x = 200 + len(nodes) * 210
         elif graph_key.startswith("L3:"):
-            out_x = int(max_x + 165)
+            out_x = int(max_x + 155)
         else:
-            out_x = int(max_x + 205)
+            out_x = int(max_x + 165)
         if plain_mode:
             if graph_key == "root":
                 out_label = "预测输出"
