@@ -2,5 +2,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 tour_round_*/
+ui_round_*/
 archloom_export/
 archloom_ui_export/

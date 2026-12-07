@@ -14,6 +14,7 @@ from archloom.ui.diagram import render_2d_diagram, render_module_internals
 from archloom.ui.inspector import render_inspector_panel
 from archloom.ui.ledger import render_ledger_panel
 from archloom.ui.state import AppState
+from archloom.ui.theme import apply_global_theme
 
 
 def _load_cjk_font_if_available() -> None:
@@ -33,6 +34,7 @@ def _load_cjk_font_if_available() -> None:
 def build_ui(state: AppState) -> dict[str, int | str]:
     """Construct all DearPyGui windows and widgets; returns key tags for testing."""
     _load_cjk_font_if_available()
+    apply_global_theme()
 
     tags: dict[str, int | str] = {}
     zoom_state = {"value": 1.0, "dirty": False, "refresh_all": False}
@@ -300,6 +302,59 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["render_view"] = _render_active_view  # type: ignore[assignment]
     tags["refresh_all"] = _refresh_all  # type: ignore[assignment]
     return tags
+
+
+def run_ui_tour(out_dir: Path) -> None:
+    """Fast visual-review tour: inject simulated wind-tunnel curves and capture 5 numbered PNGs."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dpg.create_context()
+    state = AppState()
+    tags = build_ui(state)
+    refresh_all = tags["refresh_all"]
+
+    steps = [float(i) for i in range(1, 21)]
+    state.proxy_steps = steps
+    state.proxy_losses = [round(8.35 - 3.6 * (1.0 - 0.86**i), 3) for i in range(1, 21)]
+    state.base_steps = steps
+    state.base_losses = [round(8.38 - 3.4 * (1.0 - 0.85**i), 3) for i in range(1, 21)]
+    state.last_log = "风洞模拟曲线已就绪: Proxy 4.82 vs Baseline 5.09"
+
+    dpg.create_viewport(title="ArchLoom - UI Tour", width=1360, height=820)
+    dpg.setup_dearpygui()
+    dpg.show_viewport()
+    dpg.set_primary_window("main_window", True)
+
+    dpg.set_value("wt_proxy_series", [state.proxy_steps, state.proxy_losses])
+    dpg.set_value("wt_base_series", [state.base_steps, state.base_losses])
+    dpg.fit_axis_data("wt_x_axis")
+    dpg.fit_axis_data("wt_y_axis")
+    dpg.set_value("log_text", state.last_log)
+
+    def _pump(n: int = 6) -> None:
+        for _ in range(n):
+            if dpg.is_dearpygui_running():
+                dpg.render_dearpygui_frame()
+
+    def _snap(filename: str) -> None:
+        refresh_all()  # type: ignore[operator]
+        _pump(8)
+        dpg.output_frame_buffer(str(out_dir / filename))
+        _pump(3)
+
+    _snap("01_L0_overview.png")
+    state.dive_into("L1", "llama_block")
+    _snap("02_L1_block.png")
+    state.dive_into("L2", "attn")
+    _snap("03_L2_attn.png")
+    state.jump_to_crumb(1)
+    state.dive_into("L2", "ffn")
+    _snap("04_L2_ffn.png")
+    state.jump_to_crumb(1)
+    state.dive_into("L2", "attn")
+    state.dive_into("L3", "attn")
+    _snap("05_L3_wrangle.png")
+
+    dpg.destroy_context()
 
 
 def run_dogfood_tour(out_dir: Path) -> None:

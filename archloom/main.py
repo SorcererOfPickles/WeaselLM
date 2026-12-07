@@ -80,6 +80,7 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
 def main() -> None:
     parser = argparse.ArgumentParser(prog="archloom", description="ArchLoom M0 Compiler CLI")
     parser.add_argument("--dogfood-tour", type=Path, default=None, help="Run automated UI tour & dry-run to output dir")
+    parser.add_argument("--ui-tour", type=Path, default=None, help="Run fast 5-screenshot visual review tour")
     sub = parser.add_subparsers(dest="command")
 
     build_p = sub.add_parser("build", help="Compile a preset or JSON blueprint")
@@ -90,6 +91,11 @@ def main() -> None:
     sub.add_parser("ui", help="Launch DearPyGui native desktop studio")
 
     args = parser.parse_args()
+    if args.ui_tour is not None:
+        from archloom.ui.app import run_ui_tour
+
+        run_ui_tour(args.ui_tour)
+        return
     if args.dogfood_tour is not None:
         from archloom.ui.app import run_dogfood_tour
 
