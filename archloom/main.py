@@ -67,6 +67,23 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
     if tmpl_path.exists():
         (wt_dir / "bench.py").write_text(tmpl_path.read_text(encoding="utf-8"), encoding="utf-8")
     (out_dir / "requirements.txt").write_text("torch>=2.2\ndatasets>=2.18\n", encoding="utf-8")
+    (full_dir / "train_example.py").write_text(
+        '"""Minimal standalone training example for the exported ArchLoom model."""\n'
+        "import torch\n"
+        "from model import ArchLoomModel\n\n"
+        "device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')\n"
+        "model = ArchLoomModel().to(device)\n"
+        "opt = torch.optim.AdamW(model.parameters(), lr=3e-4)\n"
+        "vocab_size = model.embed.num_embeddings\n"
+        "for step in range(1, 11):\n"
+        "    x = torch.randint(0, vocab_size, (4, 64), device=device)\n"
+        "    opt.zero_grad(set_to_none=True)\n"
+        "    _, loss, _ = model(x, labels=x)\n"
+        "    loss.backward()\n"
+        "    opt.step()\n"
+        "    print(f'step {step:02d} | loss={loss.item():.4f}')\n",
+        encoding="utf-8",
+    )
 
     if make_zip:
         zip_path = out_dir.with_suffix(".zip")
@@ -90,6 +107,25 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
 
 
 def main() -> None:
+    import multiprocessing
+    import runpy
+    import sys
+
+    multiprocessing.freeze_support()
+
+    # Handle --internal-worker BEFORE importing any UI / DearPyGui modules (for PyInstaller --onedir)
+    if len(sys.argv) >= 4 and sys.argv[1] == "--internal-worker":
+        mode = sys.argv[2]
+        target = Path(sys.argv[3])
+        if mode == "dry-run":
+            sys.argv = [str(target), "--dry-run"]
+            runpy.run_path(str(target), run_name="__main__")
+            return
+        if mode == "wind-tunnel":
+            sys.argv = [str(target), *sys.argv[4:]]
+            runpy.run_path(str(target), run_name="__main__")
+            return
+
     parser = argparse.ArgumentParser(prog="archloom", description="ArchLoom M0 Compiler CLI")
     parser.add_argument("--dogfood-tour", type=Path, default=None, help="Run automated UI tour & dry-run to output dir")
     parser.add_argument("--ui-tour", type=Path, default=None, help="Run fast 5-screenshot visual review tour")
@@ -130,20 +166,13 @@ def main() -> None:
         except ValueError as exc:
             raise SystemExit(f"archloom: {exc}")
     elif args.command == "ui":
-        import datetime
-        import traceback
-
+        from archloom.crash_guard import install_crash_guard
+        from archloom.logging_setup import setup_logging
         from archloom.ui.app import launch_app
 
-        try:
-            launch_app()
-        except Exception:
-            log_dir = Path.home() / "archloom_exports"
-            log_dir.mkdir(parents=True, exist_ok=True)
-            log_file = log_dir / "archloom_error.log"
-            ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            log_file.write_text(f"[{ts}]\n{traceback.format_exc()}", encoding="utf-8")
-            raise
+        logger = setup_logging()
+        install_crash_guard(logger)
+        launch_app()
     else:
         parser.print_help()
 

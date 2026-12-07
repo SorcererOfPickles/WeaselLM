@@ -49,6 +49,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     with dpg.window(tag="main_window", label="ArchLoom Studio (v0.4.0)"):
         with dpg.menu_bar():
+            with dpg.menu(label="文件" if state.plain_mode else "File", tag="menu_file"):
+                dpg.add_menu_item(label="新建空白模型", callback=lambda: _new_blank())
+                dpg.add_menu_item(label="保存工程 (.loom) [Ctrl+S]", callback=lambda: _save_loom())
+                dpg.add_menu_item(label="导出当前画布图片 (PNG)", callback=lambda: _export_png())
             with dpg.menu(label="预设" if state.plain_mode else "Presets", tag="menu_presets"):
                 dpg.add_menu_item(label="Llama (标准堆叠)", callback=lambda: _switch_preset("llama"))
                 dpg.add_menu_item(label="Looped (权重共享循环)", callback=lambda: _switch_preset("looped"))
@@ -342,6 +346,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.add_key_press_handler(dpg.mvKey_Delete, callback=lambda: _delete_selected())
         dpg.add_key_press_handler(dpg.mvKey_Z, callback=lambda: _hotkey_undo())
         dpg.add_key_press_handler(dpg.mvKey_Y, callback=lambda: _hotkey_redo())
+        dpg.add_key_press_handler(dpg.mvKey_S, callback=lambda: _hotkey_save())
+        dpg.add_key_press_handler(dpg.mvKey_L, callback=lambda: _auto_layout())
+        dpg.add_key_press_handler(dpg.mvKey_Tab, callback=lambda: _open_tab_search())
 
     def _ctrl_down() -> bool:
         return bool(dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl))
@@ -353,6 +360,57 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _hotkey_redo() -> None:
         if _ctrl_down():
             _redo()
+
+    def _hotkey_save() -> None:
+        if _ctrl_down():
+            _save_loom()
+
+    def _save_loom() -> None:
+        state.save_loom()
+        dpg.set_value("log_text", state.last_log)
+
+    def _export_png() -> None:
+        from archloom.paths import get_exports_dir
+
+        out_png = get_exports_dir() / "archloom_canvas.png"
+        dpg.output_frame_buffer(str(out_png))
+        state.last_log = f"已导出高清画布截图: {out_png}"
+        dpg.set_value("log_text", state.last_log)
+
+    def _auto_layout() -> None:
+        if state.nav_stack[-1][0] in ("L1", "L3"):
+            state.auto_layout_active_graph()
+            zoom_state["refresh_all"] = True
+            dpg.set_value("log_text", state.last_log)
+
+    def _copy_blueprint_json() -> None:
+        dpg.set_clipboard_text(state.blueprint.model_dump_json(indent=2, by_alias=True))
+        state.last_log = "已复制当前架构蓝图 (JSON) 到剪贴板"
+        dpg.set_value("log_text", state.last_log)
+
+    def _export_diag_zip() -> None:
+        state.export_diagnostic_zip()
+        dpg.set_value("log_text", state.last_log)
+
+    def _open_tab_search() -> None:
+        top_lvl = state.nav_stack[-1][0]
+        if top_lvl not in ("L1", "L3"):
+            return
+        tag = "tab_search_popup"
+        if dpg.does_item_exist(tag):
+            dpg.delete_item(tag)
+        pos = dpg.get_mouse_pos(local=False) or [300, 300]
+        is_l3 = top_lvl == "L3"
+        with dpg.window(tag=tag, popup=True, no_title_bar=True, autosize=True, pos=[int(pos[0]), int(pos[1])]):
+            dpg.add_text("快速添加节点 (Tab)", color=(125, 195, 255))
+            for nt, spec in NODE_REGISTRY.items():
+                is_l3_only = spec.category.startswith("L3_")
+                if (is_l3 and (is_l3_only or nt == "Linear")) or (not is_l3 and not is_l3_only):
+                    dpg.add_menu_item(
+                        label=nt,
+                        user_data=nt,
+                        callback=lambda s, a, u: (dpg.delete_item(tag), _add_node(u)),
+                    )
 
     def _delete_selected() -> None:
         ids = get_selected_node_ids()

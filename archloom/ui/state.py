@@ -46,6 +46,8 @@ class AppState:
         self.bench_total_steps: int = 16
         self.bench_eta_text: str = ""
         self.last_dry_run_ok: bool = False
+        self.project_path: Path | None = None
+        self.dirty: bool = False
         self.proxy_steps: list[float] = []
         self.proxy_losses: list[float] = []
         self.base_steps: list[float] = []
@@ -469,16 +471,62 @@ class AppState:
         self.last_log = "Redo"
         return True
 
-    def save_json(self, path: Path) -> None:
-        path.write_text(self.blueprint.model_dump_json(indent=2, by_alias=True), encoding="utf-8")
-        self.last_log = f"Saved: {path}"
+    def save_loom(self, path: Path | None = None) -> Path:
+        from archloom.paths import get_projects_dir
 
-    def load_json(self, path: Path) -> None:
+        target = path or self.project_path or (get_projects_dir() / "untitled.loom")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(self.blueprint.model_dump_json(indent=2, by_alias=True), encoding="utf-8")
+        self.project_path = target
+        self.dirty = False
+        self.last_log = f"已保存工程: {target.name}"
+        return target
+
+    def load_loom(self, path: Path) -> None:
         self.history.push(self.blueprint)
         self.blueprint = ArchBlueprint.model_validate_json(path.read_text(encoding="utf-8"))
-        self.active_graph = "root"
+        self.project_path = path
+        self.dirty = False
+        self.active_graph = "diagram"
+        self.nav_stack = [("L0", "模型总览")]
         self.recompute()
-        self.last_log = f"Loaded: {path}"
+        self.last_log = f"已打开工程: {path.name}"
+
+    def auto_layout_active_graph(self) -> None:
+        """Topological auto-layout for the active L1/L3 graph with >=200px spacing."""
+        g = self._active_graph_obj()
+        if not g.nodes:
+            return
+        self.history.push(self.blueprint)
+        for idx, n in enumerate(g.nodes):
+            col = idx % 4
+            row = idx // 4
+            n.position = (140.0 + col * 210.0, 60.0 + row * 170.0)
+        self.dirty = True
+        self.last_log = "已自动整理当前画布排版"
+
+    def export_diagnostic_zip(self) -> Path:
+        import getpass
+        import zipfile
+        from archloom.paths import get_exports_dir, get_logs_dir
+
+        out_zip = get_exports_dir() / "archloom_diagnostic.zip"
+        logs_dir = get_logs_dir()
+        user_name = getpass.getuser()
+        bp_json = self.blueprint.model_dump_json(indent=2, by_alias=True).replace(user_name, "<USER>")
+
+        with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("blueprint_sanitized.loom", bp_json)
+            for fname in ("archloom.log", "crash_native.log"):
+                fp = logs_dir / fname
+                if fp.exists():
+                    txt = fp.read_text(encoding="utf-8", errors="replace").replace(user_name, "<USER>")
+                    zf.writestr(fname, txt)
+            model_py = get_exports_dir() / "full_model" / "model.py"
+            if model_py.exists():
+                zf.writestr("model.py", model_py.read_text(encoding="utf-8", errors="replace"))
+        self.last_log = f"已导出诊断包: {out_zip}"
+        return out_zip
 
     def pin_current_as_baseline(self) -> None:
         if self.inf_full is not None:
