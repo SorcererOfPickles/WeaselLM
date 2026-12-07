@@ -15,6 +15,7 @@ from archloom.ui.inspector import render_inspector_panel
 from archloom.ui.ledger import render_ledger_panel
 from archloom.ui.state import AppState
 from archloom.ui.theme import apply_global_theme, get_primary_button_theme
+from archloom.ui.tutorial import TUTORIAL_STEPS, render_tutorial_banner
 
 
 def _load_cjk_font_if_available() -> None:
@@ -63,6 +64,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         with dpg.group(horizontal=True):
             with dpg.child_window(tag="left_panel", width=920, height=-1):
                 with dpg.group(horizontal=True, tag="graph_tabs_bar"):
+                    pass
+                with dpg.child_window(tag="tutorial_container", height=108, border=True, show=state.show_tutorial):
                     pass
                 with dpg.child_window(tag="canvas_container", border=False):
                     pass
@@ -263,8 +266,12 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
         mode_lbl = "科普" if state.plain_mode else "极客"
         dpg.add_button(label=f"模式:{mode_lbl}", parent="graph_tabs_bar", callback=lambda: _toggle_mode())
+        dpg.add_button(label="新手教程", parent="graph_tabs_bar", callback=lambda: _toggle_tutorial())
         dpg.add_button(label="-", parent="graph_tabs_bar", callback=lambda: _apply_zoom(zoom_state["value"] * 0.9))
         dpg.add_button(label="+", parent="graph_tabs_bar", callback=lambda: _apply_zoom(zoom_state["value"] * 1.1))
+        dpg.configure_item("tutorial_container", show=state.show_tutorial)
+        if state.show_tutorial:
+            render_tutorial_banner("tutorial_container", state, _goto_tutorial_step, _toggle_tutorial)
         _render_active_view()
         render_inspector_panel("inspector_container", state, _refresh_ledger_and_view)
         render_ledger_panel("ledger_container", state)
@@ -318,6 +325,26 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _toggle_mode() -> None:
         state.plain_mode = not state.plain_mode
         _refresh_all()
+
+    def _toggle_tutorial() -> None:
+        state.show_tutorial = not state.show_tutorial
+        zoom_state["refresh_all"] = True
+
+    def _goto_tutorial_step(step_idx: int) -> None:
+        step = TUTORIAL_STEPS[max(0, min(len(TUTORIAL_STEPS) - 1, step_idx))]
+        state.tutorial_step = step.level
+        state.show_tutorial = True
+        state.load_preset(step.preset)
+        if step.target_nav[0] == "L1":
+            state.dive_into("L1", step.target_nav[1])
+        elif step.target_nav[0] == "L2":
+            state.dive_into("L1", "llama_block")
+            state.dive_into("L2", step.target_nav[1])
+        elif step.target_nav[0] == "L3":
+            state.dive_into("L1", "llama_block")
+            state.dive_into("L2", step.target_nav[1])
+            state.dive_into("L3", step.target_nav[1])
+        zoom_state["refresh_all"] = True
 
     def _undo() -> None:
         if state.undo():

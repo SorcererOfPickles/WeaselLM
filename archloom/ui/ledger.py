@@ -5,6 +5,7 @@ from __future__ import annotations
 import dearpygui.dearpygui as dpg
 
 from archloom.ui.state import AppState
+from archloom.ui.tutorial import compute_theoretical_delta
 
 
 def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
@@ -27,6 +28,13 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
         else:
             hint = "需要大显存工作站"
         dpg.add_text(f"  硬件门槛:   {hint}", parent=parent_tag, color=(150, 230, 150))
+
+        deltas = compute_theoretical_delta(state)
+        if deltas:
+            dpg.add_separator(parent=parent_tag)
+            dpg.add_text("理论能力与代价变化 (对比基准):", parent=parent_tag, color=(125, 195, 255))
+            for txt, col in deltas:
+                dpg.add_text(f"  {txt}", parent=parent_tag, wrap=355, color=col)
 
         # Plain-language architecture commentary
         is_moe = any(n.type == "MoE" for sg in state.blueprint.subgraphs.values() for n in sg.nodes)

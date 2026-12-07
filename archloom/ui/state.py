@@ -22,6 +22,8 @@ class AppState:
         self.active_graph: str = "diagram"
         self.nav_stack: list[tuple[str, str]] = [("L0", "模型总览")]
         self.plain_mode: bool = True
+        self.show_tutorial: bool = True
+        self.tutorial_step: int = 0
         self.selected_layer: int = 1
         self.bridges: list[tuple[int, int]] = []
         self.history = UndoRedoStack()
