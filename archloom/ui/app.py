@@ -351,11 +351,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.set_value("log_text", state.last_log)
 
     def _run_dry_run() -> None:
-        out = state.run_dry_run_subprocess(Path("archloom_ui_export"))
+        out = state.run_dry_run_subprocess(Path.home() / "archloom_exports")
         dpg.set_value("log_text", out)
 
     def _start_wind_tunnel() -> None:
-        state.start_wind_tunnel_subprocess(Path("archloom_ui_export"))
+        state.start_wind_tunnel_subprocess(Path.home() / "archloom_exports")
         dpg.set_value("log_text", state.last_log)
 
     _refresh_all()
