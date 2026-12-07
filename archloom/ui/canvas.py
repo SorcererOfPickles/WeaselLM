@@ -336,20 +336,47 @@ def render_node_canvas(
 
     _LIVE_EDITOR_ID = editor_id
 
-    # Right-click context menu on the node editor
+    # Right-click context menu on the canvas container (node_editor itself rejects mvClickedHandler)
+    ctx_tag = "canvas_context_menu"
+    if dpg.does_item_exist(ctx_tag):
+        dpg.delete_item(ctx_tag)
     is_l3 = graph_key.startswith("L3:")
-    with dpg.popup(editor_id, mousebutton=dpg.mvMouseButton_Right):
+    with dpg.window(tag=ctx_tag, popup=True, show=False, no_title_bar=True, autosize=True):
         if on_add_node is not None:
             with dpg.menu(label="添加节点" if plain_mode else "Add Node"):
                 for nt, spec in NODE_REGISTRY.items():
                     is_l3_only = spec.category.startswith("L3_")
                     if (is_l3 and (is_l3_only or nt == "Linear")) or (not is_l3 and not is_l3_only):
                         lbl = _PLAIN_NAMES.get(nt, nt) if plain_mode else nt
-                        dpg.add_menu_item(label=lbl, user_data=nt, callback=lambda s, a, u: on_add_node(u))
+                        dpg.add_menu_item(
+                            label=lbl,
+                            user_data=nt,
+                            callback=lambda s, a, u: (dpg.configure_item(ctx_tag, show=False), on_add_node(u)),
+                        )
         if on_delete_selected is not None:
-            dpg.add_menu_item(label="删除选中节点 (Delete)" if plain_mode else "Delete Selected (Del)", callback=lambda: on_delete_selected())
+            dpg.add_menu_item(
+                label="删除选中节点 (Delete)" if plain_mode else "Delete Selected (Del)",
+                callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_delete_selected()),
+            )
         dpg.add_separator()
         if on_undo is not None:
-            dpg.add_menu_item(label="撤销" if plain_mode else "Undo", callback=lambda: on_undo())
+            dpg.add_menu_item(
+                label="撤销" if plain_mode else "Undo",
+                callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_undo()),
+            )
         if on_redo is not None:
-            dpg.add_menu_item(label="重做" if plain_mode else "Redo", callback=lambda: on_redo())
+            dpg.add_menu_item(
+                label="重做" if plain_mode else "Redo",
+                callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_redo()),
+            )
+
+    def _open_ctx() -> None:
+        pos = dpg.get_mouse_pos(local=False)
+        if pos and pos[0] < 920 and dpg.does_item_exist(ctx_tag):
+            dpg.configure_item(ctx_tag, show=True, pos=[int(pos[0]), int(pos[1])])
+
+    ctx_hr = "canvas_ctx_handler_reg"
+    if dpg.does_item_exist(ctx_hr):
+        dpg.delete_item(ctx_hr)
+    with dpg.handler_registry(tag=ctx_hr):
+        dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right, callback=lambda: _open_ctx())
