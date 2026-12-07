@@ -32,6 +32,7 @@ NodeType = Literal[
     "SDPA_Core",
     "Scan_Core",
     "TensorWrangle",
+    "MTP",
 ]
 
 ParamValue = Union[str, int, float, bool, list[str], list[int], dict[str, str]]

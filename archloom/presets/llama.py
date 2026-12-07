@@ -114,12 +114,24 @@ def build_llama_preset() -> ArchBlueprint:
                 },
                 position=(240.0, 460.0),
             ),
+            NodeDef(
+                id="mtp",
+                type="MTP",
+                params={
+                    "dim": "$d_model",
+                    "vocab_size": "$vocab_size",
+                    "num_extra_heads": 2,
+                    "weight": 0.0,
+                },
+                position=(560.0, 460.0),
+            ),
         ],
         edges=[
             EdgeDef(id="e1", **{"from": "in:ids", "to": "embed:ids"}),
             EdgeDef(id="e2", **{"from": "embed:out", "to": "layers:x"}),
             EdgeDef(id="e3", **{"from": "layers:out", "to": "final_norm:x"}),
             EdgeDef(id="e4", **{"from": "final_norm:out", "to": "lm_head:x"}),
+            EdgeDef(id="e6", **{"from": "final_norm:out", "to": "mtp:x"}),
             EdgeDef(id="e5", **{"from": "lm_head:out", "to": "out:logits"}),
         ],
     )

@@ -70,6 +70,9 @@ class Attention(nn.Module):
         max_seq_len: int = 4096,
         rope_mode: str = "self",
         mask_type: str = "causal",
+        value_residual: bool = False,
+        lambda_init: float = 1.0,
+        attn_softcap: float = 0.0,
     ) -> None:
         super().__init__()
         self.dim = dim
@@ -79,6 +82,8 @@ class Attention(nn.Module):
         self.n_rep = n_heads // n_kv_heads
         self.rope_mode = rope_mode
         self.mask_type = mask_type
+        self.value_residual = value_residual
+        self.attn_softcap = attn_softcap
 
         self.q_proj = nn.Linear(dim, n_heads * self.head_dim, bias=False)
         self.k_proj = nn.Linear(dim, n_kv_heads * self.head_dim, bias=False)
@@ -86,6 +91,8 @@ class Attention(nn.Module):
         self.o_proj = nn.Linear(n_heads * self.head_dim, dim, bias=False)
         self.o_proj._is_residual_proj = True
         self.rope = RotaryEmbedding(self.head_dim, max_seq_len=max_seq_len) if rope_mode == "self" else None
+        if value_residual:
+            self.lam_v = nn.Parameter(torch.tensor(float(lambda_init)))
 
     def forward(self, x: torch.Tensor, kv: torch.Tensor | None = None) -> torch.Tensor:
         bsz, seq_len, _ = x.shape
@@ -96,6 +103,13 @@ class Attention(nn.Module):
         k = self.k_proj(kv_in).view(bsz, kv_len, self.n_kv_heads, self.head_dim).transpose(1, 2)
         v = self.v_proj(kv_in).view(bsz, kv_len, self.n_kv_heads, self.head_dim).transpose(1, 2)
 
+        # Value residual (ResFormer): V_l = V_l + lambda * V_1
+        if self.value_residual:
+            if _VR_SLOT[0] is None:
+                _VR_SLOT[0] = v
+            else:
+                v = v + self.lam_v * _VR_SLOT[0]
+
         if self.rope is not None:
             cos, sin = self.rope(seq_len, x.device, x.dtype)
             q = (q * cos) + (_rotate_half(q) * sin)
@@ -105,7 +119,18 @@ class Attention(nn.Module):
             k = k.repeat_interleave(self.n_rep, dim=1)
             v = v.repeat_interleave(self.n_rep, dim=1)
 
-        out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal" and kv is None))
+        if self.attn_softcap > 0:
+            # Gemma-2 style logit soft-capping: tanh(score/cap)*cap keeps logits bounded.
+            cap = self.attn_softcap
+            scores = torch.matmul(q, k.transpose(-1, -2)) / math.sqrt(self.head_dim)
+            scores = cap * torch.tanh(scores / cap)
+            if self.mask_type == "causal" and kv is None:
+                mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=x.device).tril()
+                scores = scores.masked_fill(~mask, float("-inf"))
+            probs = torch.softmax(scores, dim=-1)
+            out = torch.matmul(probs, v)
+        else:
+            out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal" and kv is None))
         out = out.transpose(1, 2).contiguous().view(bsz, seq_len, self.dim)
         return self.o_proj(out)
 
@@ -134,6 +159,64 @@ class AddComb(nn.Module):
         if self.mode == "weighted":
             return a + self.alpha * b
         return a + b
+
+
+class BitLinear(nn.Linear):
+    """Ternary-weight linear layer (BitNet b1.58) with straight-through estimator."""
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        w = self.weight
+        scale = w.abs().mean().clamp(min=1e-8)
+        wq = (w / scale).round().clamp(-1.0, 1.0) * scale
+        w_ste = w + (wq - w).detach()
+        return F.linear(x, w_ste, self.bias)
+
+
+class MTPHeads(nn.Module):
+    """Multi-token prediction heads: extra CE supervision on tokens t+2 .. t+1+K."""
+
+    def __init__(self, dim: int, vocab_size: int, num_extra: int = 2, weight: float = 0.3) -> None:
+        super().__init__()
+        self.heads = nn.ModuleList([nn.Linear(dim, vocab_size, bias=False) for _ in range(max(1, num_extra))])
+        self.weight = float(weight)
+
+    def forward(self, h: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        total = h.new_zeros(())
+        used = 0
+        for i, head in enumerate(self.heads):
+            shift = i + 2
+            if h.size(1) <= shift + 1:
+                continue
+            logits = head(h[:, :-shift, :])
+            tgt = labels[:, shift:]
+            total = total + F.cross_entropy(logits.reshape(-1, logits.size(-1)), tgt.reshape(-1))
+            used += 1
+        return total / max(1, used) * self.weight
+
+
+class MoDWrapper(nn.Module):
+    """Mixture-of-Depths: router decides per token whether to apply the block or skip it."""
+
+    def __init__(self, inner: nn.Module, dim: int, capacity: float = 0.5) -> None:
+        super().__init__()
+        self.inner = inner
+        self.router = nn.Linear(dim, 1, bias=False)
+        self.capacity = float(capacity)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        score = torch.sigmoid(self.router(x))
+        if self.capacity < 1.0:
+            flat = score.reshape(-1)
+            k = max(1, int(flat.numel() * self.capacity))
+            thr = torch.topk(flat, k).values[-1]
+            gate = (score >= thr).to(score.dtype)
+        else:
+            gate = torch.ones_like(score)
+        return x + gate * (self.inner(x) - x)
+
+
+_VR_SLOT: list = [None]
+_AUX_LOSSES: list = []
 
 
 class MoE(nn.Module):
@@ -352,14 +435,23 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
         return (
             f"self.{nid} = Attention(dim={int(p['dim'])}, n_heads={int(p['n_heads'])}, "
             f"n_kv_heads={int(p['n_kv_heads'])}, max_seq_len={max_seq}, "
-            f"rope_mode={p.get('rope_mode', 'self')!r}, mask_type={p.get('mask_type', 'causal')!r})"
+            f"rope_mode={p.get('rope_mode', 'self')!r}, mask_type={p.get('mask_type', 'causal')!r}, "
+            f"value_residual={bool(p.get('value_residual', False))}, "
+            f"lambda_init={float(p.get('lambda_init', 1.0))}, "
+            f"attn_softcap={float(p.get('attn_softcap', 0.0))})"
         )
     if node.type == "SwiGLU":
         return f"self.{nid} = SwiGLU(dim={int(p['dim'])}, mult={float(p.get('mult', 2.6667))})"
     if node.type == "Linear":
+        cls = "BitLinear" if str(p.get("quant", "fp16")) == "int158" else "nn.Linear"
         return (
-            f"self.{nid} = nn.Linear({int(p['in_dim'])}, {int(p['out_dim'])}, "
+            f"self.{nid} = {cls}({int(p['in_dim'])}, {int(p['out_dim'])}, "
             f"bias={bool(p.get('bias', False))})"
+        )
+    if node.type == "MTP":
+        return (
+            f"self.{nid} = MTPHeads(dim={int(p['dim'])}, vocab_size={int(p['vocab_size'])}, "
+            f"num_extra={int(p.get('num_extra_heads', 2))}, weight={float(p.get('weight', 0.3))})"
         )
     if node.type == "Add":
         return f"self.{nid} = AddComb(mode={str(p.get('mode', 'add'))!r})"
@@ -388,9 +480,15 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
         sg_name = str(p.get("subgraph", ""))
         cls_name = f"Subgraph_{_camel_case(sg_name)}"
         times = int(p.get("times", 1))
+        mod_cap = float(p.get("mod_capacity", 1.0))
+        dim = int(blueprint.global_config.d_model)
+
+        def _wrap(expr: str) -> str:
+            return f"MoDWrapper({expr}, {dim}, {mod_cap})" if mod_cap < 1.0 else expr
+
         if bool(p.get("share_weights", False)):
-            return f"self.{nid} = {cls_name}()"
-        return f"self.{nid} = nn.ModuleList([{cls_name}() for _ in range({times})])"
+            return f"self.{nid} = {_wrap(cls_name + '()')}"
+        return f"self.{nid} = nn.ModuleList([{_wrap(cls_name + '()')} for _ in range({times})])"
     if node.type == "SDPA_Core":
         n_heads = int(p.get("n_heads", 1))
         n_kv_heads = int(p.get("n_kv_heads", n_heads))
@@ -417,12 +515,19 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
     raise NotImplementedError(f"Codegen for node type '{node.type}' is not supported")
 
 
+def _repeat_inputs(node: NodeDef, blueprint: ArchBlueprint) -> tuple[str, ...]:
+    """Ports a Repeat node exposes = the inputs of the subgraph it repeats."""
+    sg = blueprint.subgraphs.get(str(node.params.get("subgraph", "")))
+    return tuple(sg.inputs) if sg is not None else ("x",)
+
+
 def _emit_forward_lines(
     nodes: list[NodeDef],
     edges: list[EdgeDef],
     order: list[str],
     inputs: list[str],
     outputs: list[str],
+    blueprint: ArchBlueprint | None = None,
 ) -> list[str]:
     node_map = {n.id: n for n in nodes}
     # Map target "node_id:port" -> source expression
@@ -434,7 +539,7 @@ def _emit_forward_lines(
         else:
             src_expr_by_target[e.target] = f"v_{_safe_ident(s_node)}_{_safe_ident(s_port)}"
 
-    lines: list[str] = ["_aux_losses: list[torch.Tensor] = []"]
+    lines: list[str] = []
     last_chunk_id: str | None = None
     for nid in order:
         node = node_map[nid]
@@ -448,7 +553,7 @@ def _emit_forward_lines(
         elif node.type == "MoE":
             arg = src_expr_by_target[f"{nid}:x"]
             lines.append(f"v_{snid}_out, _aux_{snid} = self.{snid}({arg})")
-            lines.append(f"_aux_losses.append(_aux_{snid})")
+            lines.append(f"_AUX_LOSSES.append(_aux_{snid})")
         elif node.type == "Chunk":
             arg = src_expr_by_target[f"{nid}:x"]
             lines.append(f"v_{snid}_out, _orig_len_{snid} = self.{snid}({arg})")
@@ -473,15 +578,23 @@ def _emit_forward_lines(
             b_arg = src_expr_by_target[f"{nid}:b"]
             lines.append(f"v_{snid}_out = self.{snid}({a_arg}, {b_arg})")
         elif node.type == "Repeat":
-            arg = src_expr_by_target[f"{nid}:x"]
+            in_ports = _repeat_inputs(node, blueprint)
+            first = in_ports[0] if in_ports else "x"
+            extra_args = [src_expr_by_target.get(f"{nid}:{p}", "x") for p in in_ports[1:]]
+            call_args = ", ".join([f"v_{snid}_out", *extra_args])
             times = int(node.params.get("times", 1))
-            lines.append(f"v_{snid}_out = {arg}")
+            lines.append(f"v_{snid}_out = {src_expr_by_target.get(f'{nid}:{first}', 'x')}")
             if bool(node.params.get("share_weights", False)):
                 lines.append(f"for _ in range({times}):")
-                lines.append(f"    v_{snid}_out = self.{snid}(v_{snid}_out)")
+                lines.append(f"    v_{snid}_out = self.{snid}({call_args})")
             else:
                 lines.append(f"for _block in self.{snid}:")
-                lines.append(f"    v_{snid}_out = _block(v_{snid}_out)")
+                lines.append(f"    v_{snid}_out = _block({call_args})")
+        elif node.type == "MTP":
+            arg = src_expr_by_target[f"{nid}:x"]
+            lines.append(f"v_{snid}_out = {arg}")
+            lines.append("if labels is not None:")
+            lines.append(f"    _AUX_LOSSES.append(self.{snid}({arg}, labels))")
         elif node.type == "SDPA_Core":
             q_a = src_expr_by_target[f"{nid}:q"]
             k_a = src_expr_by_target[f"{nid}:k"]
@@ -601,7 +714,7 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
             l3_order = [n.id for n in l3_sg.nodes]
         init_lines = [f"        {_emit_module_init(l3_nodes[nid], blueprint, allow_l3=False)}" for nid in l3_order]
         in_args = ", ".join(f"{_safe_ident(p)}: torch.Tensor" for p in l3_sg.inputs)
-        fwd_lines = _emit_forward_lines(l3_sg.nodes, l3_sg.edges, l3_order, l3_sg.inputs, l3_sg.outputs)
+        fwd_lines = _emit_forward_lines(l3_sg.nodes, l3_sg.edges, l3_order, l3_sg.inputs, l3_sg.outputs, blueprint)
         fwd_block = "\n".join(f"        {ln}" for ln in fwd_lines)
         sections.append(
             f"class {cls_name}(nn.Module):\n"
@@ -620,7 +733,7 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
         order = dag.subgraph_orders.get(sg_id, [n.id for n in sg.nodes])
         init_lines = [f"        {_emit_module_init(sg_nodes[nid], blueprint)}" for nid in order]
         in_args = ", ".join(f"{_safe_ident(p)}: torch.Tensor" for p in sg.inputs)
-        fwd_lines = _emit_forward_lines(sg.nodes, sg.edges, order, sg.inputs, sg.outputs)
+        fwd_lines = _emit_forward_lines(sg.nodes, sg.edges, order, sg.inputs, sg.outputs, blueprint)
         fwd_block = "\n".join(f"        {ln}" for ln in fwd_lines)
         sections.append(
             f"class {cls_name}(nn.Module):\n"
@@ -639,6 +752,12 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
 
     # Weight tying
     tie_lines: list[str] = []
+    mtp_nodes = [n for n in root_nodes.values() if n.type == "MTP"]
+    embed_nodes = [n for n in root_nodes.values() if n.type == "TokenEmbedding"]
+    if mtp_nodes and embed_nodes:
+        # DeepSeek-V3 style: MTP heads share the output embedding instead of adding new parameters.
+        tie_lines.append(f"        for _h in self.{_safe_ident(mtp_nodes[0].id)}.heads:")
+        tie_lines.append(f"            _h.weight = self.{_safe_ident(embed_nodes[0].id)}.weight")
     for nid in root_order:
         node = root_nodes[nid]
         if node.type == "Linear" and bool(node.params.get("tie_weights", False)):
@@ -652,17 +771,22 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
         root_order,
         blueprint.graph.inputs,
         blueprint.graph.outputs,
+        blueprint,
     )
-    # Replace final return with logits + optional loss
-    last_ret = fwd_lines.pop()
-    logits_var = last_ret.replace("return ", "")
-    fwd_lines.append(f"logits = {logits_var}")
+    # Replace the graph's return statement with logits + optional loss
+    ret_idx = max(i for i, ln in enumerate(fwd_lines) if ln.startswith("return "))
+    logits_var = fwd_lines[ret_idx].replace("return ", "")
+    fwd_lines = fwd_lines[:ret_idx] + [f"logits = {logits_var}"] + fwd_lines[ret_idx + 1 :]
+    fwd_lines.insert(0, "_AUX_LOSSES.clear()")
+    fwd_lines.insert(1, "_VR_SLOT[0] = None")
     fwd_lines.append("if labels is None:")
     fwd_lines.append("    return logits")
     fwd_lines.append("shift_logits = logits[:, :-1, :].contiguous()")
     fwd_lines.append("shift_labels = labels[:, 1:].contiguous()")
     fwd_lines.append("ce_loss = F.cross_entropy(shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1))")
-    fwd_lines.append("return logits, ce_loss, {'ce_loss': ce_loss, 'aux_loss': ce_loss.new_zeros(())}")
+    fwd_lines.append("total_aux = sum(_AUX_LOSSES) if _AUX_LOSSES else ce_loss.new_zeros(())")
+    fwd_lines.append("total_loss = ce_loss + total_aux")
+    fwd_lines.append("return logits, total_loss, {'ce_loss': ce_loss, 'aux_loss': total_aux}")
     fwd_block = "\n".join(f"        {ln}" for ln in fwd_lines)
 
     in_param = _safe_ident(blueprint.graph.inputs[0]) if blueprint.graph.inputs else "ids"

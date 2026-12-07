@@ -96,11 +96,11 @@ def render_2d_diagram(
 
     # Compute total height
     y = int(48 * zoom)
-    total_h = y + (box_h + gap) * 5 + len(display_layers) * (box_h + int(6 * zoom)) + exp_h + int(60 * zoom)
+    total_h = y + (box_h + gap) * 5 + len(display_layers) * (box_h + int(6 * zoom)) + exp_h + int(52 * zoom)
     clickable_rects: list[tuple[int, int, int, int, int]] = []
 
-    with dpg.drawlist(width=canvas_w, height=max(int(620 * zoom), total_h), parent=parent_tag) as dl_id:
-        dpg.draw_rectangle((0, 0), (canvas_w, max(int(620 * zoom), total_h)), fill=BG_CANVAS, color=BORDER_SUBTLE, rounding=CARD_ROUNDING)
+    with dpg.drawlist(width=canvas_w, height=max(int(700 * zoom), total_h + int(70 * zoom)), parent=parent_tag) as dl_id:
+        dpg.draw_rectangle((0, 0), (canvas_w, max(int(700 * zoom), total_h + int(70 * zoom))), fill=BG_CANVAS, color=BORDER_SUBTLE, rounding=CARD_ROUNDING)
 
         if plain:
             arch_name = "循环共享架构" if is_looped else "标准堆叠架构"
@@ -175,6 +175,27 @@ def render_2d_diagram(
         y += box_h + gap
 
         _draw_centered_box(cx - box_w // 2, y, box_w, box_h, '预测输出: "蓝色的"' if plain else "Output: logits [B, S, V]", (212, 126, 56, 240), (248, 182, 116, 255), fs)
+
+        # Bottom toggles: MTP head + MoD capacity
+        mtp_node = next((n for n in state.blueprint.graph.nodes if n.type == "MTP"), None)
+        rep_node = next((n for n in state.blueprint.graph.nodes if n.type == "Repeat"), None)
+        ty = y + box_h + int(18 * zoom)
+        chip_w = int(238 * zoom)
+        chip_h = int(30 * zoom)
+        if mtp_node is not None:
+            on = float(mtp_node.params.get("weight", 0.0)) > 0
+            n_extra = int(mtp_node.params.get("num_extra_heads", 2))
+            lbl = f"MTP 多词元预测 ×{n_extra}  [{'开' if on else '关'}]"
+            bx = cx - chip_w - int(8 * zoom)
+            _draw_centered_box(bx, ty, chip_w, chip_h, lbl, (58, 120, 92, 235) if on else (54, 60, 72, 200), (120, 210, 160, 255) if on else (110, 118, 130, 180), fs_sm)
+            clickable_rects.append((bx, ty, bx + chip_w, ty + chip_h, -10))
+        if rep_node is not None:
+            cap = float(rep_node.params.get("mod_capacity", 1.0))
+            on = cap < 1.0
+            lbl = f"MoD 深度混合容量 {int(cap * 100)}%  [{'开' if on else '关'}]"
+            bx = cx + int(8 * zoom)
+            _draw_centered_box(bx, ty, chip_w, chip_h, lbl, (58, 120, 92, 235) if on else (54, 60, 72, 200), (120, 210, 160, 255) if on else (110, 118, 130, 180), fs_sm)
+            clickable_rects.append((bx, ty, bx + chip_w, ty + chip_h, -11))
 
     if on_select_layer is not None:
         def _on_click(sender: int | str, app_data: int) -> None:
@@ -341,6 +362,23 @@ def render_module_internals(
                 default_value=qk_norm,
                 parent=parent_tag,
                 callback=lambda s, a: _set_p("qk_norm", bool(a)),
+            )
+            dpg.add_checkbox(
+                label="启用值残差 (ResFormer: V_l = V_l + λ·V_1)",
+                default_value=bool(node.params.get("value_residual", False)),
+                parent=parent_tag,
+                callback=lambda s, a: _set_p("value_residual", bool(a)),
+            )
+            dpg.add_input_float(
+                label="注意力分数软截断 cap（0=关闭，Gemma-2 常用 30/50）",
+                default_value=float(node.params.get("attn_softcap", 0.0)),
+                step=5.0,
+                min_value=0.0,
+                max_value=100.0,
+                min_clamped=True,
+                max_clamped=True,
+                parent=parent_tag,
+                callback=lambda s, a: _set_p("attn_softcap", round(float(a), 2)),
             )
 
         _render_explainer_card(

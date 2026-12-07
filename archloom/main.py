@@ -12,7 +12,13 @@ from archloom.compiler.dag import analyze_dag
 from archloom.compiler.proxy_scale import build_proxy_blueprint, solve_analytical_baseline
 from archloom.compiler.resolve import resolve_blueprint
 from archloom.compiler.shape_infer import infer_shapes_and_ledger
-from archloom.presets import build_llama_preset, build_looped_preset, build_photon_preset
+from archloom.presets import (
+    build_llama_preset,
+    build_looped_preset,
+    build_moe_preset,
+    build_photon_preset,
+    build_yoco_preset,
+)
 from archloom.schema import ArchBlueprint
 
 
@@ -105,7 +111,9 @@ def main() -> None:
         presets = {
             "llama": build_llama_preset,
             "looped": build_looped_preset,
+            "moe": build_moe_preset,
             "photon": build_photon_preset,
+            "yoco": build_yoco_preset,
         }
         if args.target in presets:
             bp = presets[args.target]()

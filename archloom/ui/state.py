@@ -10,7 +10,13 @@ from archloom.compiler.dag import CompiledDAG, analyze_dag
 from archloom.compiler.proxy_scale import BaselineSpec, build_proxy_blueprint, solve_analytical_baseline
 from archloom.compiler.resolve import resolve_blueprint
 from archloom.compiler.shape_infer import InferenceResult, infer_shapes_and_ledger
-from archloom.presets import build_llama_preset, build_looped_preset, build_moe_preset, build_photon_preset
+from archloom.presets import (
+    build_llama_preset,
+    build_looped_preset,
+    build_moe_preset,
+    build_photon_preset,
+    build_yoco_preset,
+)
 from archloom.registry.nodes import NODE_REGISTRY
 from archloom.schema import ArchBlueprint, EdgeDef, NodeDef, NodeType
 from archloom.ui.history import UndoRedoStack
@@ -52,6 +58,7 @@ class AppState:
             "looped": build_looped_preset,
             "moe": build_moe_preset,
             "photon": build_photon_preset,
+            "yoco": build_yoco_preset,
         }
         if name in presets:
             self.history.push(self.blueprint)

@@ -46,6 +46,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 dpg.add_menu_item(label="Llama (标准堆叠)", callback=lambda: _switch_preset("llama"))
                 dpg.add_menu_item(label="Looped (权重共享循环)", callback=lambda: _switch_preset("looped"))
                 dpg.add_menu_item(label="MoE (多专家分工)", callback=lambda: _switch_preset("moe"))
+                dpg.add_menu_item(label="YOCO (跨层 KV 共享)", callback=lambda: _switch_preset("yoco"))
                 dpg.add_separator()
                 dpg.add_menu_item(label="从零新建空白模型 (Blank)", callback=lambda: _new_blank())
             with dpg.menu(label="编辑" if state.plain_mode else "Edit", tag="menu_edit"):
@@ -68,7 +69,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 with dpg.child_window(tag="left_panel", height=-1, border=False):
                     with dpg.group(horizontal=True, tag="graph_tabs_bar"):
                         pass
-                    with dpg.child_window(tag="tutorial_container", height=108, border=True, show=state.show_tutorial):
+                    with dpg.child_window(tag="tutorial_container", height=212, border=True, show=state.show_tutorial):
                         pass
                     with dpg.child_window(tag="canvas_container", border=False):
                         pass
@@ -90,6 +91,20 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                         dpg.add_text(state.last_log, tag="log_text", wrap=360)
 
     def _select_layer(l_idx: int) -> None:
+        if l_idx == -10:  # toggle MTP heads
+            for n in state.blueprint.graph.nodes:
+                if n.type == "MTP":
+                    n.params["weight"] = 0.0 if float(n.params.get("weight", 0.0)) > 0 else 0.3
+            state.recompute()
+            zoom_state["refresh_all"] = True
+            return
+        if l_idx == -11:  # toggle MoD capacity on the repeat node
+            for n in state.blueprint.graph.nodes:
+                if n.type == "Repeat":
+                    n.params["mod_capacity"] = 1.0 if float(n.params.get("mod_capacity", 1.0)) < 1.0 else 0.5
+            state.recompute()
+            zoom_state["refresh_all"] = True
+            return
         state.selected_layer = l_idx
         sg_target = next(iter(state.blueprint.subgraphs.keys()), "llama_block")
         state.dive_into("L1", sg_target)

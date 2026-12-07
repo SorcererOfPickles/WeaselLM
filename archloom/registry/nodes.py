@@ -79,6 +79,7 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
             "bias": False,
             "tie_weights": False,
             "tie_to": "",
+            "quant": "fp16",
         },
         milestone="M0",
     ),
@@ -226,6 +227,20 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
             "output_shapes": {"out": "same_as(x)"},
         },
         milestone="L3",
+    ),
+    # Level 0: Multi-Token Prediction heads (Meta parallel style / DeepSeek-V3 aux objective)
+    "MTP": NodeSpec(
+        node_type="MTP",
+        category="L0_Head",
+        inputs=("x",),
+        outputs=("aux",),
+        default_params={
+            "dim": "$d_model",
+            "vocab_size": "$vocab_size",
+            "num_extra_heads": 2,
+            "weight": 0.0,
+        },
+        milestone="M0",
     ),
 }
 

@@ -120,7 +120,11 @@ def train_one_run(
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
-        last_loss = float(loss.item())
+        # Report pure cross-entropy so MTP / MoE auxiliary objectives stay comparable.
+        if isinstance(out, tuple) and len(out) > 2 and isinstance(out[2], dict) and "ce_loss" in out[2]:
+            last_loss = float(out[2]["ce_loss"].item())
+        else:
+            last_loss = float(loss.item())
 
         if log_file is not None:
             rec = {"model": name, "seed": seed, "step": step, "tokens": step * tokens_per_step, "loss": last_loss}

@@ -187,6 +187,14 @@ def _infer_graph(
             ledger.active_body_params += active_p * param_mult
             ledger.flops_per_token += 2 * active_p * multiplier
 
+        elif node.type == "MTP":
+            dim = int(p.get("dim", blueprint.global_config.d_model))
+            v_size = int(p.get("vocab_size", vocab_size))
+            n_extra = int(p.get("num_extra_heads", 2))
+            out_shapes["aux"] = [SymbolicDim(axis="B"), SymbolicDim(axis="S"), v_size]
+            # Heads are tied to the output embedding, so no extra parameters; only extra FLOPs.
+            ledger.flops_per_token += 2 * n_extra * dim * v_size * multiplier
+
         elif node.type == "Linear":
             in_dim = int(p.get("in_dim", blueprint.global_config.d_model))
             out_dim = int(p.get("out_dim", vocab_size))

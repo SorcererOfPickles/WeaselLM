@@ -18,6 +18,7 @@ _ENUM_OPTIONS: dict[str, list[str]] = {
     "rope_mode": ["self", "none"],
     "type": ["rmsnorm", "layernorm"],
     "init": ["zeros", "ones", "normal"],
+    "quant": ["fp16", "int158"],
 }
 
 
