@@ -94,6 +94,19 @@ def render_2d_diagram(
         mid = [selected] if selected not in head and selected not in tail else []
         display_layers = [*head, None, *mid, *tail]
 
+    # YOCO detection: upper-half repeat takes a second "kv" input shared with the lower half.
+    yoco_split = 0
+    for n in state.blueprint.graph.nodes:
+        sg = state.blueprint.subgraphs.get(str(n.params.get("subgraph", "")))
+        if n.type == "Repeat" and sg is not None and len(sg.inputs) >= 2 and "kv" in sg.inputs:
+            lower = [
+                m
+                for m in state.blueprint.graph.nodes
+                if m.type == "Repeat" and m.params.get("subgraph") == "llama_block"
+            ]
+            if lower:
+                yoco_split = int(lower[0].params.get("times", 8))
+
     # Compute total height
     y = int(48 * zoom)
     total_h = y + (box_h + gap) * 5 + len(display_layers) * (box_h + int(6 * zoom)) + exp_h + int(52 * zoom)
@@ -103,10 +116,20 @@ def render_2d_diagram(
         dpg.draw_rectangle((0, 0), (canvas_w, max(int(700 * zoom), total_h + int(70 * zoom))), fill=BG_CANVAS, color=BORDER_SUBTLE, rounding=CARD_ROUNDING)
 
         if plain:
-            arch_name = "循环共享架构" if is_looped else "标准堆叠架构"
+            if yoco_split:
+                arch_name = "YOCO 跨层 KV 共享架构"
+            elif is_looped:
+                arch_name = "循环共享架构"
+            else:
+                arch_name = "标准堆叠架构"
             title = f"{arch_name}  |  共 {n_layers} 层（点击任意层可钻入查看）"
         else:
-            arch_name = "Looped Architecture" if is_looped else "Llama Architecture"
+            if yoco_split:
+                arch_name = "YOCO Architecture"
+            elif is_looped:
+                arch_name = "Looped Architecture"
+            else:
+                arch_name = "Llama Architecture"
             title = f"{arch_name}  |  n_layers = {n_layers} layers (click to inspect)"
         dpg.draw_text((int(20 * zoom), int(12 * zoom)), title, size=max(11, int(16 * zoom)), color=TEXT_PRIMARY)
 
@@ -123,6 +146,7 @@ def render_2d_diagram(
         stack_top_y = y
 
         # 3. Core Stack (Layer 1 .. Layer N)
+        layer_y: dict[int, tuple[int, int]] = {}
         for item in display_layers:
             if item is None:
                 dpg.draw_text((cx - int(45 * zoom), y + int(4 * zoom)), f"... 共 {n_layers} 层 ...", size=fs_sm, color=(170, 180, 195, 255))
@@ -132,17 +156,74 @@ def render_2d_diagram(
             if False:  # Level 0 is clean single-tower; click any layer to dive into Level 1
                 pass
             else:
-                # Compact layer bar
-                fill_c = (175, 65, 85, 200) if is_looped else (65, 125, 90, 200)
-                bord_c = (230, 120, 140, 230) if is_looped else (115, 185, 145, 230)
-                lbl = f"第 {item} 层 (共享同一组参数 - 点击钻入)" if (is_looped and plain) else (f"第 {item} 层 (点击钻入)" if plain else f"Layer {item} (Dive Inside)")
+                # Compact layer bar. YOCO: lower half self-attention, upper half cross-attention.
+                is_cross = bool(yoco_split) and item > yoco_split
+                if is_looped:
+                    fill_c, bord_c = (175, 65, 85, 200), (230, 120, 140, 230)
+                elif is_cross:
+                    fill_c, bord_c = (58, 108, 150, 225), (124, 190, 235, 245)
+                else:
+                    fill_c, bord_c = (65, 125, 90, 200), (115, 185, 145, 230)
+                if is_looped and plain:
+                    lbl = f"第 {item} 层 (共享同一组参数 - 点击钻入)"
+                elif plain and is_cross:
+                    lbl = f"第 {item} 层 (交叉注意力 · 复用 KV)"
+                elif plain:
+                    lbl = f"第 {item} 层 (点击钻入)"
+                else:
+                    lbl = f"Layer {item} (Dive Inside)"
                 bx = cx - box_w // 2
                 bh = int(26 * zoom)
                 _draw_centered_box(bx, y, box_w, bh, lbl, fill_c, bord_c, fs_sm)
                 clickable_rects.append((bx, y, bx + box_w, y + bh, item))
+                layer_y[item] = (y, bh)
                 y += bh + int(8 * zoom)
 
         stack_bot_y = y - int(6 * zoom)
+
+        # YOCO KV bus: one cache produced at the split layer, read by every upper layer.
+        if yoco_split:
+            rx = cx + box_w // 2 + int(26 * zoom)
+            bus_color = (124, 190, 235, 235)
+            split_y = layer_y.get(yoco_split, (stack_bot_y, int(26 * zoom)))[0] + int(13 * zoom)
+            dpg.draw_line((cx + box_w // 2, split_y), (rx, split_y), color=bus_color, thickness=3)
+            upper_ys = [
+                layer_y[i][0] + layer_y[i][1] // 2
+                for i in display_layers
+                if isinstance(i, int) and i > yoco_split and i in layer_y
+            ]
+            top_y = min(upper_ys) if upper_ys else split_y
+            dpg.draw_line((rx, split_y), (rx, top_y), color=bus_color, thickness=3)
+            for uy in upper_ys:
+                dpg.draw_line((rx, uy), (cx + box_w // 2 + 2, uy), color=bus_color, thickness=2)
+                dpg.draw_arrow((cx + box_w // 2 + 2, uy), (rx, uy), color=bus_color, thickness=2, size=5)
+            dpg.draw_text(
+                (rx + int(10 * zoom), split_y - int(40 * zoom)),
+                "KV 共享总线\n（只缓存一次）" if plain else "Shared KV cache",
+                size=fs_sm,
+                color=bus_color,
+            )
+            # Half-stack captions on the left margin (kept clear of the layer boxes).
+            if upper_ys:
+                left_x = int(18 * zoom)
+                bracket_x = cx - box_w // 2 - int(14 * zoom)
+                upper_c = min(upper_ys)
+                lower_c = layer_y[min(layer_y)][0] + layer_y[min(layer_y)][1] // 2
+                dpg.draw_text(
+                    (left_x, upper_c - int(14 * zoom)),
+                    f"上半 {n_layers - yoco_split} 层\n交叉注意力" if plain else "upper half\ncross-attention",
+                    size=fs_sm,
+                    color=bus_color,
+                )
+                dpg.draw_line((bracket_x, upper_c), (bracket_x + int(8 * zoom), upper_c), color=bus_color, thickness=2)
+                dpg.draw_line((bracket_x, upper_c), (bracket_x, stack_bot_y - int(20 * zoom)), color=bus_color, thickness=2)
+                dpg.draw_text(
+                    (left_x, lower_c - int(14 * zoom)),
+                    f"下半 {yoco_split} 层\n自注意力" if plain else "lower half\nself-attention",
+                    size=fs_sm,
+                    color=(150, 200, 165, 255),
+                )
+                dpg.draw_line((bracket_x, lower_c), (bracket_x + int(8 * zoom), lower_c), color=(150, 200, 165, 255), thickness=2)
 
         # Draw Cross-Layer Bridges on the left of the tower
         for b_idx, (src_l, dst_l) in enumerate(state.bridges):
@@ -302,6 +383,10 @@ def render_module_internals(
         dpg.add_separator(parent=parent_tag)
 
         def _set_p(key: str, val: str | bool) -> None:
+            if key == "attn_mode":
+                state.set_attention_mode(module_id, str(val))
+                on_change()
+                return
             state.history.push(state.blueprint)
             node.params[key] = val
             state.recompute()

@@ -103,9 +103,11 @@ class Attention(nn.Module):
         k = self.k_proj(kv_in).view(bsz, kv_len, self.n_kv_heads, self.head_dim).transpose(1, 2)
         v = self.v_proj(kv_in).view(bsz, kv_len, self.n_kv_heads, self.head_dim).transpose(1, 2)
 
-        # Value residual (ResFormer): V_l = V_l + lambda * V_1
-        if self.value_residual:
-            if _VR_SLOT[0] is None:
+        # Value residual (ResFormer): V_l = V_l + lambda * V_1.
+        # Self-attention only: cross-attention values live on another sequence axis and
+        # must not be mixed with (or clobber) the self-attention slot.
+        if self.value_residual and kv is None:
+            if _VR_SLOT[0] is None or _VR_SLOT[0].shape != v.shape:
                 _VR_SLOT[0] = v
             else:
                 v = v + self.lam_v * _VR_SLOT[0]
@@ -124,13 +126,18 @@ class Attention(nn.Module):
             cap = self.attn_softcap
             scores = torch.matmul(q, k.transpose(-1, -2)) / math.sqrt(self.head_dim)
             scores = cap * torch.tanh(scores / cap)
-            if self.mask_type == "causal" and kv is None:
+            if self.mask_type == "causal":
                 mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=x.device).tril()
                 scores = scores.masked_fill(~mask, float("-inf"))
             probs = torch.softmax(scores, dim=-1)
             out = torch.matmul(probs, v)
+        elif self.mask_type == "causal" and kv is not None and kv_len != seq_len:
+            # Cross-attention over an independent sequence axis: apply an explicit causal mask
+            # instead of silently attending to future positions.
+            attn_mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=x.device).tril()
+            out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
         else:
-            out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal" and kv is None))
+            out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal"))
         out = out.transpose(1, 2).contiguous().view(bsz, seq_len, self.dim)
         return self.o_proj(out)
 
@@ -203,16 +210,19 @@ class MoDWrapper(nn.Module):
         self.router = nn.Linear(dim, 1, bias=False)
         self.capacity = float(capacity)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, *args: torch.Tensor) -> torch.Tensor:
         score = torch.sigmoid(self.router(x))
         if self.capacity < 1.0:
-            flat = score.reshape(-1)
-            k = max(1, int(flat.numel() * self.capacity))
-            thr = torch.topk(flat, k).values[-1]
+            # Capacity is a per-sequence budget: a sample's routing must never depend on
+            # the other samples that happen to share its batch.
+            per_seq = score.reshape(score.size(0), -1)
+            k = max(1, int(per_seq.size(1) * self.capacity))
+            thr = torch.topk(per_seq, k, dim=-1).values[:, -1].view(-1, 1, 1)
             gate = (score >= thr).to(score.dtype)
         else:
             gate = torch.ones_like(score)
-        return x + gate * (self.inner(x) - x)
+        # *args keeps multi-input blocks (e.g. YOCO's shared-KV cross block) callable.
+        return x + gate * (self.inner(x, *args) - x)
 
 
 _VR_SLOT: list = [None]
@@ -231,7 +241,7 @@ class MoE(nn.Module):
     ) -> None:
         super().__init__()
         self.num_experts = num_experts
-        self.top_k = top_k
+        self.top_k = max(1, min(int(top_k), int(num_experts)))
         self.router = nn.Linear(dim, num_experts, bias=False)
         self.experts = nn.ModuleList([SwiGLU(dim, mult=mult) for _ in range(num_experts)])
         # Always-on shared expert: Qwen2-MoE uses a sigmoid gate; DeepSeekMoE adds it directly.

@@ -106,7 +106,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             zoom_state["refresh_all"] = True
             return
         state.selected_layer = l_idx
-        sg_target = next(iter(state.blueprint.subgraphs.keys()), "llama_block")
+        sg_target = state.subgraph_for_layer(l_idx)
         state.dive_into("L1", sg_target)
         zoom_state["refresh_all"] = True
 
@@ -413,7 +413,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.set_value("log_text", state.last_log)
 
     def _run_dry_run() -> None:
-        out = state.run_dry_run_subprocess(Path.home() / "archloom_exports")
+        try:
+            out = state.run_dry_run_subprocess(Path.home() / "archloom_exports")
+        except ValueError as exc:
+            state.last_dry_run_ok = False
+            out = str(exc)
         dpg.set_value("log_text", out)
 
     def _toggle_wind_tunnel() -> None:
@@ -422,7 +426,12 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.configure_item("btn_wind_tunnel", label="启动风洞测试")
             dpg.bind_item_theme("btn_wind_tunnel", get_primary_button_theme())
         else:
-            state.start_wind_tunnel_subprocess(Path.home() / "archloom_exports")
+            try:
+                state.start_wind_tunnel_subprocess(Path.home() / "archloom_exports")
+            except ValueError as exc:
+                state.last_log = str(exc)
+                dpg.set_value("log_text", state.last_log)
+                return
             dpg.configure_item("btn_wind_tunnel", label="中断风洞测试")
             dpg.bind_item_theme("btn_wind_tunnel", get_danger_red_button_theme())
         dpg.set_value("log_text", state.last_log)
@@ -484,6 +493,9 @@ def run_ui_tour(out_dir: Path) -> None:
     state.dive_into("L2", "attn")
     state.dive_into("L3", "attn")
     _snap("05_L3_wrangle.png")
+    # YOCO macro view (KV bus) for visual regression
+    state.load_preset("yoco")
+    _snap("06_L0_yoco.png")
 
     dpg.destroy_context()
 

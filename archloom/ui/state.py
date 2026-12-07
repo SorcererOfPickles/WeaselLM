@@ -243,6 +243,72 @@ class AppState:
             self.bridges.append(pair)
             self.last_log = f"Added Cross-Layer Bridge L{from_layer} -> L{to_layer}"
 
+    def subgraph_for_layer(self, layer: int) -> str:
+        """Map a 1-based visual layer index to the Repeat subgraph that owns it.
+
+        A root graph may expand more than one Repeat block (e.g. YOCO's self-attention
+        lower half followed by the shared-KV cross-attention upper half), so clicking
+        layer 15 must open the cross block, not the first block in the graph.
+        """
+        n_layers = max(1, self.blueprint.global_config.n_layers)
+        fallback = next(iter(self.blueprint.subgraphs.keys()), "llama_block")
+        start = 0
+        for node in self.blueprint.graph.nodes:
+            if node.type != "Repeat":
+                continue
+            raw = node.params.get("times", n_layers)
+            times = n_layers if raw == "$n_layers" else int(raw)
+            times = max(1, times)
+            if start < layer <= start + times:
+                return str(node.params.get("subgraph", "")) or fallback
+            start += times
+        return fallback
+
+    def set_attention_mode(self, module_id: str, mode: str) -> None:
+        """Switch an Attention node between self/cross mode and keep its ports wired.
+
+        Cross mode reads ``q`` + ``kv`` while self mode reads ``x``; rewriting the
+        edges here keeps the graph exportable instead of leaving dangling ``:x``
+        targets that crash codegen with a KeyError.
+        """
+        sg_id = self.nav_stack[-2][1] if len(self.nav_stack) >= 2 else ""
+        candidates = []
+        if sg_id in self.blueprint.subgraphs:
+            candidates.append(self.blueprint.subgraphs[sg_id])
+        candidates.extend(sg for k, sg in self.blueprint.subgraphs.items() if k != sg_id)
+        target_sg = None
+        node = None
+        for sg in candidates:
+            found = next((n for n in sg.nodes if n.id == module_id and n.type == "Attention"), None)
+            if found is not None:
+                target_sg, node = sg, found
+                break
+        if target_sg is None or node is None:
+            return
+        self.history.push(self.blueprint)
+        node.params["attn_mode"] = mode
+        if mode == "cross":
+            for e in target_sg.edges:
+                if e.target == f"{module_id}:x":
+                    e.target = f"{module_id}:q"
+            if not any(e.target == f"{module_id}:kv" for e in target_sg.edges):
+                q_src = next((e.source for e in target_sg.edges if e.target == f"{module_id}:q"), None)
+                if q_src is not None:
+                    used = {e.id for e in target_sg.edges}
+                    eid = f"e_{module_id}_kv"
+                    suffix = 1
+                    while eid in used:
+                        suffix += 1
+                        eid = f"e_{module_id}_kv{suffix}"
+                    target_sg.edges.append(EdgeDef(id=eid, **{"from": q_src, "to": f"{module_id}:kv"}))
+        else:
+            for e in target_sg.edges:
+                if e.target == f"{module_id}:q":
+                    e.target = f"{module_id}:x"
+            target_sg.edges = [e for e in target_sg.edges if e.target != f"{module_id}:kv"]
+        self.recompute()
+        self.last_log = f"Attention {module_id} switched to {mode}"
+
     def set_block_attention_mode(self, mask_type: str) -> None:
         self.history.push(self.blueprint)
         for sg in self.blueprint.subgraphs.values():

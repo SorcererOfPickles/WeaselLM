@@ -24,16 +24,22 @@ from archloom.schema import ArchBlueprint
 
 def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = False) -> None:
     """Compile a blueprint and write full_model + wind_tunnel artifacts to out_dir."""
+    # Full model
+    res_full = resolve_blueprint(blueprint, proxy=False)
+    dag_full = analyze_dag(res_full.blueprint)
+    errors = [d for d in dag_full.diagnostics if d.level == "error"]
+    if errors:
+        raise ValueError(
+            "Cannot export an invalid blueprint:\n"
+            + "\n".join(f"- {d.message}" for d in errors)
+        )
+    inf_full = infer_shapes_and_ledger(res_full.blueprint, dag_full)
+    art_full = generate_pytorch(res_full.blueprint, dag_full)
+
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "architecture.json").write_text(
         blueprint.model_dump_json(indent=2, by_alias=True), encoding="utf-8"
     )
-
-    # Full model
-    res_full = resolve_blueprint(blueprint, proxy=False)
-    dag_full = analyze_dag(res_full.blueprint)
-    inf_full = infer_shapes_and_ledger(res_full.blueprint, dag_full)
-    art_full = generate_pytorch(res_full.blueprint, dag_full)
 
     full_dir = out_dir / "full_model"
     full_dir.mkdir(exist_ok=True)
@@ -119,7 +125,10 @@ def main() -> None:
             bp = presets[args.target]()
         else:
             bp = ArchBlueprint.model_validate_json(Path(args.target).read_text(encoding="utf-8"))
-        export_blueprint(bp, args.out, make_zip=args.zip)
+        try:
+            export_blueprint(bp, args.out, make_zip=args.zip)
+        except ValueError as exc:
+            raise SystemExit(f"archloom: {exc}")
     elif args.command == "ui":
         from archloom.ui.app import launch_app
 

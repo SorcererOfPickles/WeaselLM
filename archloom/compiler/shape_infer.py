@@ -173,7 +173,7 @@ def _infer_graph(
         elif node.type == "MoE":
             dim = int(p.get("dim", blueprint.global_config.d_model))
             num_experts = int(p.get("num_experts", 8))
-            top_k = int(p.get("top_k", 2))
+            top_k = max(1, min(int(p.get("top_k", 2)), num_experts))
             mult = float(p.get("mult", 2.6667))
             d_ff = int(round(dim * mult))
             in_edge = incoming_by_target.get(f"{nid}:x")
@@ -273,7 +273,15 @@ def _infer_graph(
 
         elif node.type == "Chunk":
             k = int(p.get("chunk_size", 4))
+            in_dim = int(p.get("in_dim", blueprint.global_config.d_model))
             out_dim = int(p.get("out_dim", blueprint.global_config.d_model))
+            method = str(p.get("method", "concat_proj"))
+            # concat_proj flattens k tokens before projecting; mean_pool projects per token.
+            proj_in = in_dim * k if method == "concat_proj" else in_dim
+            chunk_params = proj_in * out_dim
+            ledger.body_params += chunk_params * param_mult
+            ledger.active_body_params += chunk_params * param_mult
+            ledger.flops_per_token += 2 * chunk_params * multiplier
             in_edge = incoming_by_target.get(f"{nid}:x")
             if in_edge and len(in_edge[1]) >= 2:
                 shp = list(in_edge[1])
@@ -285,7 +293,15 @@ def _infer_graph(
 
         elif node.type == "Unchunk":
             k = int(p.get("chunk_size", 4))
+            in_dim = int(p.get("in_dim", blueprint.global_config.d_model))
             out_dim = int(p.get("out_dim", blueprint.global_config.d_model))
+            method = str(p.get("method", "linear_split"))
+            # linear_split projects to k * out_dim in one shot; repeat mode projects once.
+            proj_out = out_dim * k if method == "linear_split" else out_dim
+            unchunk_params = in_dim * proj_out
+            ledger.body_params += unchunk_params * param_mult
+            ledger.active_body_params += unchunk_params * param_mult
+            ledger.flops_per_token += 2 * unchunk_params * multiplier
             in_edge = incoming_by_target.get(f"{nid}:x")
             if in_edge and len(in_edge[1]) >= 2:
                 shp = list(in_edge[1])

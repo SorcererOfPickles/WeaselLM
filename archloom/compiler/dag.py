@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 
+from archloom.registry.nodes import resolve_node_ports
 from archloom.schema import ArchBlueprint, EdgeDef, LintDiagnostic, NodeDef
 
 
@@ -124,10 +125,52 @@ def _count_residual_layers(
     return total
 
 
+def _check_port_connections(blueprint: ArchBlueprint, diagnostics: list[LintDiagnostic]) -> None:
+    """Flag nodes whose declared input ports (and graph outputs) have no incoming edge.
+
+    Codegen indexes edges by ``node:port`` and would raise a bare KeyError later, so a
+    half-wired graph (e.g. a node just dropped on the canvas) must fail as a lint error.
+    """
+
+    def check(nodes: list[NodeDef], edges: list[EdgeDef], outputs: list[str], sg_id: str | None) -> None:
+        targets = {e.target for e in edges}
+        for node in nodes:
+            in_ports, _ = resolve_node_ports(node, blueprint.subgraphs)
+            for port in in_ports:
+                if f"{node.id}:{port}" not in targets:
+                    diagnostics.append(
+                        LintDiagnostic(
+                            node_id=node.id,
+                            subgraph_id=sg_id,
+                            level="error",
+                            message=(
+                                f"Node '{node.id}' ({node.type}) has no connection into its "
+                                f"'{port}' input port"
+                            ),
+                        )
+                    )
+        for out_port in outputs:
+            if f"out:{out_port}" not in targets:
+                diagnostics.append(
+                    LintDiagnostic(
+                        subgraph_id=sg_id,
+                        level="error",
+                        message=f"Graph output '{out_port}' is not connected to any node",
+                    )
+                )
+
+    check(blueprint.graph.nodes, blueprint.graph.edges, blueprint.graph.outputs, None)
+    for sg_id, sg in blueprint.subgraphs.items():
+        check(sg.nodes, sg.edges, sg.outputs, sg_id)
+    for l3_id, l3_sg in blueprint.l3_graphs.items():
+        check(l3_sg.nodes, l3_sg.edges, l3_sg.outputs, f"L3:{l3_id}")
+
+
 def analyze_dag(blueprint: ArchBlueprint) -> CompiledDAG:
     """Validate acyclicity (including Repeat subgraph calls) and compute topological order."""
     diagnostics: list[LintDiagnostic] = []
     _check_subgraph_cycles(blueprint, diagnostics)
+    _check_port_connections(blueprint, diagnostics)
 
     subgraph_orders: dict[str, list[str]] = {}
     for sg_id, sg in blueprint.subgraphs.items():
