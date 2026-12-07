@@ -544,7 +544,12 @@ def launch_app() -> None:
     dpg.setup_dearpygui()
     dpg.show_viewport()
     dpg.set_primary_window("main_window", True)
+    last_sel: list[str] = []
     while dpg.is_dearpygui_running():
+        cur_sel = get_selected_node_ids()
+        if cur_sel != last_sel:
+            last_sel = list(cur_sel)
+            render_inspector_panel("inspector_container", state, lambda: render_ledger_panel("ledger_container", state))
         if zoom_state["refresh_all"]:  # type: ignore[index]
             zoom_state["refresh_all"] = False  # type: ignore[index]
             zoom_state["dirty"] = False  # type: ignore[index]
