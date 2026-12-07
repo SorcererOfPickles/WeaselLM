@@ -294,8 +294,8 @@ def render_tutorial_banner(
 
     with dpg.group(horizontal=True, parent=parent_tag):
         dpg.add_text(f"教程 {idx + 1}/{total}", color=TEXT_ACCENT)
-        dpg.add_button(label="‹ 上一关", callback=lambda: on_select_step(max(0, idx - 1)))
-        dpg.add_button(label="下一关 ›", callback=lambda: on_select_step(min(total - 1, idx + 1)))
+        dpg.add_button(label="< 上一关", callback=lambda: on_select_step(max(0, idx - 1)))
+        dpg.add_button(label="下一关 >", callback=lambda: on_select_step(min(total - 1, idx + 1)))
         dpg.add_text(step.code, color=TEXT_MUTED)
         if done:
             dpg.add_text("✓ 已完成", color=TEXT_SUCCESS)

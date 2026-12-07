@@ -262,7 +262,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         last_crumb = len(state.nav_stack) - 1
         for idx, (lvl, lbl) in enumerate(state.nav_stack):
             if idx > 0:
-                dpg.add_text("›", parent="graph_tabs_bar", color=(120, 136, 160))
+                dpg.add_text(">", parent="graph_tabs_bar", color=(120, 136, 160))
             if state.plain_mode:
                 disp_lbl = "底层算子图" if lvl == "L3" else plain_crumb_map.get(lbl, lbl)
             else:

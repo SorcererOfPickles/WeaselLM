@@ -177,7 +177,7 @@ def render_2d_diagram(
             if item is None:
                 dpg.draw_text(
                     (cx - int(52 * zoom), y + int(3 * zoom)),
-                    f"⋯ 共 {n_layers} 层 ⋯",
+                    f"... 共 {n_layers} 层 ...",
                     size=max(11, fs_sm),
                     color=(196, 208, 224, 255),
                 )
