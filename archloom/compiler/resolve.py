@@ -79,6 +79,13 @@ def resolve_blueprint(blueprint: ArchBlueprint, proxy: bool = False) -> Resolved
         gc.n_heads = ps.n_heads
         gc.n_kv_heads = ps.n_kv_heads
 
+    # Derived dims so blueprints never hardcode GQA widths
+    _d = int(var_pool["d_model"])
+    _h = max(1, int(var_pool["n_heads"]))
+    _kvh = max(1, int(var_pool["n_kv_heads"]))
+    var_pool["head_dim"] = _d // _h
+    var_pool["kv_dim"] = _kvh * (_d // _h)
+
     diagnostics: list[LintDiagnostic] = []
 
     for sg_id, sg in bp.subgraphs.items():

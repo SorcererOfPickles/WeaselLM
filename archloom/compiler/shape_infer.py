@@ -180,8 +180,10 @@ def _infer_graph(
             out_shapes["out"] = in_edge[1] if in_edge else [SymbolicDim(axis="B"), SymbolicDim(axis="S"), dim]
             router_params = dim * num_experts
             expert_params = 3 * dim * d_ff
-            ledger.body_params += (router_params + num_experts * expert_params) * param_mult
-            active_p = router_params + top_k * expert_params
+            shared_on = bool(p.get("shared_expert", False))
+            shared_params = expert_params + (dim if bool(p.get("shared_expert_gate", True)) else 0) if shared_on else 0
+            ledger.body_params += (router_params + num_experts * expert_params + shared_params) * param_mult
+            active_p = router_params + top_k * expert_params + shared_params
             ledger.active_body_params += active_p * param_mult
             ledger.flops_per_token += 2 * active_p * multiplier
 

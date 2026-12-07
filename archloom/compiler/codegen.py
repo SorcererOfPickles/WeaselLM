@@ -137,12 +137,23 @@ class AddComb(nn.Module):
 
 
 class MoE(nn.Module):
-    def __init__(self, dim: int, num_experts: int = 8, top_k: int = 2, mult: float = 2.6667) -> None:
+    def __init__(
+        self,
+        dim: int,
+        num_experts: int = 8,
+        top_k: int = 2,
+        mult: float = 2.6667,
+        shared_expert: bool = False,
+        shared_expert_gate: bool = True,
+    ) -> None:
         super().__init__()
         self.num_experts = num_experts
         self.top_k = top_k
         self.router = nn.Linear(dim, num_experts, bias=False)
         self.experts = nn.ModuleList([SwiGLU(dim, mult=mult) for _ in range(num_experts)])
+        # Always-on shared expert: Qwen2-MoE uses a sigmoid gate; DeepSeekMoE adds it directly.
+        self.shared_expert = SwiGLU(dim, mult=mult) if shared_expert else None
+        self.shared_gate = nn.Linear(dim, 1, bias=False) if (shared_expert and shared_expert_gate) else None
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         bsz, seq_len, dim = x.shape
@@ -153,13 +164,23 @@ class MoE(nn.Module):
         topk_probs = topk_probs / (topk_probs.sum(dim=-1, keepdim=True) + 1e-9)
 
         out = torch.zeros_like(x_flat)
-        for k_idx in range(self.top_k):
-            expert_ids = topk_idx[:, k_idx]
-            weights = topk_probs[:, k_idx].unsqueeze(-1)
-            for e_id in range(self.num_experts):
-                mask = expert_ids == e_id
-                if mask.any():
-                    out[mask] = out[mask] + weights[mask] * self.experts[e_id](x_flat[mask])
+        if x_flat.device.type == "meta":
+            # Shape-only path: data-dependent index selection cannot run on meta tensors.
+            out = x_flat
+        else:
+            for k_idx in range(self.top_k):
+                expert_ids = topk_idx[:, k_idx]
+                weights = topk_probs[:, k_idx].unsqueeze(-1)
+                for e_id in range(self.num_experts):
+                    mask = expert_ids == e_id
+                    if mask.any():
+                        out[mask] = out[mask] + weights[mask] * self.experts[e_id](x_flat[mask])
+
+        if self.shared_expert is not None:
+            shared = self.shared_expert(x_flat)
+            if self.shared_gate is not None:
+                shared = torch.sigmoid(self.shared_gate(x_flat)) * shared
+            out = out + shared
 
         # Load-balancing auxiliary loss
         one_hot = F.one_hot(topk_idx[:, 0], num_classes=self.num_experts).float()
@@ -345,7 +366,9 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
     if node.type == "MoE":
         return (
             f"self.{nid} = MoE(dim={int(p['dim'])}, num_experts={int(p.get('num_experts', 8))}, "
-            f"top_k={int(p.get('top_k', 2))}, mult={float(p.get('mult', 2.6667))})"
+            f"top_k={int(p.get('top_k', 2))}, mult={float(p.get('mult', 2.6667))}, "
+            f"shared_expert={bool(p.get('shared_expert', False))}, "
+            f"shared_expert_gate={bool(p.get('shared_expert_gate', True))})"
         )
     if node.type == "Chunk":
         d_model = blueprint.global_config.d_model

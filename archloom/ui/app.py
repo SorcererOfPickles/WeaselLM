@@ -298,6 +298,19 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.add_key_press_handler(dpg.mvKey_U, callback=lambda: _dive_up())
         dpg.add_key_press_handler(dpg.mvKey_Back, callback=lambda: _dive_up())
         dpg.add_key_press_handler(dpg.mvKey_Delete, callback=lambda: _delete_selected())
+        dpg.add_key_press_handler(dpg.mvKey_Z, callback=lambda: _hotkey_undo())
+        dpg.add_key_press_handler(dpg.mvKey_Y, callback=lambda: _hotkey_redo())
+
+    def _ctrl_down() -> bool:
+        return bool(dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl))
+
+    def _hotkey_undo() -> None:
+        if _ctrl_down():
+            _undo()
+
+    def _hotkey_redo() -> None:
+        if _ctrl_down():
+            _redo()
 
     def _delete_selected() -> None:
         ids = get_selected_node_ids()

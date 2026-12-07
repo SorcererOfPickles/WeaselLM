@@ -39,6 +39,7 @@ class AppState:
         self.bench_start_time: float = 0.0
         self.bench_total_steps: int = 16
         self.bench_eta_text: str = ""
+        self.last_dry_run_ok: bool = False
         self.proxy_steps: list[float] = []
         self.proxy_losses: list[float] = []
         self.base_steps: list[float] = []
@@ -130,8 +131,8 @@ class AppState:
             outputs=["out"],
             nodes=[
                 NodeDef(id="q_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(135.0, 25.0)),
-                NodeDef(id="k_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(135.0, 165.0)),
-                NodeDef(id="v_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$d_model", "bias": False}, position=(135.0, 305.0)),
+                NodeDef(id="k_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$kv_dim", "bias": False}, position=(135.0, 165.0)),
+                NodeDef(id="v_proj", type="Linear", params={"in_dim": "$d_model", "out_dim": "$kv_dim", "bias": False}, position=(135.0, 305.0)),
                 NodeDef(
                     id="sdpa",
                     type="SDPA_Core",
@@ -379,6 +380,7 @@ class AppState:
             timeout=60,
         )
         output = (proc.stdout or "") + (proc.stderr or "")
+        self.last_dry_run_ok = proc.returncode == 0 and "DRY-RUN OK" in output
         self.last_log = output.strip() or f"Exit code: {proc.returncode}"
         return self.last_log
 

@@ -47,6 +47,14 @@ def _has_shared_moe(s: AppState) -> bool:
     return False
 
 
+def _has_dry_run_ok(s: AppState) -> bool:
+    return bool(getattr(s, "last_dry_run_ok", False))
+
+
+def _is_looped(s: AppState) -> bool:
+    return any(n.type == "Repeat" and bool(n.params.get("share_weights", False)) for n in s.blueprint.graph.nodes)
+
+
 TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
     TutorialStep(
         code="0.1",
@@ -96,6 +104,16 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
         target_nav=("L0",),
     ),
     TutorialStep(
+        code="1.3",
+        title="第 1.3 关：权重共享循环 (Looped)",
+        goal="把 16 个独立层折叠成 1 套共享权重反复使用，体会「用计算换显存」。",
+        action_hint="操作：预设菜单切到「Looped (权重共享循环)」，看总参数量骤降；再对同类层做 Looped 与标准堆叠的风洞对比。",
+        theory_impact="理论变化：参数量断崖式↓（16 层共用一套权重），显存大省，代价是同样 token 数下算力开销不变。",
+        preset="looped",
+        target_nav=("L0",),
+        check_done=_is_looped,
+    ),
+    TutorialStep(
         code="2.1",
         title="第 2.1 关：切换注意力遮罩模式",
         goal="在 L2 注意力模块切换「局部滑窗」或「线性注意力」，对比显存与视野权衡。",
@@ -126,49 +144,50 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
     ),
     TutorialStep(
         code="3.2",
-        title="第 3.2 关：Qwen 风格残差路由 (共享专家)",
-        goal="勾选「启用共享专家（Qwen 风格残差路由）」，让常驻专家兜底通用基础能力。",
-        action_hint="操作：勾选下方的「启用共享专家」。",
-        theory_impact="理论变化：路由专家专攻细分领域 + 共享专家稳住通用能力，收敛更稳。",
+        title="第 3.2 关：共享专家（Qwen2-MoE / DeepSeekMoE 风格）",
+        goal="开启常驻共享专家，并对比「带 Sigmoid 门控」（Qwen2-MoE）与「直接相加」（DeepSeekMoE）两种接法。",
+        action_hint="操作：勾选「启用共享专家」；再切换「共享专家门控 (Sigmoid)」开关，观察右侧激活参数量变化。",
+        theory_impact="理论变化：路由专家专攻细分领域，共享专家兜底通用能力；带门控时残差权重可学习（Qwen2-MoE），不带门控则直接相加（DeepSeekMoE）。",
         preset="moe",
         target_nav=("L2", "ffn"),
         check_done=_has_shared_moe,
     ),
     TutorialStep(
         code="4.1",
-        title="第 4.1 关：认识 L3 底层算子图",
-        goal="钻入注意力模块的 L3 底层算子图，点击「键投影 / 值投影」查看右侧选中节点参数。",
-        action_hint="操作：在 L3 画布点击任意投影节点，在右侧直接修改它的输入/输出维度。",
-        theory_impact="提示：L3 暴露了注意力内部的完整张量数据流，所有改动都会实时编译进导出代码。",
+        title="第 4.1 关：认识 L3 底层算子图与 GQA 真实维度",
+        goal="钻入 L3 看注意力的真实张量流，注意 K/V 投影输出是 kv_dim（= n_kv_heads × head_dim），不是 d_model。",
+        action_hint="操作：在 L3 点击「键投影 / 值投影」，右侧看到 out_dim = 256（16 头 / 4 组 × 64），这就是 GQA 省显存的根源。",
+        theory_impact="提示：L3 暴露注意力内部的完整张量数据流，所有改动都会实时编译进导出代码。",
         preset="llama",
         target_nav=("L3", "attn"),
     ),
     TutorialStep(
         code="4.2",
-        title="第 4.2 关：DeepSeek 风格 MLA 低秩压缩",
-        goal="为 KV 串联「降维 Linear (out_dim=256) -> 升维 Linear (out_dim=1024)」低秩压缩链。",
-        action_hint="操作：在 L3 右键添加 Linear 节点，先降维压缩再升维还原后连入核心注意力。",
-        theory_impact="理论变化：MLA 低秩潜空间压缩 → KV 缓存显存断崖式↓，且保持多头维度对齐。",
+        title="第 4.2 关：MLA 联合低秩瓶颈（简化演示版）",
+        goal="为 K/V 共用一条低秩潜向量 c_KV 做联合压缩，再分别升维回 kv_dim —— 这就是 MLA 省 KV 缓存的核心。",
+        action_hint="操作：L3 右键添加 Linear 作压缩层（in 1024 → out 128），把它的输出同时连到「键投影」「值投影」的输入，并把这两个投影改成 in_dim=128、out_dim=256。",
+        theory_impact="理论变化：K/V 共享一份潜向量 → 推理时只缓存 c_KV，128K 显存大幅↓。注意：真实 DeepSeek MLA 还会把 RoPE 拆成独立分支（decoupled RoPE），这里保留 SDPA 内部 RoPE 作简化。",
         preset="llama",
         target_nav=("L3", "attn"),
     ),
     TutorialStep(
         code="5.1",
-        title="第 5.1 关：混合扫描核与自定义算子",
-        goal="在 L3 右键添加「Scan 扫描核」替换局部注意力，或修改底部「自定义算子」公式。",
-        action_hint="操作：在 L3 底部修改前向公式（如引入可学习系数 self.lam * x），确认绿色「语法有效」。",
-        theory_impact="理论变化：Scan 线性核 → 恒定显存流式推理；自定义算子 → 可手搓差分注意力等任意新机制。",
+        title="第 5.1 关：输出门控与自定义算子",
+        goal="用可直接跑通的单输入公式做「输出门控缩放」；想玩差分注意力再加第二个注意力分支。",
+        action_hint="操作：把 L3 底部前向公式改成 `out = x * torch.sigmoid(self.lam)`（init 为 `self.lam = nn.Parameter(torch.tensor(2.0))`），确认绿色「语法有效」；进阶再插一个核心注意力计算并把 Wrangle 加一个输入口。",
+        theory_impact="理论变化：门控缩放 → 让模型自己学输出强度（gated attention 雏形）；差分注意力 → 用两路注意力相减抑制无关噪声。",
         preset="llama",
         target_nav=("L3", "attn"),
     ),
     TutorialStep(
         code="5.2",
         title="第 5.2 关：导出纯 PyTorch 代码并验证",
-        goal="点击右上角「导出代码」跑通零显存校验，再用绿色「启动风洞测试」看魔改后的实测曲线。",
-        action_hint="操作：点击右上角「导出代码」，确认底部运行日志显示 DRY-RUN OK。",
-        theory_impact="闭环达成：您已经掌握了从宏观调参到 L3 底层手搓新架构的全流程。",
+        goal="点击右上角「导出代码」跑通零显存校验，看到 DRY-RUN OK 即通关。",
+        action_hint="操作：点击右上角「导出代码」，等待底部运行日志出现 `DRY-RUN OK: logits shape=...`。",
+        theory_impact="闭环达成：宏观调参 → 模块改装 → L3 手搓算子 → 导出可训练代码，全链路跑通。",
         preset="llama",
         target_nav=("L3", "attn"),
+        check_done=_has_dry_run_ok,
     ),
 )
 

@@ -432,7 +432,7 @@ def render_module_internals(
                 (f"路由器\n(选 {top_k}/{num_experts})", (176, 68, 88, 230), (235, 130, 150, 255), 116),
                 (f"专家池\n(共 {num_experts} 位)", (145, 75, 165, 235), (205, 140, 225, 255), 124),
                 (
-                    "共享专家\n(残差路由)" if shared_exp else "共享专家\n(未启用)",
+                    "共享专家\n(Sigmoid 门控)" if (shared_exp and bool(node.params.get("shared_expert_gate", True))) else ("共享专家\n(直接相加)" if shared_exp else "共享专家\n(未启用)"),
                     (66, 146, 86, 230) if shared_exp else (55, 60, 70, 110),
                     (125, 210, 145, 255) if shared_exp else (110, 115, 125, 140),
                     118,
@@ -467,6 +467,7 @@ def render_module_internals(
         dpg.add_input_int(label="专家总数" if plain else "num_experts", default_value=num_experts, min_value=2, max_value=64, min_clamped=True, max_clamped=True, parent=parent_tag, callback=lambda s, a: _set_moe("num_experts", max(2, int(a))))
         dpg.add_input_int(label="每次激活专家数" if plain else "top_k", default_value=top_k, min_value=1, max_value=16, min_clamped=True, max_clamped=True, parent=parent_tag, callback=lambda s, a: _set_moe("top_k", max(1, min(int(a), int(node.params.get("num_experts", 8))))))
         dpg.add_input_float(label="专家容量倍率" if plain else "mult", default_value=mult, step=0.25, min_value=0.5, max_value=8.0, min_clamped=True, max_clamped=True, parent=parent_tag, callback=lambda s, a: _set_moe("mult", round(float(a), 4)))
-        dpg.add_checkbox(label="启用共享专家（Qwen 风格残差路由）" if plain else "shared_expert", default_value=shared_exp, parent=parent_tag, callback=lambda s, a: _set_moe("shared_expert", bool(a)))
+        dpg.add_checkbox(label="启用共享专家（Qwen2-MoE / DeepSeekMoE 风格）" if plain else "shared_expert", default_value=shared_exp, parent=parent_tag, callback=lambda s, a: _set_moe("shared_expert", bool(a)))
+        dpg.add_checkbox(label="共享专家门控 Sigmoid（Qwen2-MoE 有 / DeepSeekMoE 无）" if plain else "shared_expert_gate", default_value=bool(node.params.get("shared_expert_gate", True)), parent=parent_tag, callback=lambda s, a: _set_moe("shared_expert_gate", bool(a)))
     else:
         dpg.add_text(f"模块类型: {node.type}，当前参数: {node.params}", parent=parent_tag)
