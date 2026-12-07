@@ -19,7 +19,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
     if state.plain_mode:
         dpg.add_text("模型体检报告", parent=parent_tag, color=(130, 200, 255))
         dpg.add_text(f"  总参数量:   {lf.total_params / 1e6:.1f} M ({lf.total_params:,})", parent=parent_tag)
-        dpg.add_text(f"  模型体积:   {lf.weights_fp16_mb:.1f} MB (FP16)", parent=parent_tag)
+        dpg.add_text(f"  模型体积:   {lf.weights_fp16_mb:.1f} MB", parent=parent_tag)
         if lf.weights_fp16_mb < 1024:
             hint = "普通笔记本 / 消费级显卡轻松可跑"
         elif lf.weights_fp16_mb < 8192:
@@ -35,13 +35,13 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
         dpg.add_separator(parent=parent_tag)
         dpg.add_text("架构点评:", parent=parent_tag, color=(255, 215, 130))
         if is_moe:
-            dpg.add_text("  • 已启用多专家分工 (MoE)：总参数大但每次只激活部分专家，推理更快。", parent=parent_tag, wrap=350, color=(180, 235, 180))
+            dpg.add_text("  • 已启用多专家分工：总参数大但每次只激活部分专家，推理更快。", parent=parent_tag, wrap=350, color=(180, 235, 180))
         if is_looped:
             dpg.add_text("  • 已启用权重共享循环：参数量极省，适合探索深度推理。", parent=parent_tag, wrap=350, color=(180, 235, 180))
         if is_sw:
             dpg.add_text("  • 已启用局部滑窗：大幅节省长文显存，建议保留至少一层全局注意力。", parent=parent_tag, wrap=350, color=(255, 220, 130))
         if not (is_moe or is_looped or is_sw):
-            dpg.add_text("  • 标准全连接堆叠 (Llama)：结构均衡，适合作为消融实验的基准线。", parent=parent_tag, wrap=350, color=(180, 210, 240))
+            dpg.add_text("  • 标准全连接堆叠：结构均衡，适合作为消融实验的基准线。", parent=parent_tag, wrap=350, color=(180, 210, 240))
     else:
         dpg.add_text("Full Model Ledger", parent=parent_tag, color=(130, 200, 255))
         dpg.add_text(f"  Total Params:       {lf.total_params:,}", parent=parent_tag)
@@ -61,8 +61,8 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
     diag_title = f"静态体检 ({len(diags)})" if state.plain_mode else f"Linter Diagnostics ({len(diags)})"
     dpg.add_text(diag_title, parent=parent_tag, color=(255, 200, 100))
     if not diags:
-        ok_msg = "  未发现错误或警告。" if state.plain_mode else "  No errors or warnings."
+        ok_msg = "  一切正常，无结构问题" if state.plain_mode else "  No errors or warnings."
         dpg.add_text(ok_msg, parent=parent_tag, color=(150, 230, 150))
     for diag in diags:
         col = (255, 100, 100) if diag.level == "error" else (255, 210, 100)
-        dpg.add_text(f"  [{diag.level.upper()}] {diag.message}", parent=parent_tag, color=col)
+        dpg.add_text(f"  [{diag.level.upper()}] {diag.message}", parent=parent_tag, wrap=360, color=col)

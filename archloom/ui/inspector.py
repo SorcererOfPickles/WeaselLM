@@ -8,6 +8,12 @@ import dearpygui.dearpygui as dpg
 
 from archloom.ui.state import AppState
 
+_PLAIN_BLUEPRINT_NAMES: dict[str, str] = {
+    "Llama-Style Baseline": "标准堆叠模型",
+    "Looped Transformer": "循环共享模型",
+    "MoE (8x2 Experts)": "多专家分工模型",
+}
+
 
 def render_inspector_panel(
     parent_tag: int | str,
@@ -18,7 +24,9 @@ def render_inspector_panel(
     gc = state.blueprint.global_config
     ps = gc.proxy_scale
 
-    dpg.add_text(f"当前蓝图: {state.blueprint.meta.name}", parent=parent_tag, color=(180, 220, 255))
+    raw_name = state.blueprint.meta.name
+    bp_name = _PLAIN_BLUEPRINT_NAMES.get(raw_name, raw_name) if state.plain_mode else raw_name
+    dpg.add_text(f"当前蓝图: {bp_name}", parent=parent_tag, color=(180, 220, 255))
     dpg.add_separator(parent=parent_tag)
     dpg.add_text("模型核心旋钮" if state.plain_mode else "Global Config ($vars)", parent=parent_tag)
 
@@ -51,5 +59,6 @@ def render_inspector_panel(
         _add_int_with_tip("n_kv_heads", "n_kv_heads", gc.n_kv_heads, 1, "KV 分组头数（GQA 省显存用，需整除 n_heads）")
         _add_int_with_tip("n_layers", "n_layers", gc.n_layers, 1, "主干网络重复堆叠的层数")
         _add_int_with_tip("vocab_size", "vocab_size", gc.vocab_size, 1000, "词表大小（决定嵌入层与输出头参数量）")
-    dpg.add_separator(parent=parent_tag)
-    dpg.add_text(f"Proxy: vocab={ps.vocab_size}, d={ps.d_model}, ratio={ps.layer_ratio}", parent=parent_tag)
+    if not state.plain_mode:
+        dpg.add_separator(parent=parent_tag)
+        dpg.add_text(f"Proxy: vocab={ps.vocab_size}, d={ps.d_model}, ratio={ps.layer_ratio}", parent=parent_tag)

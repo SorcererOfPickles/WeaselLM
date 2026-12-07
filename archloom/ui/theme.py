@@ -4,53 +4,55 @@ from __future__ import annotations
 
 import dearpygui.dearpygui as dpg
 
-# Surface & Canvas palette (clean, low-fatigue slate)
-BG_WINDOW = (26, 29, 36, 255)
-BG_PANEL = (32, 36, 44, 255)
-BG_CANVAS = (34, 38, 47, 255)
-GRID_LINE = (50, 56, 68, 55)
-BORDER_SUBTLE = (56, 63, 78, 255)
-LINK_COLOR = (135, 180, 225, 210)
-ARROW_COLOR = (160, 185, 215, 220)
+# Surface & Canvas palette (soft, friendly deep blue-slate for science/edu UI)
+BG_WINDOW = (24, 28, 38, 255)
+BG_PANEL = (32, 37, 49, 255)
+BG_CANVAS = (36, 42, 56, 255)
+BG_CARD = (42, 49, 66, 255)
+GRID_LINE = (65, 76, 98, 35)
+BORDER_SUBTLE = (62, 72, 92, 255)
+LINK_COLOR = (145, 195, 245, 220)
+ARROW_COLOR = (165, 195, 228, 230)
 
 # Typography colors
-TEXT_PRIMARY = (238, 242, 248, 255)
-TEXT_MUTED = (165, 175, 192, 255)
-TEXT_ACCENT = (125, 195, 255, 255)
-TEXT_SUCCESS = (135, 225, 155, 255)
-TEXT_WARN = (245, 205, 115, 255)
+TEXT_PRIMARY = (240, 244, 252, 255)
+TEXT_MUTED = (172, 184, 204, 255)
+TEXT_ACCENT = (132, 202, 255, 255)
+TEXT_SUCCESS = (138, 230, 162, 255)
+TEXT_WARN = (248, 210, 120, 255)
 
 # Radii & spacing
-NODE_ROUNDING = 6
-FRAME_ROUNDING = 5
-CARD_ROUNDING = 6
+NODE_ROUNDING = 8
+FRAME_ROUNDING = 6
+CARD_ROUNDING = 8
 WINDOW_PADDING = (10, 10)
 ITEM_SPACING = (8, 6)
-LINK_THICKNESS = 2.0
+NODE_PADDING = (10, 6)
+LINK_THICKNESS = 2.2
 
-# Functional node title bar colors (R, G, B)
+# Functional node title bar colors (R, G, B) - brighter, friendlier contrast
 NODE_COLORS: dict[str, tuple[int, int, int]] = {
-    "TokenEmbedding": (56, 116, 178),
-    "Linear": (56, 116, 178),
-    "RMSNorm": (68, 138, 130),
-    "Attention": (192, 112, 48),
-    "SwiGLU": (66, 146, 86),
-    "MoE": (142, 78, 168),
-    "Repeat": (176, 68, 88),
-    "Add": (102, 108, 124),
-    "Chunk": (48, 152, 166),
-    "Unchunk": (48, 152, 166),
-    "Split": (84, 128, 176),
-    "Concat": (84, 128, 176),
-    "Reshape": (84, 128, 176),
-    "Permute": (84, 128, 176),
-    "MathOp": (106, 138, 96),
-    "Activation": (106, 138, 96),
-    "Norm": (68, 138, 130),
-    "LearnableParam": (162, 126, 62),
-    "SDPA_Core": (198, 102, 46),
-    "Scan_Core": (198, 102, 46),
-    "TensorWrangle": (150, 74, 182),
+    "TokenEmbedding": (66, 134, 202),
+    "Linear": (66, 134, 202),
+    "RMSNorm": (72, 158, 148),
+    "Attention": (212, 126, 56),
+    "SwiGLU": (74, 166, 98),
+    "MoE": (158, 92, 188),
+    "Repeat": (196, 82, 104),
+    "Add": (112, 124, 146),
+    "Chunk": (56, 168, 184),
+    "Unchunk": (56, 168, 184),
+    "Split": (92, 142, 194),
+    "Concat": (92, 142, 194),
+    "Reshape": (92, 142, 194),
+    "Permute": (92, 142, 194),
+    "MathOp": (118, 156, 108),
+    "Activation": (118, 156, 108),
+    "Norm": (72, 158, 148),
+    "LearnableParam": (182, 142, 72),
+    "SDPA_Core": (216, 114, 54),
+    "Scan_Core": (216, 114, 54),
+    "TensorWrangle": (166, 88, 198),
 }
 
 
@@ -84,7 +86,11 @@ def get_soft_grid_theme() -> int | str:
             dpg.add_theme_color(dpg.mvNodeCol_GridBackground, BG_CANVAS, category=dpg.mvThemeCat_Nodes)
             dpg.add_theme_color(dpg.mvNodeCol_GridLine, GRID_LINE, category=dpg.mvThemeCat_Nodes)
             dpg.add_theme_color(dpg.mvNodeCol_Link, LINK_COLOR, category=dpg.mvThemeCat_Nodes)
+            dpg.add_theme_color(dpg.mvNodeCol_NodeBackground, BG_CARD, category=dpg.mvThemeCat_Nodes)
+            dpg.add_theme_color(dpg.mvNodeCol_NodeBackgroundHovered, (48, 56, 76, 255), category=dpg.mvThemeCat_Nodes)
+            dpg.add_theme_color(dpg.mvNodeCol_NodeBackgroundSelected, (54, 64, 86, 255), category=dpg.mvThemeCat_Nodes)
             dpg.add_theme_style(dpg.mvNodeStyleVar_NodeCornerRounding, NODE_ROUNDING, category=dpg.mvThemeCat_Nodes)
+            dpg.add_theme_style(dpg.mvNodeStyleVar_NodePadding, *NODE_PADDING, category=dpg.mvThemeCat_Nodes)
             dpg.add_theme_style(dpg.mvNodeStyleVar_LinkThickness, LINK_THICKNESS, category=dpg.mvThemeCat_Nodes)
     return tag
 

@@ -7,6 +7,38 @@ from typing import Callable
 import dearpygui.dearpygui as dpg
 
 from archloom.ui.state import AppState
+from archloom.ui.theme import (
+    ARROW_COLOR,
+    BG_CANVAS,
+    BG_CARD,
+    BORDER_SUBTLE,
+    CARD_ROUNDING,
+    TEXT_ACCENT,
+    TEXT_MUTED,
+    TEXT_PRIMARY,
+)
+
+_ATTN_MODE_TO_ZH = {"self": "自注意力", "cross": "交叉注意力"}
+_ATTN_MODE_FROM_ZH = {v: k for k, v in _ATTN_MODE_TO_ZH.items()}
+
+_MASK_TYPE_TO_ZH = {
+    "causal": "全局因果",
+    "sliding_window": "局部滑窗",
+    "linear_attn": "线性注意力",
+}
+_MASK_TYPE_FROM_ZH = {v: k for k, v in _MASK_TYPE_TO_ZH.items()}
+
+_ROPE_MODE_TO_ZH = {"standard": "标准旋转编码", "none": "关闭位置编码"}
+_ROPE_MODE_FROM_ZH = {v: k for k, v in _ROPE_MODE_TO_ZH.items()}
+
+
+def _render_explainer_card(parent_tag: int | str, title: str, lines: list[str]) -> None:
+    dpg.add_spacer(height=10, parent=parent_tag)
+    with dpg.child_window(parent=parent_tag, height=130, border=True):
+        dpg.add_text(title, color=TEXT_ACCENT)
+        dpg.add_spacer(height=4)
+        for line in lines:
+            dpg.add_text(line, wrap=840, color=TEXT_MUTED)
 
 
 def _draw_centered_box(
@@ -45,7 +77,7 @@ def render_2d_diagram(
 
     fs = max(10, int(14 * zoom))
     fs_sm = max(9, int(12 * zoom))
-    canvas_w = int(880 * zoom)
+    canvas_w = int(890 * zoom)
     cx = canvas_w // 2
     box_w = int(340 * zoom)
     box_h = int(30 * zoom)
@@ -68,22 +100,24 @@ def render_2d_diagram(
     clickable_rects: list[tuple[int, int, int, int, int]] = []
 
     with dpg.drawlist(width=canvas_w, height=max(int(620 * zoom), total_h), parent=parent_tag) as dl_id:
-        dpg.draw_rectangle((0, 0), (canvas_w, max(int(620 * zoom), total_h)), fill=(30, 33, 40, 255), color=(45, 50, 60, 255))
+        dpg.draw_rectangle((0, 0), (canvas_w, max(int(620 * zoom), total_h)), fill=BG_CANVAS, color=BORDER_SUBTLE, rounding=CARD_ROUNDING)
 
-        title = (
-            f"{'循环共享架构 (Looped)' if is_looped else '标准堆叠架构 (Llama)'}  |  "
-            f"{'共' if plain else 'n_layers ='} {n_layers} {'层 (点击任意层可剖开查看)' if plain else 'layers (click to inspect)'}"
-        )
-        dpg.draw_text((int(20 * zoom), int(12 * zoom)), title, size=max(11, int(16 * zoom)), color=(220, 230, 245, 255))
+        if plain:
+            arch_name = "循环共享架构" if is_looped else "标准堆叠架构"
+            title = f"{arch_name}  |  共 {n_layers} 层（点击任意层可钻入查看）"
+        else:
+            arch_name = "Looped Architecture" if is_looped else "Llama Architecture"
+            title = f"{arch_name}  |  n_layers = {n_layers} layers (click to inspect)"
+        dpg.draw_text((int(20 * zoom), int(12 * zoom)), title, size=max(11, int(16 * zoom)), color=TEXT_PRIMARY)
 
         # 1. Top: Input Text
-        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, '输入文本: "天空是"' if plain else "Input: token_ids [B, S]", (45, 85, 130, 230), (100, 155, 215, 255), fs)
-        dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=(150, 175, 205, 220), thickness=2, size=5)
+        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, '输入文本: "天空是"' if plain else "Input: token_ids [B, S]", (52, 98, 152, 235), (112, 172, 232, 255), fs)
+        dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=ARROW_COLOR, thickness=2, size=5)
         y += box_h + gap
 
         # 2. Preprocess: Tokenizer & Embedding
-        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, "分词与词向量 (Tokenizer & Embedding)" if plain else "TokenEmbedding", (55, 115, 175, 230), (120, 175, 235, 255), fs)
-        dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=(150, 175, 205, 220), thickness=2, size=5)
+        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, "分词与词向量" if plain else "TokenEmbedding", (66, 134, 202, 235), (132, 192, 248, 255), fs)
+        dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=ARROW_COLOR, thickness=2, size=5)
         y += box_h + gap
 
         stack_top_y = y
@@ -132,15 +166,15 @@ def render_2d_diagram(
         y += gap
 
         # 4. Bottom: Final RMSNorm -> LM Head -> Output
-        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, "最终归一化 (RMSNorm)" if plain else "Final RMSNorm", (80, 140, 130, 230), (130, 195, 185, 255), fs)
-        dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=(150, 175, 205, 220), thickness=2, size=5)
+        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, "最终归一化" if plain else "Final RMSNorm", (72, 158, 148, 235), (130, 212, 202, 255), fs)
+        dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=ARROW_COLOR, thickness=2, size=5)
         y += box_h + gap
 
-        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, "下词投票机 (LM Head)" if plain else "LM Head (Linear)", (55, 115, 175, 230), (120, 175, 235, 255), fs)
-        dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=(150, 175, 205, 220), thickness=2, size=5)
+        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, "下词投票机" if plain else "LM Head (Linear)", (66, 134, 202, 235), (132, 192, 248, 255), fs)
+        dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=ARROW_COLOR, thickness=2, size=5)
         y += box_h + gap
 
-        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, '预测输出: "蓝色的"' if plain else "Output: logits [B, S, V]", (185, 105, 45, 235), (240, 170, 100, 255), fs)
+        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, '预测输出: "蓝色的"' if plain else "Output: logits [B, S, V]", (212, 126, 56, 240), (248, 182, 116, 255), fs)
 
     if on_select_layer is not None:
         def _on_click(sender: int | str, app_data: int) -> None:
@@ -172,10 +206,12 @@ def render_module_internals(
     sg = state.blueprint.subgraphs.get(sg_id)
     node = next((n for n in sg.nodes if n.id == module_id), None) if sg else None
 
-    dpg.add_text(f"Level 2 模块内部: {module_id}", parent=parent_tag, color=(130, 200, 255))
+    plain = state.plain_mode
+    mod_title = {"attn": "注意力模块", "ffn": "前馈网络"}.get(module_id, module_id) if plain else module_id
+    dpg.add_text(f"模块内部结构: {mod_title}" if plain else f"Level 2 模块内部: {module_id}", parent=parent_tag, color=TEXT_ACCENT)
     if on_dive_l3 is not None:
         dpg.add_button(
-            label="钻入 Level 3 张量代数图 (Dive into L3 VOP / TensorWrangle)",
+            label="查看底层算子图" if plain else "钻入 Level 3 张量代数图 (L3 VOP / TensorWrangle)",
             parent=parent_tag,
             user_data=module_id,
             callback=lambda s, a, u: on_dive_l3(u),
@@ -193,44 +229,48 @@ def render_module_internals(
         qk_norm = bool(node.params.get("qk_norm", False))
         attn_mode = str(node.params.get("attn_mode", "self"))
 
-        # Visual horizontal ImDrawList flowchart for Level 2
-        w_dl = 880
-        h_dl = 170
+        # Visual horizontal ImDrawList flowchart for Level 2 (horizontally centered)
+        w_dl = 890
+        h_dl = 175
         with dpg.drawlist(width=w_dl, height=h_dl, parent=parent_tag) as l2_dl:
-            dpg.draw_rectangle((0, 0), (w_dl, h_dl), fill=(30, 33, 40, 255), color=(50, 56, 68, 255), rounding=4)
-            dpg.draw_text((14, 10), "点击任意卡片可钻入 Level 3 张量代数图", size=13, color=(165, 180, 200, 255))
+            dpg.draw_rectangle((0, 0), (w_dl, h_dl), fill=BG_CANVAS, color=BORDER_SUBTLE, rounding=CARD_ROUNDING)
+            hint_txt = "点击任意卡片可查看底层算子图" if plain else "点击任意卡片可钻入 Level 3 张量代数图"
+            dpg.draw_text((16, 12), hint_txt, size=13, color=TEXT_MUTED)
 
+            mask_lbl = _MASK_TYPE_TO_ZH.get(mask_type, mask_type) if plain else mask_type
+            rope_lbl = _ROPE_MODE_TO_ZH.get(rope_display, rope_display) if plain else rope_display
             cards = [
-                ("输入 x", (55, 115, 175, 220), (120, 175, 235, 255), 76),
-                ("QKV 投影", (55, 115, 175, 220), (120, 175, 235, 255), 96),
+                ("输入" if plain else "输入 x", (66, 134, 202, 230), (132, 192, 248, 255), 72),
+                ("QKV 投影", (66, 134, 202, 230), (132, 192, 248, 255), 96),
                 (
-                    "QK-Norm" if qk_norm else "QK-Norm\n(已跳过)",
-                    (80, 145, 135, 235) if qk_norm else (55, 60, 70, 110),
-                    (140, 215, 200, 255) if qk_norm else (110, 115, 125, 140),
+                    "QK 稳压" if (plain and qk_norm) else ("QK 稳压\n(已跳过)" if plain else ("QK-Norm" if qk_norm else "QK-Norm\n(已跳过)")),
+                    (72, 158, 148, 235) if qk_norm else (58, 66, 82, 130),
+                    (136, 218, 208, 255) if qk_norm else (112, 122, 140, 160),
                     96,
                 ),
                 (
-                    f"RoPE\n({rope_display})",
-                    (110, 135, 95, 230) if rope_display != "none" else (55, 60, 70, 110),
-                    (165, 205, 145, 255) if rope_display != "none" else (110, 115, 125, 140),
-                    96,
+                    f"位置编码\n({rope_lbl})" if plain else f"RoPE\n({rope_display})",
+                    (118, 156, 108, 235) if rope_display != "none" else (58, 66, 82, 130),
+                    (174, 214, 158, 255) if rope_display != "none" else (112, 122, 140, 160),
+                    110,
                 ),
-                (f"SDPA 核心块\n({mask_type})", (195, 100, 45, 240), (245, 165, 95, 255), 140),
-                ("Output 投影", (55, 115, 175, 220), (120, 175, 235, 255), 104),
-                ("输出", (185, 105, 45, 220), (240, 170, 100, 255), 68),
+                (f"核心注意力\n({mask_lbl})" if plain else f"SDPA 核心块\n({mask_type})", (212, 126, 56, 240), (248, 182, 116, 255), 132),
+                ("输出投影" if plain else "Output 投影", (66, 134, 202, 230), (132, 192, 248, 255), 98),
+                ("输出", (212, 126, 56, 230), (248, 182, 116, 255), 66),
             ]
-            cx_card = 16
-            cy_card = 56
-            ch_card = 66
-            cgap = 26
+            cgap = 24
+            total_cards_w = sum(c[3] for c in cards) + cgap * (len(cards) - 1)
+            cx_card = max(14, (w_dl - total_cards_w) // 2)
+            cy_card = 58
+            ch_card = 68
             for c_idx, (c_lbl, c_fill, c_bord, cw) in enumerate(cards):
-                dpg.draw_rectangle((cx_card, cy_card), (cx_card + cw, cy_card + ch_card), fill=c_fill, color=c_bord, rounding=5)
+                dpg.draw_rectangle((cx_card, cy_card), (cx_card + cw, cy_card + ch_card), fill=c_fill, color=c_bord, rounding=CARD_ROUNDING)
                 lines = c_lbl.split("\n")
                 for li, ln in enumerate(lines):
-                    ty = cy_card + (22 if len(lines) == 1 else 14 + li * 20)
-                    dpg.draw_text((cx_card + 10, ty), ln, size=13, color=(245, 248, 255, 255))
+                    ty = cy_card + (24 if len(lines) == 1 else 14 + li * 20)
+                    dpg.draw_text((cx_card + 10, ty), ln, size=13, color=TEXT_PRIMARY)
                 if c_idx < len(cards) - 1:
-                    dpg.draw_arrow((cx_card + cw + cgap - 4, cy_card + ch_card // 2), (cx_card + cw + 2, cy_card + ch_card // 2), color=(165, 185, 205, 220), thickness=2, size=5)
+                    dpg.draw_arrow((cx_card + cw + cgap - 4, cy_card + ch_card // 2), (cx_card + cw + 2, cy_card + ch_card // 2), color=ARROW_COLOR, thickness=2, size=5)
                 cx_card += cw + cgap
 
         if on_dive_l3 is not None:
@@ -246,61 +286,101 @@ def render_module_internals(
             state.recompute()
             on_change()
 
-        dpg.add_combo(
-            label="注意力类型 (attn_mode)",
-            items=["self", "cross"],
-            default_value=attn_mode,
-            parent=parent_tag,
-            callback=lambda s, a: _set_p("attn_mode", a),
-        )
-        dpg.add_combo(
-            label="注意力模式 (mask_type)",
-            items=["causal", "sliding_window", "linear_attn"],
-            default_value=mask_type,
-            parent=parent_tag,
-            callback=lambda s, a: _set_p("mask_type", a),
-        )
-        dpg.add_combo(
-            label="RoPE 位置编码 (rope_mode)",
-            items=["standard", "none"],
-            default_value=rope_display,
-            parent=parent_tag,
-            callback=lambda s, a: _set_p("rope_mode", "self" if a == "standard" else "none"),
-        )
-        dpg.add_checkbox(
-            label="启用 QK-Norm",
-            default_value=qk_norm,
-            parent=parent_tag,
-            callback=lambda s, a: _set_p("qk_norm", bool(a)),
+        if plain:
+            dpg.add_combo(
+                label="注意力类型",
+                items=list(_ATTN_MODE_TO_ZH.values()),
+                default_value=_ATTN_MODE_TO_ZH.get(attn_mode, "自注意力"),
+                parent=parent_tag,
+                callback=lambda s, a: _set_p("attn_mode", _ATTN_MODE_FROM_ZH.get(a, "self")),
+            )
+            dpg.add_combo(
+                label="注意力模式",
+                items=list(_MASK_TYPE_TO_ZH.values()),
+                default_value=_MASK_TYPE_TO_ZH.get(mask_type, "全局因果"),
+                parent=parent_tag,
+                callback=lambda s, a: _set_p("mask_type", _MASK_TYPE_FROM_ZH.get(a, "causal")),
+            )
+            dpg.add_combo(
+                label="位置编码",
+                items=list(_ROPE_MODE_TO_ZH.values()),
+                default_value=_ROPE_MODE_TO_ZH.get(rope_display, "标准旋转编码"),
+                parent=parent_tag,
+                callback=lambda s, a: _set_p("rope_mode", "self" if _ROPE_MODE_FROM_ZH.get(a, "standard") == "standard" else "none"),
+            )
+            dpg.add_checkbox(
+                label="启用 QK 数值稳压",
+                default_value=qk_norm,
+                parent=parent_tag,
+                callback=lambda s, a: _set_p("qk_norm", bool(a)),
+            )
+        else:
+            dpg.add_combo(
+                label="注意力类型 (attn_mode)",
+                items=["self", "cross"],
+                default_value=attn_mode,
+                parent=parent_tag,
+                callback=lambda s, a: _set_p("attn_mode", a),
+            )
+            dpg.add_combo(
+                label="注意力模式 (mask_type)",
+                items=["causal", "sliding_window", "linear_attn"],
+                default_value=mask_type,
+                parent=parent_tag,
+                callback=lambda s, a: _set_p("mask_type", a),
+            )
+            dpg.add_combo(
+                label="RoPE 位置编码 (rope_mode)",
+                items=["standard", "none"],
+                default_value=rope_display,
+                parent=parent_tag,
+                callback=lambda s, a: _set_p("rope_mode", "self" if a == "standard" else "none"),
+            )
+            dpg.add_checkbox(
+                label="启用 QK-Norm",
+                default_value=qk_norm,
+                parent=parent_tag,
+                callback=lambda s, a: _set_p("qk_norm", bool(a)),
+            )
+
+        _render_explainer_card(
+            parent_tag,
+            "工作原理科普：注意力模块如何“读懂上下文”？",
+            [
+                "• 注意力模块会让句子里的每个词去“回头看”前面的词，找出最相关的信息并加权汇总，从而理解代词指代与前后文逻辑。",
+                "• 切换到「局部滑窗」或「线性注意力」可大幅降低超长文本的显存占用；开启「QK 数值稳压」则能让深层网络训练更平稳、不易梯度爆炸。",
+            ],
         )
     elif node.type == "SwiGLU":
         mult = float(node.params.get("mult", 2.6667))
-        w_dl = 880
-        h_dl = 210
+        w_dl = 890
+        h_dl = 215
+        ox = (w_dl - 810) // 2 - 16
         with dpg.drawlist(width=w_dl, height=h_dl, parent=parent_tag) as l2_ffn_dl:
-            dpg.draw_rectangle((0, 0), (w_dl, h_dl), fill=(30, 33, 40, 255), color=(50, 56, 68, 255), rounding=4)
-            dpg.draw_text((14, 10), "SwiGLU 双路门控流 (点击任意卡片钻入 Level 3 张量代数图)", size=13, color=(165, 180, 200, 255))
+            dpg.draw_rectangle((0, 0), (w_dl, h_dl), fill=BG_CANVAS, color=BORDER_SUBTLE, rounding=CARD_ROUNDING)
+            ffn_hint = "双路门控加工流（点击任意卡片可查看底层算子图）" if plain else "SwiGLU 双路门控流 (点击任意卡片钻入 Level 3 张量代数图)"
+            dpg.draw_text((16, 12), ffn_hint, size=13, color=TEXT_MUTED)
 
             # Input x
-            _draw_centered_box(16, 86, 76, 48, "输入 x", (55, 115, 175, 220), (120, 175, 235, 255), 13)
+            _draw_centered_box(16 + ox, 86, 76, 48, "输入" if plain else "输入 x", (66, 134, 202, 230), (132, 192, 248, 255), 13)
             # Branch 1 (top): Gate Proj -> SiLU
-            _draw_centered_box(130, 42, 110, 46, "Gate 投影", (55, 115, 175, 220), (120, 175, 235, 255), 13)
-            _draw_centered_box(276, 42, 110, 46, "SiLU 激活", (110, 135, 95, 230), (165, 205, 145, 255), 13)
+            _draw_centered_box(130 + ox, 42, 110, 46, "门控投影" if plain else "Gate 投影", (66, 134, 202, 230), (132, 192, 248, 255), 13)
+            _draw_centered_box(276 + ox, 42, 110, 46, "平滑激活" if plain else "SiLU 激活", (118, 156, 108, 235), (174, 214, 158, 255), 13)
             # Branch 2 (bottom): Up Proj
-            _draw_centered_box(196, 128, 120, 46, "Up 投影", (55, 115, 175, 220), (120, 175, 235, 255), 13)
+            _draw_centered_box(196 + ox, 128, 120, 46, "升维投影" if plain else "Up 投影", (66, 134, 202, 230), (132, 192, 248, 255), 13)
             # Merge: Mul -> Down Proj -> Output
-            _draw_centered_box(432, 86, 126, 48, "逐元素相乘 Mul", (145, 75, 165, 230), (205, 140, 225, 255), 13)
-            _draw_centered_box(596, 86, 116, 48, "Down 投影", (55, 115, 175, 220), (120, 175, 235, 255), 13)
-            _draw_centered_box(750, 86, 76, 48, "输出", (185, 105, 45, 220), (240, 170, 100, 255), 13)
+            _draw_centered_box(432 + ox, 86, 126, 48, "门控相乘" if plain else "逐元素相乘 Mul", (158, 92, 188, 235), (214, 154, 238, 255), 13)
+            _draw_centered_box(596 + ox, 86, 116, 48, "降维投影" if plain else "Down 投影", (66, 134, 202, 230), (132, 192, 248, 255), 13)
+            _draw_centered_box(750 + ox, 86, 76, 48, "输出", (212, 126, 56, 230), (248, 182, 116, 255), 13)
 
             # Arrows
-            dpg.draw_arrow((128, 65), (94, 102), color=(165, 185, 205, 220), thickness=2, size=5)
-            dpg.draw_arrow((194, 151), (94, 118), color=(165, 185, 205, 220), thickness=2, size=5)
-            dpg.draw_arrow((274, 65), (242, 65), color=(165, 185, 205, 220), thickness=2, size=5)
-            dpg.draw_arrow((430, 102), (388, 65), color=(165, 185, 205, 220), thickness=2, size=5)
-            dpg.draw_arrow((430, 118), (318, 151), color=(165, 185, 205, 220), thickness=2, size=5)
-            dpg.draw_arrow((594, 110), (560, 110), color=(165, 185, 205, 220), thickness=2, size=5)
-            dpg.draw_arrow((748, 110), (714, 110), color=(165, 185, 205, 220), thickness=2, size=5)
+            dpg.draw_arrow((128 + ox, 65), (94 + ox, 102), color=ARROW_COLOR, thickness=2, size=5)
+            dpg.draw_arrow((194 + ox, 151), (94 + ox, 118), color=ARROW_COLOR, thickness=2, size=5)
+            dpg.draw_arrow((274 + ox, 65), (242 + ox, 65), color=ARROW_COLOR, thickness=2, size=5)
+            dpg.draw_arrow((430 + ox, 102), (388 + ox, 65), color=ARROW_COLOR, thickness=2, size=5)
+            dpg.draw_arrow((430 + ox, 118), (318 + ox, 151), color=ARROW_COLOR, thickness=2, size=5)
+            dpg.draw_arrow((594 + ox, 110), (560 + ox, 110), color=ARROW_COLOR, thickness=2, size=5)
+            dpg.draw_arrow((748 + ox, 110), (714 + ox, 110), color=ARROW_COLOR, thickness=2, size=5)
 
         if on_dive_l3 is not None:
             with dpg.item_handler_registry() as ihr_ffn:
@@ -316,7 +396,7 @@ def render_module_internals(
             on_change()
 
         dpg.add_input_float(
-            label="隐藏层倍率 (mult)",
+            label="隐藏层倍率" if plain else "隐藏层倍率 (mult)",
             default_value=mult,
             step=0.25,
             min_value=0.5,
@@ -325,6 +405,15 @@ def render_module_internals(
             max_clamped=True,
             parent=parent_tag,
             callback=lambda s, a: _set_mult(a),
+        )
+
+        _render_explainer_card(
+            parent_tag,
+            "工作原理科普：前馈网络如何“加工与存储知识”？",
+            [
+                "• 前馈网络像一座双路门控加工厂：一路负责把特征放大展开，另一路充当“智能阀门”决定放行哪些有用信号，最后再压缩回原始维度。",
+                "• 调大「隐藏层倍率」会增加知识容量与表达能力，但参数量和计算量也会同步上升；调小则更轻快省显存。",
+            ],
         )
     elif node.type == "MoE":
         dpg.add_text("数据流: Top-K Router  ->  专家路由分发  ->  SwiGLU 专家池  ->  加权汇合 + aux_loss", parent=parent_tag, color=(200, 220, 240))

@@ -9,29 +9,13 @@ import dearpygui.dearpygui as dpg
 from archloom.registry.nodes import resolve_node_ports
 from archloom.schema import ArchBlueprint, SymbolicDim, TensorShape
 from archloom.ui.state import AppState
+from archloom.ui.theme import get_node_theme, get_soft_grid_theme
 
-_NODE_COLORS: dict[str, tuple[int, int, int]] = {
-    "TokenEmbedding": (55, 115, 175),
-    "Linear": (55, 115, 175),
-    "RMSNorm": (80, 140, 130),
-    "Attention": (185, 105, 45),
-    "SwiGLU": (70, 145, 75),
-    "MoE": (145, 75, 165),
-    "Repeat": (175, 65, 85),
-    "Add": (110, 110, 125),
-    "Chunk": (45, 155, 165),
-    "Unchunk": (45, 155, 165),
-    "Split": (90, 130, 175),
-    "Concat": (90, 130, 175),
-    "Reshape": (90, 130, 175),
-    "Permute": (90, 130, 175),
-    "MathOp": (110, 135, 95),
-    "Activation": (110, 135, 95),
-    "Norm": (80, 140, 130),
-    "LearnableParam": (160, 125, 60),
-    "SDPA_Core": (205, 95, 40),
-    "Scan_Core": (205, 95, 40),
-    "TensorWrangle": (155, 70, 185),
+_PLAIN_PORT_NAMES: dict[str, str] = {
+    "x": "输入",
+    "a": "主路",
+    "b": "支路",
+    "out": "输出",
 }
 
 _PLAIN_NAMES: dict[str, str] = {
@@ -59,16 +43,16 @@ _PLAIN_NAMES: dict[str, str] = {
 }
 
 _PLAIN_DESCS: dict[str, str] = {
-    "TokenEmbedding": "把文字变成数字向量",
-    "RMSNorm": "防止数值过大或过小",
-    "Attention": "让词与上下文建立联系",
-    "SwiGLU": "对信息做非线性加工",
-    "MoE": "只唤醒最相关的几个专家",
-    "Linear": "线性变换 / 特征投影",
-    "Add": "把新旧两条信息合在一起",
+    "TokenEmbedding": "文字转数字向量",
+    "RMSNorm": "稳定数值分布",
+    "Attention": "关联上下文信息",
+    "SwiGLU": "非线性特征加工",
+    "MoE": "按需唤醒专家",
+    "Linear": "线性特征投影",
+    "Add": "合并新旧信息",
     "Repeat": "反复堆叠思考层",
-    "Chunk": "把长句子打包压缩",
-    "Unchunk": "把压缩结果展开还原",
+    "Chunk": "长句打包压缩",
+    "Unchunk": "压缩结果还原",
 }
 
 _L3_ROLE_NAMES: dict[str, str] = {
@@ -89,29 +73,10 @@ def _format_shape(shape: TensorShape | None) -> str:
     return "[" + ", ".join(parts) + "]"
 
 
-def _get_node_theme(node_type: str) -> int | str:
-    tag = f"theme_node_{node_type}"
-    if dpg.does_item_exist(tag):
-        return tag
-    r, g, b = _NODE_COLORS.get(node_type, (90, 90, 105))
-    with dpg.theme(tag=tag):
-        with dpg.theme_component(dpg.mvAll):
-            dpg.add_theme_color(dpg.mvNodeCol_TitleBar, (r, g, b, 255), category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_color(dpg.mvNodeCol_TitleBarHovered, (min(255, r + 25), min(255, g + 25), min(255, b + 25), 255), category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_color(dpg.mvNodeCol_TitleBarSelected, (min(255, r + 40), min(255, g + 40), min(255, b + 40), 255), category=dpg.mvThemeCat_Nodes)
-    return tag
-
-
-def _get_soft_grid_theme() -> int | str:
-    tag = "theme_soft_grid"
-    if dpg.does_item_exist(tag):
-        return tag
-    with dpg.theme(tag=tag):
-        with dpg.theme_component(dpg.mvAll):
-            dpg.add_theme_color(dpg.mvNodeCol_GridBackground, (30, 33, 40, 255), category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_color(dpg.mvNodeCol_GridLine, (42, 46, 56, 70), category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_color(dpg.mvNodeCol_Link, (130, 175, 220, 200), category=dpg.mvThemeCat_Nodes)
-    return tag
+def _plain_port(port: str, plain_mode: bool) -> str:
+    if not plain_mode:
+        return port
+    return _PLAIN_PORT_NAMES.get(port, port)
 
 
 def render_node_canvas(
@@ -184,7 +149,7 @@ def render_node_canvas(
         callback=_on_link,
         delink_callback=_on_delink,
     ) as editor_id:
-        dpg.bind_item_theme(editor_id, _get_soft_grid_theme())
+        dpg.bind_item_theme(editor_id, get_soft_grid_theme())
 
         if plain_mode:
             if graph_key == "root":
@@ -195,12 +160,13 @@ def render_node_canvas(
                 in_label = "本层输入"
         else:
             in_label = "输入 (INPUT)"
-        in_x = 15 if graph_key.startswith("L3:") else 20
-        in_y = 200 if graph_key.startswith("L3:") else 220
+        in_x = 12
+        in_y = 200 if graph_key.startswith("L3:") else 185
         with dpg.node(label=in_label, pos=[int(in_x * zoom), int(in_y * zoom)]):
             for p in in_ports:
                 shp = "" if plain_mode else out_shape_by_port.get(f"in:{p}", "")
-                txt = '示例: "天空是"' if (plain_mode and graph_key == "root") else (f"{p}  {shp}" if shp else p)
+                p_disp = _plain_port(p, plain_mode)
+                txt = '示例: "天空是"' if (plain_mode and graph_key == "root") else (f"{p_disp}  {shp}" if shp else p_disp)
                 with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Output) as aid:
                     dpg.add_text(txt)
                     attr_tags[f"in:{p}"] = aid
@@ -240,7 +206,7 @@ def render_node_canvas(
                     label = plain if plain_mode else f"{plain} ({node.type})"
 
             with dpg.node(label=label, pos=[int(nx * zoom), int(ny * zoom)]) as nid_tag:
-                dpg.bind_item_theme(nid_tag, _get_node_theme(node.type))
+                dpg.bind_item_theme(nid_tag, get_node_theme(node.type))
                 if on_jump_subgraph is not None:
                     if node.type == "Repeat":
                         sg_target = str(node.params.get("subgraph", ""))
@@ -263,12 +229,13 @@ def render_node_canvas(
 
                 for p in in_p:
                     with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Input) as aid:
-                        dpg.add_text("输入" if plain_mode and len(in_p) == 1 else p)
+                        dpg.add_text(_plain_port(p, plain_mode))
                         attr_tags[f"{node.id}:{p}"] = aid
                         tag_to_port[aid] = f"{node.id}:{p}"
                 for p in out_p:
                     shp = "" if plain_mode else out_shape_by_port.get(f"{node.id}:{p}", "")
-                    txt = ("输出" if plain_mode and len(out_p) == 1 else p) + (f"  {shp}" if shp else "")
+                    p_disp = _plain_port(p, plain_mode)
+                    txt = p_disp + (f"  {shp}" if shp else "")
                     with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Output) as aid:
                         dpg.add_text(txt, color=(170, 225, 255) if shp else (220, 220, 220))
                         attr_tags[f"{node.id}:{p}"] = aid
@@ -278,7 +245,7 @@ def render_node_canvas(
                     if node.type in ("Attention", "MoE", "SwiGLU"):
                         with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Static):
                             dpg.add_button(
-                                label="钻入模块内部 (Level 2) ->",
+                                label="查看内部 ->" if plain_mode else "Level 2 ->",
                                 user_data=node.id,
                                 callback=lambda s, a, u: on_jump_subgraph(u),
                             )
@@ -287,9 +254,9 @@ def render_node_canvas(
         if graph_key == "root" and len(nodes) <= 5:
             out_x = 200 + len(nodes) * 210
         elif graph_key.startswith("L3:"):
-            out_x = int(max_x + 155)
+            out_x = int(max_x + 150)
         else:
-            out_x = int(max_x + 165)
+            out_x = int(max_x + 125)
         if plain_mode:
             if graph_key == "root":
                 out_label = "预测输出"
@@ -299,10 +266,10 @@ def render_node_canvas(
                 out_label = "本层输出"
         else:
             out_label = "输出 (OUTPUT)"
-        out_y = 200 if graph_key.startswith("L3:") else 220
+        out_y = 200 if graph_key.startswith("L3:") else 185
         with dpg.node(label=out_label, pos=[int(out_x * zoom), int(out_y * zoom)]):
             for p in out_ports:
-                txt = '预测: "蓝色的"' if (plain_mode and graph_key == "root") else p
+                txt = '预测: "蓝色的"' if (plain_mode and graph_key == "root") else _plain_port(p, plain_mode)
                 with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Input) as aid:
                     dpg.add_text(txt)
                     attr_tags[f"out:{p}"] = aid

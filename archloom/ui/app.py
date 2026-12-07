@@ -55,7 +55,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             with dpg.menu(label="操作" if state.plain_mode else "Actions", tag="menu_actions"):
                 dpg.add_menu_item(label="Export & Run --dry-run (Subprocess)", callback=lambda: _run_dry_run())
                 dpg.add_menu_item(label="Run Wind Tunnel (2-Seed Synthetic)", callback=lambda: _start_wind_tunnel())
-            dpg.add_button(label="导出并校验 (--dry-run)", tag="btn_dry_run", callback=lambda: _run_dry_run())
+            dpg.add_button(label="导出并校验", tag="btn_dry_run", callback=lambda: _run_dry_run())
             dpg.add_button(label="运行风洞测试", tag="btn_wind_tunnel", callback=lambda: _start_wind_tunnel())
 
         with dpg.group(horizontal=True):
@@ -72,7 +72,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     pass
                 with dpg.child_window(tag="plot_container", height=180):
                     with dpg.plot(label="风洞 Loss 曲线" if state.plain_mode else "Wind-Tunnel Loss", tag="wt_plot", height=-1, width=-1):
-                        dpg.add_plot_legend()
+                        dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast)
                         dpg.add_plot_axis(dpg.mvXAxis, label="Step", tag="wt_x_axis")
                         with dpg.plot_axis(dpg.mvYAxis, label="Loss", tag="wt_y_axis"):
                             dpg.add_line_series([], [], label="Proxy", tag="wt_proxy_series")
@@ -141,14 +141,14 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                                 color=(110, 235, 140) if ok else (255, 105, 105),
                             )
                         dpg.add_input_text(
-                            label="init_code",
+                            label="初始化代码" if state.plain_mode else "init_code",
                             default_value=init_val,
                             width=640,
                             user_data=wrangle,
                             callback=lambda s, a, w: _update_wrangle(w, "init_code", a),
                         )
                         dpg.add_input_text(
-                            label="forward_code",
+                            label="前向计算代码" if state.plain_mode else "forward_code",
                             default_value=fwd_val,
                             multiline=True,
                             height=64,
@@ -183,10 +183,19 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
         dpg.delete_item("graph_tabs_bar", children_only=True)
         # Breadcrumb bar
+        plain_crumb_map = {
+            "llama_block": "标准思考层",
+            "moe_block": "多专家思考层",
+            "attn": "注意力模块",
+            "ffn": "前馈网络",
+        }
         for idx, (lvl, lbl) in enumerate(state.nav_stack):
             if idx > 0:
                 dpg.add_text(">", parent="graph_tabs_bar")
-            disp_lbl = "L3 张量图" if lvl == "L3" else lbl
+            if state.plain_mode:
+                disp_lbl = "底层算子图" if lvl == "L3" else plain_crumb_map.get(lbl, lbl)
+            else:
+                disp_lbl = "L3 张量图" if lvl == "L3" else lbl
             dpg.add_button(label=disp_lbl, parent="graph_tabs_bar", user_data=idx, callback=lambda s, a, u: _jump_crumb(u))
 
         # Rebuild Add Node menu strictly for current level
@@ -204,7 +213,12 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
         # Shared vs Unique banner in Level 1
         if top_lvl == "L1":
-            dpg.add_button(label="转为独立副本 (Make Unique)", parent="graph_tabs_bar", user_data=top_id, callback=lambda s, a, u: _make_unique(u))
+            dpg.add_button(
+                label="独立定制此层" if state.plain_mode else "转为独立副本 (Make Unique)",
+                parent="graph_tabs_bar",
+                user_data=top_id,
+                callback=lambda s, a, u: _make_unique(u),
+            )
 
         mode_lbl = "科普" if state.plain_mode else "极客"
         dpg.add_button(label=f"模式:{mode_lbl}", parent="graph_tabs_bar", callback=lambda: _toggle_mode())
