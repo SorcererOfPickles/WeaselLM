@@ -8,6 +8,7 @@ import dearpygui.dearpygui as dpg
 
 from archloom.registry.nodes import NODE_REGISTRY, resolve_node_ports
 from archloom.schema import ArchBlueprint, NodeType, SymbolicDim, TensorShape
+from archloom.ui.i18n import is_en
 from archloom.ui.state import AppState
 from archloom.ui.theme import get_accent_button_theme, get_node_theme, get_soft_grid_theme
 
@@ -236,19 +237,21 @@ def render_node_canvas(
             else:
                 nx, ny = node.position
 
-            plain = _PLAIN_NAMES.get(node.type, node.type)
+            plain = _PLAIN_NAMES.get(node.type, node.type) if not is_en() else node.type
             if node.type == "Repeat":
                 raw_t = node.params.get("times", n_layers_val)
                 t_val = n_layers_val if raw_t == "$n_layers" else raw_t
                 shared = bool(node.params.get("share_weights", False))
-                if plain_mode:
+                if is_en():
+                    label = f"{plain} (shared x{t_val})" if shared else f"{plain} (x{t_val} layers)"
+                elif plain_mode:
                     label = f"{plain} (↻ 循环 {t_val} 次)" if shared else f"{plain} (× {t_val} 层)"
                 else:
                     mode = "共享循环" if shared else "展开堆叠"
                     label = f"{plain} (Repeat x{t_val} [{mode}])"
             else:
                 if graph_key.startswith("L3:"):
-                    if plain_mode:
+                    if plain_mode and not is_en():
                         if node.id in _L3_ROLE_NAMES:
                             label = _L3_ROLE_NAMES[node.id]
                         elif node.type == "TensorWrangle":
@@ -256,9 +259,9 @@ def render_node_canvas(
                         else:
                             label = plain
                     else:
-                        label = f"{plain} ({node.id}: {node.type})"
+                        label = f"{plain} ({node.id}: {node.type})" if not is_en() else f"{node.id} ({node.type})"
                 else:
-                    label = plain if plain_mode else f"{plain} ({node.type})"
+                    label = plain if (plain_mode or is_en()) else f"{plain} ({node.type})"
 
             with dpg.node(label=label, pos=[int(nx * zoom), int(ny * zoom)]) as nid_tag:
                 _LIVE_NODE_TAGS[node.id] = (nid_tag, zoom)

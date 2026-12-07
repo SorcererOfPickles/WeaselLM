@@ -7,6 +7,7 @@ from typing import Callable
 import dearpygui.dearpygui as dpg
 
 from archloom.ui.canvas import get_selected_node_ids
+from archloom.ui.i18n import is_en, t
 from archloom.ui.state import AppState
 
 _ENUM_OPTIONS: dict[str, list[str]] = {
@@ -49,10 +50,10 @@ def render_inspector_panel(
     ps = gc.proxy_scale
 
     raw_name = state.blueprint.meta.name
-    bp_name = _PLAIN_BLUEPRINT_NAMES.get(raw_name, raw_name) if state.plain_mode else raw_name
-    dpg.add_text(f"当前蓝图: {bp_name}", parent=parent_tag, color=(180, 220, 255))
+    bp_name = _PLAIN_BLUEPRINT_NAMES.get(raw_name, raw_name) if (state.plain_mode and not is_en()) else raw_name
+    dpg.add_text(f"{'Blueprint' if is_en() else '当前蓝图'}: {bp_name}", parent=parent_tag, color=(180, 220, 255))
     dpg.add_separator(parent=parent_tag)
-    dpg.add_text("模型核心旋钮" if state.plain_mode else "Global Config ($vars)", parent=parent_tag)
+    dpg.add_text(t("panel.inspector") if (state.plain_mode or is_en()) else "Global Config ($vars)", parent=parent_tag)
 
     def _update_int(field: str, val: int) -> None:
         setattr(gc, field, max(1, int(val)))
@@ -71,7 +72,13 @@ def render_inspector_panel(
         with dpg.tooltip(item):
             dpg.add_text(tip)
 
-    if state.plain_mode:
+    if is_en():
+        _add_int_with_tip("d_model (width)", "d_model", gc.d_model, 64, "Vector size of each token")
+        _add_int_with_tip("n_heads", "n_heads", gc.n_heads, 1, "Attention heads, must divide d_model")
+        _add_int_with_tip("n_kv_heads (GQA)", "n_kv_heads", gc.n_kv_heads, 1, "KV groups, must divide n_heads")
+        _add_int_with_tip("n_layers", "n_layers", gc.n_layers, 1, "Number of stacked transformer blocks")
+        _add_int_with_tip("vocab_size", "vocab_size", gc.vocab_size, 1000, "Tokenizer vocabulary size")
+    elif state.plain_mode:
         _add_int_with_tip("大脑宽度", "d_model", gc.d_model, 64, "每个 Token 的向量维度（模型宽度）")
         _add_int_with_tip("注意力头数", "n_heads", gc.n_heads, 1, "同时关注上下文的不同视角数量")
         _add_int_with_tip("KV 分组头数", "n_kv_heads", gc.n_kv_heads, 1, "省显存用的分组头数（需整除注意力头数）")
@@ -90,7 +97,7 @@ def render_inspector_panel(
     sel_node = _find_selected_node(state)
     if sel_node is not None:
         dpg.add_separator(parent=parent_tag)
-        dpg.add_text(f"选中节点参数: {sel_node.id}", parent=parent_tag, color=(255, 215, 130))
+        dpg.add_text(f"选中节点参数: {sel_node.id}" if not is_en() else f"Selected node: {sel_node.id}", parent=parent_tag, color=(255, 215, 130))
 
         def _set_node_param(key: str, val) -> None:
             state.history.push(state.blueprint)

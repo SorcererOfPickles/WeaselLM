@@ -6,6 +6,7 @@ from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
+from archloom.ui.i18n import is_en, t
 from archloom.ui.state import AppState
 from archloom.ui.theme import (
     ARROW_COLOR,
@@ -142,13 +143,17 @@ def render_2d_diagram(
         dpg.draw_rectangle((0, 0), (canvas_w, canvas_h), fill=BG_CANVAS, color=BORDER_SUBTLE, rounding=CARD_ROUNDING)
 
         if plain:
-            if yoco_split:
-                arch_name = "YOCO 跨层 KV 共享架构"
-            elif is_looped:
-                arch_name = "循环共享架构"
+            if is_en():
+                arch_name = t("arch.yoco") if yoco_split else (t("arch.looped") if is_looped else t("arch.standard"))
+                title = t("arch.title", name=arch_name, n=n_layers)
             else:
-                arch_name = "标准堆叠架构"
-            title = f"{arch_name}  |  共 {n_layers} 层 · 点击任意层可钻入，底部开关可切换"
+                if yoco_split:
+                    arch_name = t("arch.yoco")
+                elif is_looped:
+                    arch_name = t("arch.looped")
+                else:
+                    arch_name = t("arch.standard")
+                title = f"{arch_name}  |  共 {n_layers} 层 · 点击任意层可钻入，底部开关可切换"
         else:
             if yoco_split:
                 arch_name = "YOCO Architecture"
@@ -160,12 +165,12 @@ def render_2d_diagram(
         dpg.draw_text((int(20 * zoom), int(12 * zoom)), title, size=max(11, int(16 * zoom)), color=TEXT_PRIMARY)
 
         # 1. Top: Input Text
-        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, '输入文本：“天空是”' if plain else "Input: token_ids [B, S]", (52, 98, 152, 235), (112, 172, 232, 255), fs)
+        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, '输入文本：“天空是”' if not is_en() else 'Input text: "the sky is"', (52, 98, 152, 235), (112, 172, 232, 255), fs)
         dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=ARROW_COLOR, thickness=2, size=5)
         y += box_h + gap
 
         # 2. Preprocess: Tokenizer & Embedding
-        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, "分词与词向量" if plain else "TokenEmbedding", (66, 134, 202, 235), (132, 192, 248, 255), fs)
+        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, "分词与词向量" if not is_en() else "Tokenizer & Embedding", (66, 134, 202, 235), (132, 192, 248, 255), fs)
         dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=ARROW_COLOR, thickness=2, size=5)
         y += box_h + gap
 
@@ -177,7 +182,7 @@ def render_2d_diagram(
             if item is None:
                 dpg.draw_text(
                     (cx - int(52 * zoom), y + int(3 * zoom)),
-                    f"... 共 {n_layers} 层 ...",
+                    f"... {n_layers} layers ..." if is_en() else f"... 共 {n_layers} 层 ...",
                     size=max(11, fs_sm),
                     color=(196, 208, 224, 255),
                 )
@@ -195,7 +200,14 @@ def render_2d_diagram(
                     fill_c, bord_c = (58, 108, 150, 225), (124, 190, 235, 245)
                 else:
                     fill_c, bord_c = (65, 125, 90, 200), (115, 185, 145, 230)
-                if is_looped and plain:
+                if is_en():
+                    if is_looped:
+                        lbl = f"Layer {item} (shared weights, click to dive)"
+                    elif is_cross:
+                        lbl = f"Layer {item} (cross-attn, reused KV)"
+                    else:
+                        lbl = f"Layer {item} (click to dive)"
+                elif is_looped and plain:
                     lbl = f"第 {item} 层（共享同一组参数 · 点击钻入）"
                 elif plain and is_cross:
                     lbl = f"第 {item} 层（交叉注意力 · 复用 KV）"
@@ -289,15 +301,15 @@ def render_2d_diagram(
         y += gap
 
         # 4. Bottom: Final RMSNorm -> LM Head -> Output
-        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, "最终归一化" if plain else "Final RMSNorm", (72, 158, 148, 235), (130, 212, 202, 255), fs)
+        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, "最终归一化" if not is_en() else "Final RMSNorm", (72, 158, 148, 235), (130, 212, 202, 255), fs)
         dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=ARROW_COLOR, thickness=2, size=5)
         y += box_h + gap
 
-        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, "下词投票机" if plain else "LM Head (Linear)", (66, 134, 202, 235), (132, 192, 248, 255), fs)
+        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, "下词投票机" if not is_en() else "LM Head", (66, 134, 202, 235), (132, 192, 248, 255), fs)
         dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=ARROW_COLOR, thickness=2, size=5)
         y += box_h + gap
 
-        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, '预测输出：“蓝色的”' if plain else "Output: logits [B, S, V]", (212, 126, 56, 240), (248, 182, 116, 255), fs)
+        _draw_centered_box(cx - box_w // 2, y, box_w, box_h, '预测输出：“蓝色的”' if not is_en() else 'Prediction: "blue"', (212, 126, 56, 240), (248, 182, 116, 255), fs)
 
         # Bottom toggles: MTP head + MoD capacity (the visible set is centered as a group)
         mtp_node = next((n for n in state.blueprint.graph.nodes if n.type == "MTP"), None)
@@ -309,11 +321,15 @@ def render_2d_diagram(
         if mtp_node is not None:
             on = float(mtp_node.params.get("weight", 0.0)) > 0
             n_extra = int(mtp_node.params.get("num_extra_heads", 2))
-            chips.append((f"MTP 多词元预测 ×{n_extra}  [{'开' if on else '关'}]", on, -10))
+            on_off = ("开" if on else "关") if not is_en() else ("ON" if on else "OFF")
+            lbl_mtp = f"MTP multi-token x{n_extra}  [{on_off}]" if is_en() else f"MTP 多词元预测 ×{n_extra}  [{on_off}]"
+            chips.append((lbl_mtp, on, -10))
         if rep_node is not None:
             cap = float(rep_node.params.get("mod_capacity", 1.0))
             on = cap < 1.0
-            chips.append((f"MoD 深度混合容量 {int(cap * 100)}%  [{'开' if on else '关'}]", on, -11))
+            on_off = ("开" if on else "关") if not is_en() else ("ON" if on else "OFF")
+            lbl_mod = f"MoD capacity {int(cap * 100)}%  [{on_off}]" if is_en() else f"MoD 深度混合容量 {int(cap * 100)}%  [{on_off}]"
+            chips.append((lbl_mod, on, -11))
         if chips:
             chip_gap = int(16 * zoom)
             group_w = len(chips) * chip_w + (len(chips) - 1) * chip_gap

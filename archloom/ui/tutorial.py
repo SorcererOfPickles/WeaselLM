@@ -7,6 +7,7 @@ from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
+from archloom.ui.i18n import is_en, t
 from archloom.ui.state import AppState
 from archloom.ui.theme import TEXT_ACCENT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SUCCESS, TEXT_WARN
 
@@ -241,6 +242,102 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
 )
 
 
+_EN_STEPS: dict[str, tuple[str, str, str, str]] = {
+    "0.1": ("Canvas zoom & panel width", "Scroll inside the canvas to zoom; drag the divider to resize the right panel; right-click the canvas for the menu.",
+            "Zoom only changes the drawn spacing, not the stored node positions.",
+            "No model change."),
+    "0.2": ("Dive into layers and back", "Click any layer bar to open L1, use 'View inside' for L2, then 'Dive into tensor graph' for L3. Press U or Backspace to go back.",
+            "L0 = whole model, L1 = one block, L2 = one module, L3 = tensor operators.",
+            "No numeric change."),
+    "0.3": ("Run the wind-tunnel baseline", "Click the green 'Start Wind Tunnel' button and wait for 16/16 steps; it turns red while running.",
+            "A small proxy model trains together with a parameter-matched Llama baseline and logs cross-entropy per step.",
+            "Establishes the reference curve."),
+    "1.1": ("Width and depth", "In 'Model Knobs' change n_layers from 16 to 24, then increase d_model.",
+            "d_model is the vector width per token; n_layers is the serial depth. Params grow roughly with d_model^2 x layers.",
+            "More depth: capacity and latency up. More width: memory up faster."),
+    "1.2": ("GQA and KV heads", "Keep n_heads at 16 and change n_kv_heads from 4 to 2; watch the 128K memory line.",
+            "KV cache = 2 x layers x n_kv_heads x head_dim x seq_len x bytes. Halving n_kv_heads halves the cache.",
+            "Lower long-context memory, slightly lower attention precision."),
+    "1.3": ("Looped weight sharing", "Pick the 'Looped (shared weights)' preset and compare total params with the dense stack.",
+            "Only one block of weights is kept and applied N times, so params ~ one layer while compute stays N layers.",
+            "Params and memory drop sharply; compute unchanged."),
+    "2.1": ("Attention mask modes", "In L2 attention, switch the mode to sliding window, then to linear attention.",
+            "causal = full prefix; sliding_window = last W tokens; linear_attn = linear-kernel attention with linear memory.",
+            "Long-context memory drops; global recall weakens."),
+    "2.2": ("QK-Norm and FFN ratio", "Tick 'Enable QK-Norm'; for the FFN ratio open the FFN block's own L2 and drag the hidden ratio.",
+            "QK-Norm normalizes queries/keys before scoring; the FFN ratio sets the SwiGLU hidden width (usually ~2.67).",
+            "QK-Norm stabilizes deep training; a bigger ratio raises capacity."),
+    "3.1": ("MoE and top-k routing", "Switch to the MoE preset, open L2 MoE, set experts to 16 and top-k to 2.",
+            "A router selects top-k experts per token; total params cover all experts but only k run per token.",
+            "Large total capacity, small per-token compute."),
+    "3.2": ("Shared expert with sigmoid gate", "Tick 'Enable shared expert', then toggle 'Sigmoid gate' and compare.",
+            "Qwen2-MoE multiplies the shared expert by sigmoid(Wx); DeepSeekMoE adds it directly.",
+            "A stable always-on expert path."),
+    "4.1": ("L3 tensor flow and GQA dims", "Dive into L3 and click K/V projections; inspect out_dim in the selected-node panel.",
+            "K/V project to n_kv_heads x head_dim (256 here), not d_model; SDPA splits into 4 KV heads and broadcasts to 16 query heads.",
+            "This is where GQA saves memory."),
+    "4.2": ("MLA joint low-rank bottleneck", "Add a Linear (1024 -> 128) in L3, feed it to both K and V projections, and set them to in_dim=128, out_dim=256.",
+            "K and V share one latent c_KV, so only c_KV needs caching. Real DeepSeek MLA also splits a decoupled RoPE branch.",
+            "KV cache shrinks a lot."),
+    "5.1": ("Custom operator (TensorWrangle)", "Edit the forward formula to `out = x * torch.sigmoid(self.lam)` with `self.lam = nn.Parameter(torch.tensor(2.0))`; wait for the green 'syntax ok'.",
+            "The block is compiled into its own nn.Module: init_code goes to __init__, forward_code to forward, port names become variable names.",
+            "Enables gated outputs, differential attention, etc."),
+    "5.2": ("Export and verify", "Click 'Export Code' and wait for DRY-RUN OK in the log.",
+            "Export writes model.py, config.json, train_example.py and the bench script, then runs a meta-device forward/backward check.",
+            "You get trainable plain PyTorch code."),
+    "6.1": ("MTP multi-token prediction", "Toggle the MTP chip at the bottom of L0, or set mtp weight to 0.3.",
+            "Extra heads predict t+2 and t+3, sharing the output embedding (DeepSeek-V3 style), so params stay the same.",
+            "More supervision per token, usually faster convergence."),
+    "6.2": ("Value residual (ResFormer)", "In L2 attention tick 'Enable value residual'.",
+            "The first layer's V is cached and later layers compute V_l + lambda * V_1 with a learnable scalar.",
+            "Near-zero parameters, often a stable loss gain."),
+    "6.3": ("BitNet 1.58 ternary weights", "In L3 select any Linear and set quant to int158.",
+            "Weights are absmax-scaled and quantized to {-1, 0, 1}, with a straight-through estimator for gradients.",
+            "Weight storage drops to ~1.58 bit."),
+    "6.4": ("YOCO shared KV", "Pick the YOCO preset and compare the lower self-attention block with the upper cross-attention block in L1.",
+            "Only the last self-attention layer produces K/V; every upper layer reads that single cache.",
+            "KV cache roughly halves."),
+    "6.5": ("MoD mixture of depths", "Select the root Repeat node and set mod_capacity to 0.5.",
+            "A per-token router keeps the highest-scoring tokens for the block; the rest bypass through the residual.",
+            "Compute scales with capacity."),
+    "6.6": ("NoPE and logit soft-capping", "In L2 attention set RoPE to none, and set soft-cap to 30.",
+            "NoPE drops positional encoding (Llama 4 iRoPE uses NoPE in most layers). Soft-cap clamps scores with cap*tanh(s/cap).",
+            "Better long-context extrapolation, bounded attention logits."),
+}
+
+_EN_IMPACT: dict[str, str] = {
+    "0.1": "No model change.",
+    "0.2": "No numeric change.",
+    "0.3": "Establishes the reference curve.",
+    "1.1": "Depth raises capacity and latency; width costs memory faster.",
+    "1.2": "Lower long-context memory, slightly lower precision.",
+    "1.3": "Params and memory drop sharply; compute unchanged.",
+    "2.1": "Long-context memory drops, global recall weakens.",
+    "2.2": "QK-Norm stabilizes deep training; ratio raises capacity.",
+    "3.1": "Large total capacity, small per-token compute.",
+    "3.2": "A stable always-on expert path.",
+    "4.1": "This is where GQA saves memory.",
+    "4.2": "KV cache shrinks a lot.",
+    "5.1": "Enables gated outputs, differential attention, etc.",
+    "5.2": "You get trainable plain PyTorch code.",
+    "6.1": "More supervision per token, usually faster convergence.",
+    "6.2": "Near-zero parameters, often a stable loss gain.",
+    "6.3": "Weight storage drops to ~1.58 bit.",
+    "6.4": "KV cache roughly halves.",
+    "6.5": "Compute scales with capacity.",
+    "6.6": "Better long-context extrapolation, bounded logits.",
+}
+
+
+def _en_step(step: TutorialStep) -> tuple[str, str, str, str]:
+    fallback = (step.title, step.goal, step.steps, step.detail, step.impact)
+    got = _EN_STEPS.get(step.code)
+    if got is None:
+        return fallback[0], fallback[1], fallback[2], fallback[3]
+    title, goal, steps, detail = got
+    return title, goal, steps, detail
+
+
 def compute_theoretical_delta(state: AppState) -> list[tuple[str, tuple[int, int, int, int]]]:
     """Compare current blueprint against the pinned baseline and return plain-language deltas."""
     if state.inf_full is None:
@@ -250,6 +347,32 @@ def compute_theoretical_delta(state: AppState) -> list[tuple[str, tuple[int, int
     base_kv = max(0.01, state.baseline_kv_gb)
 
     lines: list[tuple[str, tuple[int, int, int, int]]] = []
+    if is_en():
+        ratio_p = lf.total_params / base_total
+        if ratio_p > 1.05:
+            lines.append((f"• Total params: +{int((ratio_p - 1) * 100)}% vs pinned baseline", TEXT_SUCCESS))
+        elif ratio_p < 0.95:
+            lines.append((f"• Total params: -{int((1 - ratio_p) * 100)}% vs pinned baseline", TEXT_ACCENT))
+        else:
+            lines.append(("• Total params: same as pinned baseline", TEXT_MUTED))
+        if lf.active_body_params < lf.body_params:
+            pct = int(100 * lf.active_body_params / max(1, lf.body_params))
+            lines.append((f"• Active params per token: {pct}%", TEXT_SUCCESS))
+        kv_ratio = lf.kv_cache_128k_gb / base_kv
+        if kv_ratio < 0.85:
+            lines.append((f"• 128K KV cache: -{int((1 - kv_ratio) * 100)}%", TEXT_SUCCESS))
+        elif kv_ratio > 1.15:
+            lines.append((f"• 128K KV cache: +{int((kv_ratio - 1) * 100)}%", TEXT_WARN))
+        if any(n.type == "MTP" and float(n.params.get("weight", 0.0)) > 0 for n in state.blueprint.graph.nodes):
+            lines.append(("• MTP: multi-token supervision on (no extra params)", TEXT_ACCENT))
+        if any(n.type == "Repeat" and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in state.blueprint.graph.nodes):
+            lines.append(("• MoD: tokens skip whole layers by capacity", TEXT_ACCENT))
+        if any(n.type == "Repeat" and bool(n.params.get("share_weights", False)) for n in state.blueprint.graph.nodes):
+            lines.append(("• Looped: shared weights, ~one block of params", TEXT_ACCENT))
+        if state.blueprint.l3_graphs:
+            lines.append(("• L3 custom graph overrides some modules", TEXT_ACCENT))
+        return lines
+
     ratio_p = lf.total_params / base_total
     if ratio_p > 1.05:
         lines.append((f"• 总参数量: +{int((ratio_p - 1) * 100)}%（相对锁定基准）", TEXT_SUCCESS))
@@ -293,14 +416,22 @@ def render_tutorial_banner(
     total = len(TUTORIAL_STEPS)
 
     with dpg.group(horizontal=True, parent=parent_tag):
-        dpg.add_text(f"教程 {idx + 1}/{total}", color=TEXT_ACCENT)
-        dpg.add_button(label="< 上一关", callback=lambda: on_select_step(max(0, idx - 1)))
-        dpg.add_button(label="下一关 >", callback=lambda: on_select_step(min(total - 1, idx + 1)))
+        dpg.add_text(t("tutorial.progress", cur=idx + 1, total=total), color=TEXT_ACCENT)
+        dpg.add_button(label=t("tutorial.prev"), callback=lambda: on_select_step(max(0, idx - 1)))
+        dpg.add_button(label=t("tutorial.next"), callback=lambda: on_select_step(min(total - 1, idx + 1)))
         dpg.add_text(step.code, color=TEXT_MUTED)
         if done:
-            dpg.add_text("✓ 已完成", color=TEXT_SUCCESS)
+            dpg.add_text(t("tutorial.done"), color=TEXT_SUCCESS)
         dpg.add_spacer(width=6)
-        dpg.add_button(label="隐藏", callback=lambda: on_close())
+        dpg.add_button(label=t("tutorial.hide"), callback=lambda: on_close())
+
+    if is_en():
+        en_title, en_goal, en_steps, en_detail = _en_step(step)
+        dpg.add_text(f"{en_title} — {en_goal}", parent=parent_tag, color=TEXT_PRIMARY, wrap=810)
+        dpg.add_text(f"{t('tutorial.step')}{en_steps}", parent=parent_tag, color=TEXT_WARN, wrap=810)
+        dpg.add_text(f"{t('tutorial.why')}{en_detail}", parent=parent_tag, color=TEXT_MUTED, wrap=810)
+        dpg.add_text(f"{t('tutorial.impact')}{_EN_IMPACT.get(step.code, step.impact)}", parent=parent_tag, color=TEXT_SUCCESS, wrap=810)
+        return
 
     dpg.add_text(f"{step.title} — {step.goal}", parent=parent_tag, color=TEXT_PRIMARY, wrap=810)
     if state.plain_mode:

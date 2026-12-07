@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dearpygui.dearpygui as dpg
 
+from archloom.ui.i18n import is_en
 from archloom.ui.state import AppState
 from archloom.ui.tutorial import compute_theoretical_delta
 
@@ -17,7 +18,44 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
     lp = state.inf_proxy.ledger
     b = state.baseline
 
-    if state.plain_mode:
+    if is_en():
+        dpg.add_text("Model Health Report", parent=parent_tag, color=(130, 200, 255))
+        dpg.add_text(f"  Total params:  {lf.total_params / 1e6:.1f} M ({lf.total_params:,})", parent=parent_tag)
+        dpg.add_text(f"  Model size:    {lf.weights_fp16_mb:.1f} MB (FP16)", parent=parent_tag)
+        if lf.weights_fp16_mb < 1024:
+            hint = "Runs on any laptop / consumer GPU"
+        elif lf.weights_fp16_mb < 8192:
+            hint = "Fits a mainstream desktop GPU (e.g. RTX 4070)"
+        else:
+            hint = "Needs a large-memory workstation"
+        dpg.add_text(f"  Requirement:   {hint}", parent=parent_tag, color=(150, 230, 150))
+
+        deltas = compute_theoretical_delta(state)
+        if deltas:
+            dpg.add_separator(parent=parent_tag)
+            with dpg.group(horizontal=True, parent=parent_tag):
+                dpg.add_text("Capability & cost delta:", color=(125, 195, 255))
+                dpg.add_button(
+                    label="Pin as baseline",
+                    callback=lambda: (state.pin_current_as_baseline(), render_ledger_panel(parent_tag, state)),
+                )
+            for txt, col in deltas:
+                dpg.add_text(f"  {txt}", parent=parent_tag, wrap=355, color=col)
+
+        is_moe = any(n.type == "MoE" for sg in state.blueprint.subgraphs.values() for n in sg.nodes)
+        is_looped = any(n.type == "Repeat" and bool(n.params.get("share_weights", False)) for n in state.blueprint.graph.nodes)
+        is_sw = any(n.type == "Attention" and n.params.get("mask_type") == "sliding_window" for sg in state.blueprint.subgraphs.values() for n in sg.nodes)
+        dpg.add_separator(parent=parent_tag)
+        dpg.add_text("Notes:", parent=parent_tag, color=(255, 215, 130))
+        if is_moe:
+            dpg.add_text("• MoE enabled: large total capacity, only top-k experts run per token.", parent=parent_tag, wrap=330, color=(180, 235, 180))
+        if is_looped:
+            dpg.add_text("• Weight-shared loop: near one block of parameters.", parent=parent_tag, wrap=330, color=(180, 235, 180))
+        if is_sw:
+            dpg.add_text("• Sliding window: big long-context savings, keep at least one global layer.", parent=parent_tag, wrap=330, color=(255, 220, 130))
+        if not (is_moe or is_looped or is_sw):
+            dpg.add_text("• Standard dense stack: balanced baseline for ablations.", parent=parent_tag, wrap=330, color=(180, 210, 240))
+    elif state.plain_mode:
         dpg.add_text("模型体检报告", parent=parent_tag, color=(130, 200, 255))
         dpg.add_text(f"  总参数量:   {lf.total_params / 1e6:.1f} M ({lf.total_params:,})", parent=parent_tag)
         dpg.add_text(f"  模型体积:   {lf.weights_fp16_mb:.1f} MB", parent=parent_tag)
@@ -71,10 +109,10 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
 
     dpg.add_separator(parent=parent_tag)
     diags = state.inf_full.diagnostics
-    diag_title = f"静态体检 ({len(diags)})" if state.plain_mode else f"Linter Diagnostics ({len(diags)})"
+    diag_title = f"Lint ({len(diags)})" if is_en() else (f"静态体检 ({len(diags)})" if state.plain_mode else f"Linter Diagnostics ({len(diags)})")
     dpg.add_text(diag_title, parent=parent_tag, color=(255, 200, 100))
     if not diags:
-        ok_msg = "  一切正常，无结构问题" if state.plain_mode else "  No errors or warnings."
+        ok_msg = "  OK, no structural issues." if is_en() else ("  一切正常，无结构问题" if state.plain_mode else "  No errors or warnings.")
         dpg.add_text(ok_msg, parent=parent_tag, color=(150, 230, 150))
     for diag in diags:
         col = (255, 100, 100) if diag.level == "error" else (255, 210, 100)

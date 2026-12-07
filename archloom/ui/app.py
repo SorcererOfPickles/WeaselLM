@@ -11,6 +11,7 @@ from archloom.registry.nodes import NODE_REGISTRY
 from archloom.schema import NodeType
 from archloom.ui.canvas import get_selected_node_ids, render_node_canvas, sync_node_positions
 from archloom.ui.diagram import render_2d_diagram, render_module_internals
+from archloom.ui.i18n import is_en, set_lang, t
 from archloom.ui.inspector import render_inspector_panel
 from archloom.ui.ledger import render_ledger_panel
 from archloom.ui.state import AppState
@@ -49,29 +50,36 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     with dpg.window(tag="main_window", label="WeaselLM Studio (v0.4.0)"):
         with dpg.menu_bar():
-            with dpg.menu(label="文件" if state.plain_mode else "File", tag="menu_file"):
-                dpg.add_menu_item(label="新建空白模型", callback=lambda: _new_blank())
-                dpg.add_menu_item(label="保存工程 (.loom) [Ctrl+S]", callback=lambda: _save_loom())
-                dpg.add_menu_item(label="导出当前画布图片 (PNG)", callback=lambda: _export_png())
-            with dpg.menu(label="预设" if state.plain_mode else "Presets", tag="menu_presets"):
-                dpg.add_menu_item(label="Llama (标准堆叠)", callback=lambda: _switch_preset("llama"))
-                dpg.add_menu_item(label="Looped (权重共享循环)", callback=lambda: _switch_preset("looped"))
-                dpg.add_menu_item(label="MoE (多专家分工)", callback=lambda: _switch_preset("moe"))
-                dpg.add_menu_item(label="YOCO (跨层 KV 共享)", callback=lambda: _switch_preset("yoco"))
+            with dpg.menu(label=t("menu.file"), tag="menu_file"):
+                dpg.add_menu_item(label=t("file.new"), callback=lambda: _new_blank())
+                dpg.add_menu_item(label=t("file.save"), callback=lambda: _save_loom())
+                dpg.add_menu_item(label=t("file.export_png"), callback=lambda: _export_png())
+            with dpg.menu(label=t("menu.presets"), tag="menu_presets"):
+                dpg.add_menu_item(label=t("preset.llama"), callback=lambda: _switch_preset("llama"))
+                dpg.add_menu_item(label=t("preset.looped"), callback=lambda: _switch_preset("looped"))
+                dpg.add_menu_item(label=t("preset.moe"), callback=lambda: _switch_preset("moe"))
+                dpg.add_menu_item(label=t("preset.yoco"), callback=lambda: _switch_preset("yoco"))
                 dpg.add_separator()
-                dpg.add_menu_item(label="从零新建空白模型 (Blank)", callback=lambda: _new_blank())
-            with dpg.menu(label="编辑" if state.plain_mode else "Edit", tag="menu_edit"):
-                dpg.add_menu_item(label="Undo", callback=lambda: _undo())
-                dpg.add_menu_item(label="Redo", callback=lambda: _redo())
-                with dpg.menu(label="Add Node", tag="add_node_menu"):
+                dpg.add_menu_item(label=t("preset.blank"), callback=lambda: _new_blank())
+            with dpg.menu(label=t("menu.edit"), tag="menu_edit"):
+                dpg.add_menu_item(label=t("edit.undo"), callback=lambda: _undo())
+                dpg.add_menu_item(label=t("edit.redo"), callback=lambda: _redo())
+                dpg.add_menu_item(label=t("edit.autolayout"), callback=lambda: _auto_layout())
+                dpg.add_menu_item(label=t("edit.copy_json"), callback=lambda: _copy_blueprint_json())
+                with dpg.menu(label=t("menu.add_node"), tag="add_node_menu"):
                     pass
-            with dpg.menu(label="操作" if state.plain_mode else "Actions", tag="menu_actions"):
-                dpg.add_menu_item(label="Export & Run --dry-run (Subprocess)", callback=lambda: _run_dry_run())
-                dpg.add_menu_item(label="Run Wind Tunnel (2-Seed Synthetic)", callback=lambda: _start_wind_tunnel())
-            dpg.add_spacer(tag="toolbar_spacer", width=950)
-            btn_wt = dpg.add_button(label="启动风洞测试", tag="btn_wind_tunnel", callback=lambda: _toggle_wind_tunnel())
+            with dpg.menu(label=t("menu.actions"), tag="menu_actions"):
+                dpg.add_menu_item(label=t("action.dry_run"), callback=lambda: _run_dry_run())
+                dpg.add_menu_item(label=t("action.wind_tunnel"), callback=lambda: _toggle_wind_tunnel())
+            with dpg.menu(label=t("menu.help"), tag="menu_help"):
+                dpg.add_menu_item(label=t("help.diag_zip"), callback=lambda: _export_diag_zip())
+            with dpg.menu(label=t("menu.language"), tag="menu_language"):
+                dpg.add_menu_item(label="简体中文", callback=lambda: _set_lang("zh"))
+                dpg.add_menu_item(label="English", callback=lambda: _set_lang("en"))
+            dpg.add_spacer(tag="toolbar_spacer", width=790)
+            btn_wt = dpg.add_button(label=t("action.wind_tunnel"), tag="btn_wind_tunnel", callback=lambda: _toggle_wind_tunnel())
             dpg.bind_item_theme(btn_wt, get_primary_button_theme())
-            dpg.add_button(label="导出代码", tag="btn_dry_run", callback=lambda: _run_dry_run())
+            dpg.add_button(label=t("action.export_code"), tag="btn_dry_run", callback=lambda: _run_dry_run())
 
         with dpg.table(header_row=False, resizable=True, policy=dpg.mvTable_SizingStretchProp, borders_innerV=True):
             dpg.add_table_column(init_width_or_weight=0.68)
@@ -91,15 +99,15 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     with dpg.child_window(tag="ledger_container", height=285):
                         dpg.bind_item_theme("ledger_container", get_compact_panel_theme())
                     with dpg.child_window(tag="plot_container", height=160):
-                        with dpg.plot(label="风洞误差曲线（横轴：训练步数）" if state.plain_mode else "Wind-Tunnel Loss (x: step)", tag="wt_plot", height=-1, width=-1):
+                        with dpg.plot(label=t("panel.plot"), tag="wt_plot", height=-1, width=-1):
                             dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast)
                             dpg.add_plot_axis(dpg.mvXAxis, label="", tag="wt_x_axis")
                             with dpg.plot_axis(dpg.mvYAxis, label="", tag="wt_y_axis"):
-                                dpg.add_line_series([], [], label="当前模型" if state.plain_mode else "Proxy", tag="wt_proxy_series")
-                                dpg.add_line_series([], [], label="基准模型" if state.plain_mode else "LlamaBaseline", tag="wt_base_series")
+                                dpg.add_line_series([], [], label=t("panel.series_proxy"), tag="wt_proxy_series")
+                                dpg.add_line_series([], [], label=t("panel.series_base"), tag="wt_base_series")
                     with dpg.child_window(tag="log_container", height=-1):
                         dpg.bind_item_theme("log_container", get_compact_log_theme())
-                        dpg.add_text("运行日志" if state.plain_mode else "Subprocess Log", tag="log_title", color=(150, 210, 255))
+                        dpg.add_text(t("panel.log"), tag="log_title", color=(150, 210, 255))
                         dpg.add_text(state.last_log, tag="log_text", wrap=360)
 
     def _select_layer(l_idx: int) -> None:
@@ -237,38 +245,40 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _refresh_all() -> None:
         if dpg.does_item_exist("menu_presets"):
-            dpg.configure_item("menu_presets", label="预设" if state.plain_mode else "Presets")
+            dpg.configure_item("menu_presets", label=t("menu.presets"))
         if dpg.does_item_exist("menu_edit"):
-            dpg.configure_item("menu_edit", label="编辑" if state.plain_mode else "Edit")
+            dpg.configure_item("menu_edit", label=t("menu.edit"))
         if dpg.does_item_exist("menu_actions"):
-            dpg.configure_item("menu_actions", label="操作" if state.plain_mode else "Actions")
+            dpg.configure_item("menu_actions", label=t("menu.actions"))
         if dpg.does_item_exist("wt_plot"):
-            dpg.configure_item("wt_plot", label="风洞误差曲线（横轴：训练步数）" if state.plain_mode else "Wind-Tunnel Loss (x: step)")
+            dpg.configure_item("wt_plot", label=t("panel.plot"))
         if dpg.does_item_exist("wt_x_axis"):
             dpg.configure_item("wt_x_axis", label="")
         if dpg.does_item_exist("wt_y_axis"):
             dpg.configure_item("wt_y_axis", label="")
         if dpg.does_item_exist("wt_proxy_series"):
-            dpg.configure_item("wt_proxy_series", label="当前模型" if state.plain_mode else "Proxy")
+            dpg.configure_item("wt_proxy_series", label=t("panel.series_proxy"))
         if dpg.does_item_exist("wt_base_series"):
-            dpg.configure_item("wt_base_series", label="基准模型" if state.plain_mode else "LlamaBaseline")
+            dpg.configure_item("wt_base_series", label=t("panel.series_base"))
         if dpg.does_item_exist("log_title"):
-            dpg.set_value("log_title", "运行日志" if state.plain_mode else "Subprocess Log")
+            dpg.set_value("log_title", t("panel.log"))
 
         dpg.delete_item("graph_tabs_bar", children_only=True)
         # Breadcrumb bar
         plain_crumb_map = {
-            "llama_block": "标准思考层",
-            "moe_block": "多专家思考层",
-            "attn": "注意力模块",
-            "ffn": "前馈网络",
+            "llama_block": t("crumb.block"),
+            "moe_block": t("crumb.block"),
+            "attn": t("crumb.attn"),
+            "ffn": t("crumb.ffn"),
         }
         last_crumb = len(state.nav_stack) - 1
         for idx, (lvl, lbl) in enumerate(state.nav_stack):
             if idx > 0:
                 dpg.add_text(">", parent="graph_tabs_bar", color=(120, 136, 160))
-            if state.plain_mode:
-                disp_lbl = "底层算子图" if lvl == "L3" else plain_crumb_map.get(lbl, lbl)
+            if lvl == "L0":
+                disp_lbl = t("crumb.overview")
+            elif state.plain_mode or is_en():
+                disp_lbl = t("crumb.tensor") if lvl == "L3" else plain_crumb_map.get(lbl, lbl)
             else:
                 disp_lbl = "L3 张量图" if lvl == "L3" else lbl
             if idx == last_crumb:
@@ -278,7 +288,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 crumb_btn = dpg.add_button(label=disp_lbl, parent="graph_tabs_bar", user_data=idx, callback=lambda s, a, u: _jump_crumb(u))
                 dpg.bind_item_theme(crumb_btn, get_accent_button_theme())
                 with dpg.tooltip(crumb_btn):
-                    dpg.add_text("返回此层级" if state.plain_mode else "Jump back to this level")
+                    dpg.add_text(t("crumb.back"))
 
         # Rebuild Add Node menu strictly for current level
         top_lvl, top_id = state.nav_stack[-1]
@@ -305,13 +315,13 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.bind_item_theme(unique_btn, get_accent_button_theme())
 
         dpg.add_text("│", parent="graph_tabs_bar", color=(88, 102, 124))
-        mode_lbl = "科普" if state.plain_mode else "极客"
-        mode_btn = dpg.add_button(label=f"模式：{mode_lbl}", parent="graph_tabs_bar", callback=lambda: _toggle_mode())
+        mode_lbl = t("mode.beginner") if state.plain_mode else t("mode.hardcore")
+        mode_btn = dpg.add_button(label=f"{'模式' if not is_en() else 'Mode'}: {mode_lbl}", parent="graph_tabs_bar", callback=lambda: _toggle_mode())
         with dpg.tooltip(mode_btn):
-            dpg.add_text("切换科普 / 极客术语" if state.plain_mode else "Switch between plain and technical wording")
-        tut_btn = dpg.add_button(label="新手教程", parent="graph_tabs_bar", callback=lambda: _toggle_tutorial())
+            dpg.add_text("切换新手 / 硬核术语" if not is_en() else "Switch between beginner and technical wording")
+        tut_btn = dpg.add_button(label=t("tutorial.title"), parent="graph_tabs_bar", callback=lambda: _toggle_tutorial())
         with dpg.tooltip(tut_btn):
-            dpg.add_text("展开或收起教程面板" if state.plain_mode else "Show / hide the tutorial panel")
+            dpg.add_text("展开或收起教程面板" if not is_en() else "Show / hide the tutorial panel")
         zoom_out_btn = dpg.add_button(label="-", parent="graph_tabs_bar", callback=lambda: _apply_zoom(zoom_state["value"] * 0.9))
         with dpg.tooltip(zoom_out_btn):
             dpg.add_text("缩小画布" if state.plain_mode else "Zoom out")
@@ -446,6 +456,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         state.plain_mode = not state.plain_mode
         _refresh_all()
 
+    def _set_lang(code: str) -> None:
+        set_lang(code)
+        state.lang = code if code == "en" else "zh"
+        _refresh_all()
+
     def _toggle_tutorial() -> None:
         state.show_tutorial = not state.show_tutorial
         zoom_state["refresh_all"] = True
@@ -508,7 +523,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _toggle_wind_tunnel() -> None:
         if state.bench_proc is not None:
             state.stop_wind_tunnel_subprocess()
-            dpg.configure_item("btn_wind_tunnel", label="启动风洞测试")
+            dpg.configure_item("btn_wind_tunnel", label=t("action.wind_tunnel"))
             dpg.bind_item_theme("btn_wind_tunnel", get_primary_button_theme())
         else:
             try:
@@ -517,7 +532,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 state.last_log = str(exc)
                 dpg.set_value("log_text", state.last_log)
                 return
-            dpg.configure_item("btn_wind_tunnel", label="中断风洞测试")
+            dpg.configure_item("btn_wind_tunnel", label=t("action.wind_tunnel_stop"))
             dpg.bind_item_theme("btn_wind_tunnel", get_danger_red_button_theme())
         dpg.set_value("log_text", state.last_log)
 
@@ -531,9 +546,15 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
 def run_ui_tour(out_dir: Path) -> None:
     """Fast visual-review tour: inject simulated wind-tunnel curves and capture 5 numbered PNGs."""
+    import os
+
     out_dir.mkdir(parents=True, exist_ok=True)
     dpg.create_context()
     state = AppState()
+    # WEASELLM_LANG=en renders the tour in English for visual regression.
+    if os.environ.get("WEASELLM_LANG", "").lower().startswith("en"):
+        set_lang("en")
+        state.lang = "en"
     tags = build_ui(state)
     refresh_all = tags["refresh_all"]
 
@@ -542,7 +563,11 @@ def run_ui_tour(out_dir: Path) -> None:
     state.proxy_losses = [round(8.35 - 3.6 * (1.0 - 0.86**i), 3) for i in range(1, 21)]
     state.base_steps = steps
     state.base_losses = [round(8.38 - 3.4 * (1.0 - 0.85**i), 3) for i in range(1, 21)]
-    state.last_log = "风洞模拟曲线已就绪：当前模型 4.82 对比 基准模型 5.09"
+    state.last_log = (
+        "Simulated curves ready: current model 4.82 vs baseline 5.09"
+        if is_en()
+        else "风洞模拟曲线已就绪：当前模型 4.82 对比 基准模型 5.09"
+    )
 
     dpg.create_viewport(title="ArchLoom - UI Tour", width=1360, height=820)
     dpg.setup_dearpygui()
@@ -729,7 +754,7 @@ def launch_app() -> None:
         if state.base_steps:
             dpg.set_value("wt_base_series", [state.base_steps, state.base_losses])
         if finished:
-            dpg.configure_item("btn_wind_tunnel", label="启动风洞测试")
+            dpg.configure_item("btn_wind_tunnel", label=t("action.wind_tunnel"))
             dpg.bind_item_theme("btn_wind_tunnel", get_primary_button_theme())
             dpg.set_value("log_text", state.last_log)
         elif state.bench_proc is not None and state.bench_eta_text:
