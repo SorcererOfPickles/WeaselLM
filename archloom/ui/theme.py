@@ -108,6 +108,19 @@ def get_primary_button_theme() -> int | str:
     return tag
 
 
+def get_danger_red_button_theme() -> int | str:
+    tag = "theme_danger_red_btn"
+    if dpg.does_item_exist(tag):
+        return tag
+    with dpg.theme(tag=tag):
+        with dpg.theme_component(dpg.mvButton):
+            dpg.add_theme_color(dpg.mvThemeCol_Button, (185, 52, 58, 255))
+            dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, (215, 68, 74, 255))
+            dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, (155, 42, 48, 255))
+            dpg.add_theme_color(dpg.mvThemeCol_Text, (255, 255, 255, 255))
+    return tag
+
+
 def get_node_theme(node_type: str) -> int | str:
     tag = f"theme_node_{node_type}"
     if dpg.does_item_exist(tag):

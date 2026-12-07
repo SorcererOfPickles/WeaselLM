@@ -14,7 +14,7 @@ from archloom.ui.diagram import render_2d_diagram, render_module_internals
 from archloom.ui.inspector import render_inspector_panel
 from archloom.ui.ledger import render_ledger_panel
 from archloom.ui.state import AppState
-from archloom.ui.theme import apply_global_theme, get_primary_button_theme
+from archloom.ui.theme import apply_global_theme, get_danger_red_button_theme, get_primary_button_theme
 from archloom.ui.tutorial import TUTORIAL_STEPS, render_tutorial_banner
 
 
@@ -57,20 +57,23 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 dpg.add_menu_item(label="Export & Run --dry-run (Subprocess)", callback=lambda: _run_dry_run())
                 dpg.add_menu_item(label="Run Wind Tunnel (2-Seed Synthetic)", callback=lambda: _start_wind_tunnel())
             dpg.add_spacer(width=820)
-            btn_wt = dpg.add_button(label="启动风洞测试", tag="btn_wind_tunnel", callback=lambda: _start_wind_tunnel())
+            btn_wt = dpg.add_button(label="启动风洞测试", tag="btn_wind_tunnel", callback=lambda: _toggle_wind_tunnel())
             dpg.bind_item_theme(btn_wt, get_primary_button_theme())
             dpg.add_button(label="导出代码", tag="btn_dry_run", callback=lambda: _run_dry_run())
 
-        with dpg.group(horizontal=True):
-            with dpg.child_window(tag="left_panel", width=920, height=-1):
-                with dpg.group(horizontal=True, tag="graph_tabs_bar"):
-                    pass
-                with dpg.child_window(tag="tutorial_container", height=108, border=True, show=state.show_tutorial):
-                    pass
-                with dpg.child_window(tag="canvas_container", border=False):
-                    pass
+        with dpg.table(header_row=False, resizable=True, policy=dpg.mvTable_SizingStretchProp, borders_innerV=True):
+            dpg.add_table_column(init_width_or_weight=0.68)
+            dpg.add_table_column(init_width_or_weight=0.32)
+            with dpg.table_row():
+                with dpg.child_window(tag="left_panel", height=-1, border=False):
+                    with dpg.group(horizontal=True, tag="graph_tabs_bar"):
+                        pass
+                    with dpg.child_window(tag="tutorial_container", height=108, border=True, show=state.show_tutorial):
+                        pass
+                    with dpg.child_window(tag="canvas_container", border=False):
+                        pass
 
-            with dpg.child_window(tag="right_panel", width=-1, height=-1):
+                with dpg.child_window(tag="right_panel", height=-1, border=False):
                 with dpg.child_window(tag="inspector_container", height=210):
                     pass
                 with dpg.child_window(tag="ledger_container", height=285):
@@ -281,8 +284,12 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         zoom_state["dirty"] = True
 
     def _on_mouse_wheel(sender: int | str, app_data: float) -> None:
+        if dpg.is_item_hovered("tutorial_container") or dpg.is_item_hovered("right_panel"):
+            return
         pos = dpg.get_mouse_pos(local=False)
-        if pos and pos[0] < 920:
+        rmin = dpg.get_item_rect_min("canvas_container")
+        rmax = dpg.get_item_rect_max("canvas_container")
+        if pos and rmin and rmax and rmin[0] <= pos[0] <= rmax[0] and rmin[1] <= pos[1] <= rmax[1]:
             factor = 1.1 if app_data > 0 else 0.9
             _apply_zoom(zoom_state["value"] * factor)
 
@@ -381,8 +388,15 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         out = state.run_dry_run_subprocess(Path.home() / "archloom_exports")
         dpg.set_value("log_text", out)
 
-    def _start_wind_tunnel() -> None:
-        state.start_wind_tunnel_subprocess(Path.home() / "archloom_exports")
+    def _toggle_wind_tunnel() -> None:
+        if state.bench_proc is not None:
+            state.stop_wind_tunnel_subprocess()
+            dpg.configure_item("btn_wind_tunnel", label="启动风洞测试")
+            dpg.bind_item_theme("btn_wind_tunnel", get_primary_button_theme())
+        else:
+            state.start_wind_tunnel_subprocess(Path.home() / "archloom_exports")
+            dpg.configure_item("btn_wind_tunnel", label="中断风洞测试")
+            dpg.bind_item_theme("btn_wind_tunnel", get_danger_red_button_theme())
         dpg.set_value("log_text", state.last_log)
 
     _refresh_all()
@@ -590,6 +604,10 @@ def launch_app() -> None:
         if state.base_steps:
             dpg.set_value("wt_base_series", [state.base_steps, state.base_losses])
         if finished:
+            dpg.configure_item("btn_wind_tunnel", label="启动风洞测试")
+            dpg.bind_item_theme("btn_wind_tunnel", get_primary_button_theme())
             dpg.set_value("log_text", state.last_log)
+        elif state.bench_proc is not None and state.bench_eta_text:
+            dpg.set_value("log_text", state.bench_eta_text)
         dpg.render_dearpygui_frame()
     dpg.destroy_context()

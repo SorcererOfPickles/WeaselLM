@@ -34,6 +34,9 @@ class AppState:
         self.last_log: str = "Ready."
         self.bench_proc: subprocess.Popen[str] | None = None
         self.bench_log_path: Path | None = None
+        self.bench_start_time: float = 0.0
+        self.bench_total_steps: int = 16
+        self.bench_eta_text: str = ""
         self.proxy_steps: list[float] = []
         self.proxy_losses: list[float] = []
         self.base_steps: list[float] = []
@@ -372,6 +375,7 @@ class AppState:
         return self.last_log
 
     def start_wind_tunnel_subprocess(self, out_dir: Path) -> None:
+        import time
         from archloom.main import export_blueprint
 
         export_blueprint(self.blueprint, out_dir)
@@ -380,6 +384,9 @@ class AppState:
         if log_path.exists():
             log_path.unlink()
         self.bench_log_path = log_path
+        self.bench_start_time = time.perf_counter()
+        self.bench_total_steps = 16  # 2 seeds * (4096 // (4 * 128))
+        self.bench_eta_text = "风洞启动中，预计约 5-15 秒..."
         self.proxy_steps.clear()
         self.proxy_losses.clear()
         self.base_steps.clear()
@@ -405,10 +412,18 @@ class AppState:
             stderr=subprocess.STDOUT,
             text=True,
         )
-        self.last_log = "Wind tunnel started (2-seed synthetic)..."
+        self.last_log = self.bench_eta_text
+
+    def stop_wind_tunnel_subprocess(self) -> None:
+        if self.bench_proc is not None:
+            self.bench_proc.terminate()
+            self.bench_proc = None
+            self.bench_eta_text = ""
+            self.last_log = "风洞测试已手动中断。"
 
     def poll_wind_tunnel(self) -> bool:
         import json
+        import time
 
         if self.bench_log_path is not None and self.bench_log_path.exists():
             lines = self.bench_log_path.read_text(encoding="utf-8").splitlines()
@@ -426,9 +441,17 @@ class AppState:
                 elif rec.get("model") == "LlamaBaseline":
                     self.base_steps.append(float(len(self.base_steps) + 1))
                     self.base_losses.append(float(rec["loss"]))
+            done = len(self.proxy_steps) + len(self.base_steps)
+            if done > 0 and self.bench_proc is not None:
+                elapsed = max(0.01, time.perf_counter() - self.bench_start_time)
+                rem = max(0, self.bench_total_steps - done)
+                eta = (elapsed / done) * rem
+                self.bench_eta_text = f"风洞运行中: {done}/{self.bench_total_steps} 步 | 预计剩余 {eta:.1f}s"
+                self.last_log = self.bench_eta_text
         if self.bench_proc is not None and self.bench_proc.poll() is not None:
             out = self.bench_proc.stdout.read() if self.bench_proc.stdout else ""
             self.last_log = out.strip() or f"Wind tunnel finished (code {self.bench_proc.returncode})"
             self.bench_proc = None
+            self.bench_eta_text = ""
             return True
         return False
