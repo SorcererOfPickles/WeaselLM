@@ -270,6 +270,8 @@ def render_node_canvas(
                         with dpg.item_handler_registry() as ihr:
                             dpg.add_item_double_clicked_handler(user_data=node.id, callback=lambda s, a, u: on_jump_subgraph(u))
                         dpg.bind_item_handler_registry(nid_tag, ihr)
+                        with dpg.tooltip(nid_tag):
+                            dpg.add_text("双击或点击下方按钮进入内部" if plain_mode else "Double-click or click button to Dive Inside")
 
                 if plain_mode:
                     desc = _PLAIN_DESCS.get(node.type, "")

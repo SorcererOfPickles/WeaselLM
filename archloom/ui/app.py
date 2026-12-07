@@ -14,7 +14,7 @@ from archloom.ui.diagram import render_2d_diagram, render_module_internals
 from archloom.ui.inspector import render_inspector_panel
 from archloom.ui.ledger import render_ledger_panel
 from archloom.ui.state import AppState
-from archloom.ui.theme import apply_global_theme
+from archloom.ui.theme import apply_global_theme, get_primary_button_theme
 
 
 def _load_cjk_font_if_available() -> None:
