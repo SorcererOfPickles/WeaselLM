@@ -3,7 +3,9 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 Set sh = CreateObject("WScript.Shell")
 
 root = fso.GetParentFolderName(WScript.ScriptFullName)
-logDir = sh.ExpandEnvironmentStrings("%USERPROFILE%") & "\.weasellm\logs"
+base = sh.ExpandEnvironmentStrings("%USERPROFILE%") & "\.weasellm"
+If Not fso.FolderExists(base) Then fso.CreateFolder base
+logDir = base & "\logs"
 If Not fso.FolderExists(logDir) Then fso.CreateFolder logDir
 
 py = root & "\.python\pythonw.exe"

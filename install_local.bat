@@ -9,6 +9,9 @@ set "DST=%LOCALAPPDATA%\WeaselLM"
 
 echo [1/3] Copying WeaselLM to "%DST%" ...
 if not exist "%DST%" mkdir "%DST%"
+rem Drop stale package folders from earlier builds so the import path stays unambiguous.
+if exist "%DST%\archloom" rd /s /q "%DST%\archloom"
+if exist "%DST%\tests" rd /s /q "%DST%\tests"
 robocopy "%SRC%" "%DST%" /E /XD tests .pipcache __pycache__ .pytest_cache .git /NFL /NDL /NJH /NJS >nul
 if errorlevel 8 (
     echo Copy failed. Check free disk space and try again.
