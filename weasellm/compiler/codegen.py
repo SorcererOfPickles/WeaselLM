@@ -253,18 +253,17 @@ class MoDWrapper(nn.Module):
         self.capacity = float(capacity)
 
     def forward(self, x: torch.Tensor, *args: torch.Tensor) -> torch.Tensor:
-        score = torch.sigmoid(self.router(x))
-        if self.capacity < 1.0:
-            # Capacity is a per-sequence budget: a sample's routing must never depend on
-            # the other samples that happen to share its batch.
-            per_seq = score.reshape(score.size(0), -1)
-            k = max(1, int(per_seq.size(1) * self.capacity))
-            thr = torch.topk(per_seq, k, dim=-1).values[:, -1].view(-1, 1, 1)
-            gate = (score >= thr).to(score.dtype)
-        else:
-            gate = torch.ones_like(score)
-        # *args keeps multi-input blocks (e.g. YOCO's shared-KV cross block) callable.
-        return x + gate * (self.inner(x, *args) - x)
+        if self.capacity >= 1.0 or x.device.type == "meta":
+            return self.inner(x, *args)
+        bsz, seq_len, dim = x.shape
+        score = torch.sigmoid(self.router(x)).squeeze(-1)
+        k = max(1, int(seq_len * self.capacity))
+        top_w, top_idx = torch.topk(score, k, dim=1, sorted=True)
+        idx_exp = top_idx.unsqueeze(-1).expand(-1, -1, dim)
+        x_sel = torch.gather(x, 1, idx_exp)
+        y_sel = self.inner(x_sel, *args)
+        delta = (y_sel - x_sel) * top_w.unsqueeze(-1).to(y_sel.dtype)
+        return x.scatter_add(1, idx_exp, delta)
 
 
 _VR_SLOT: list = [None]
