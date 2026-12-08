@@ -103,11 +103,16 @@ class Attention(nn.Module):
         self.q_norm = RMSNorm(self.head_dim) if qk_norm else None
         self.k_norm = RMSNorm(self.head_dim) if qk_norm else None
         self.rope = RotaryEmbedding(self.head_dim, max_seq_len=max_seq_len, base=rope_base) if rope_mode == "self" else None
-        self._v_anchor: torch.Tensor | None = None
         if value_residual:
             self.lam_v = nn.Parameter(torch.tensor(float(lambda_init)))
 
-    def forward(self, x: torch.Tensor, kv: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        kv: torch.Tensor | None = None,
+        v_anchor: torch.Tensor | None = None,
+        return_v: bool = False,
+    ):
         bsz, seq_len, _ = x.shape
         kv_in = x if kv is None else kv
         kv_len = kv_in.shape[1]
@@ -120,12 +125,12 @@ class Attention(nn.Module):
             q = self.q_norm(q)
             k = self.k_norm(k)
 
-        # Value residual (ResFormer): per-layer cross-loop anchor (stores loop-1 V, adds on loops 2..T)
+        # Pure-functional Value Residual (ResFormer): no module state mutation, safe for checkpoint & compile
+        v_out = None
         if self.value_residual and kv is None:
-            if self._v_anchor is None or self._v_anchor.shape != v.shape:
-                self._v_anchor = v
-            else:
-                v = v + self.lam_v * self._v_anchor
+            if v_anchor is not None and v_anchor.shape == v.shape:
+                v = v + self.lam_v * v_anchor
+            v_out = v.detach()
 
         if self.rope is not None:
             cos, sin = self.rope(seq_len, x.device)
@@ -155,7 +160,10 @@ class Attention(nn.Module):
         else:
             out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal"))
         out = out.transpose(1, 2).contiguous().view(bsz, seq_len, self.dim)
-        return self.o_proj(out)
+        res = self.o_proj(out)
+        if return_v:
+            return res, v_out
+        return res
 
 
 class SwiGLU(nn.Module):
@@ -520,9 +528,11 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
             return f"MoDWrapper({expr}, {dim}, {mod_cap})" if mod_cap < 1.0 else expr
 
         if bool(p.get("share_weights", False)):
+            use_loop_norm = bool(p.get("loop_norm", inner_layers > 1 or bool(p.get("dynamic_t", False))))
+            ln_line = f"\n        self.{nid}_loop_norm = RMSNorm({dim})" if use_loop_norm else ""
             if inner_layers > 1:
-                return f"self.{nid} = nn.ModuleList([{_wrap(cls_name + '()')} for _ in range({inner_layers})])"
-            return f"self.{nid} = {_wrap(cls_name + '()')}"
+                return f"self.{nid} = nn.ModuleList([{_wrap(cls_name + '()')} for _ in range({inner_layers})]){ln_line}"
+            return f"self.{nid} = {_wrap(cls_name + '()')}{ln_line}"
         return f"self.{nid} = nn.ModuleList([{_wrap(cls_name + '()')} for _ in range({times})])"
     if node.type == "SDPA_Core":
         n_heads = int(p.get("n_heads", 1))
@@ -605,6 +615,9 @@ def _emit_forward_lines(
                 q_arg = src_expr_by_target[f"{nid}:q"]
                 kv_arg = src_expr_by_target[f"{nid}:kv"]
                 lines.append(f"v_{snid}_out = self.{snid}({q_arg}, kv={kv_arg})")
+            elif bool(node.params.get("value_residual", False)):
+                arg = src_expr_by_target[f"{nid}:x"]
+                lines.append(f"v_{snid}_out, _v_out = self.{snid}({arg}, v_anchor=v_anchor, return_v=True)")
             else:
                 arg = src_expr_by_target[f"{nid}:x"]
                 lines.append(f"v_{snid}_out = self.{snid}({arg})")
@@ -627,6 +640,7 @@ def _emit_forward_lines(
             lines.append(f"v_{snid}_out = {src_expr_by_target.get(f'{nid}:{first}', 'x')}")
             inner_layers = max(1, int(node.params.get("inner_layers", 1)))
             if bool(node.params.get("share_weights", False)):
+                use_loop_norm = bool(node.params.get("loop_norm", inner_layers > 1 or dynamic_t))
                 if dynamic_t:
                     lines.append(f"if num_loops is not None:")
                     lines.append(f"    _n_loops_{snid} = int(num_loops)")
@@ -642,25 +656,47 @@ def _emit_forward_lines(
                 else:
                     lines.append(f"_n_loops_{snid} = int(num_loops) if num_loops is not None else {times}")
 
-                step_call = (
-                    f"for _blk in self.{snid}:\n        v_{snid}_out = _blk({call_args})"
-                    if inner_layers > 1
-                    else f"v_{snid}_out = self.{snid}({call_args})"
-                )
+                sg_obj = blueprint.subgraphs.get(str(node.params.get("subgraph", ""))) if blueprint else None
+                has_vr = bool(sg_obj and any(n.type == "Attention" and bool(n.params.get("value_residual", False)) for n in sg_obj.nodes))
+
+                if has_vr:
+                    lines.append(f"_anchors_{snid} = [None] * {inner_layers}")
+                    if inner_layers > 1:
+                        step_lines = [
+                            f"for _i, _blk in enumerate(self.{snid}):",
+                            f"    v_{snid}_out, _v_i = _blk({call_args}, v_anchor=_anchors_{snid}[_i])",
+                            f"    if _t == 0: _anchors_{snid}[_i] = _v_i",
+                        ]
+                    else:
+                        step_lines = [
+                            f"v_{snid}_out, _v_i = self.{snid}({call_args}, v_anchor=_anchors_{snid}[0])",
+                            f"if _t == 0: _anchors_{snid}[0] = _v_i",
+                        ]
+                else:
+                    step_lines = (
+                        [f"for _blk in self.{snid}:", f"    v_{snid}_out = _blk({call_args})"]
+                        if inner_layers > 1
+                        else [f"v_{snid}_out = self.{snid}({call_args})"]
+                    )
+                if use_loop_norm:
+                    step_lines.append(f"v_{snid}_out = self.{snid}_loop_norm(v_{snid}_out)")
 
                 if bptt_steps > 0:
                     lines.append(f"_no_grad_loops_{snid} = max(0, _n_loops_{snid} - {bptt_steps})")
+                    lines.append(f"_t = 0")
                     lines.append(f"if _no_grad_loops_{snid} > 0:")
                     lines.append(f"    with torch.no_grad():")
                     lines.append(f"        for _ in range(_no_grad_loops_{snid}):")
-                    for sl in step_call.splitlines():
+                    for sl in step_lines:
                         lines.append(f"            {sl}")
+                    lines.append(f"            _t += 1")
                     lines.append(f"for _ in range(_n_loops_{snid} - _no_grad_loops_{snid}):")
-                    for sl in step_call.splitlines():
+                    for sl in step_lines:
                         lines.append(f"    {sl}")
+                    lines.append(f"    _t += 1")
                 else:
-                    lines.append(f"for _ in range(_n_loops_{snid}):")
-                    for sl in step_call.splitlines():
+                    lines.append(f"for _t in range(_n_loops_{snid}):")
+                    for sl in step_lines:
                         lines.append(f"    {sl}")
             else:
                 lines.append(f"for _block in self.{snid}:")
@@ -808,15 +844,22 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
         sg_nodes = {n.id: n for n in sg.nodes}
         order = dag.subgraph_orders.get(sg_id, [n.id for n in sg.nodes])
         init_lines = [f"        {_emit_module_init(sg_nodes[nid], blueprint)}" for nid in order]
+        has_vr = any(n.type == "Attention" and bool(n.params.get("value_residual", False)) for n in sg.nodes)
         in_args = ", ".join(f"{_safe_ident(p)}: torch.Tensor" for p in sg.inputs)
+        if has_vr:
+            in_args += ", v_anchor: torch.Tensor | None = None"
         fwd_lines = _emit_forward_lines(sg.nodes, sg.edges, order, sg.inputs, sg.outputs, blueprint)
+        if has_vr:
+            last_ret = fwd_lines[-1]
+            if last_ret.startswith("return "):
+                fwd_lines[-1] = f"return {last_ret[7:]}, _v_out"
         fwd_block = "\n".join(f"        {ln}" for ln in fwd_lines)
         sections.append(
             f"class {cls_name}(nn.Module):\n"
             f"    def __init__(self) -> None:\n"
             f"        super().__init__()\n"
             + "\n".join(init_lines)
-            + f"\n\n    def forward(self, {in_args}) -> torch.Tensor:\n"
+            + f"\n\n    def forward(self, {in_args}):\n"
             + fwd_block
             + "\n"
         )
@@ -857,7 +900,6 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
     logits_var = fwd_lines[ret_idx].replace("return ", "")
     fwd_lines = fwd_lines[:ret_idx] + [f"logits = {logits_var}"] + fwd_lines[ret_idx + 1 :]
     fwd_lines.insert(0, "_AUX_LOSSES.clear()")
-    fwd_lines.insert(1, "for _m in self.modules():\n            if isinstance(_m, Attention): _m._v_anchor = None")
     fwd_lines.append("if labels is None:")
     fwd_lines.append("    return logits")
     fwd_lines.append("shift_logits = logits[:, :-1, :].contiguous()")
