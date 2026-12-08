@@ -127,16 +127,16 @@ class Attention(nn.Module):
                 v = v + self.lam_v * _VR_SLOT[0]
 
         if self.rope is not None:
-            cos, sin = self.rope(seq_len, x.device, x.dtype)
-            q = (q * cos) + (_rotate_half(q) * sin)
-            k = (k * cos[:, :, :kv_len, :]) + (_rotate_half(k) * sin[:, :, :kv_len, :])
-
-        if self.n_rep > 1:
-            k = k.repeat_interleave(self.n_rep, dim=1)
-            v = v.repeat_interleave(self.n_rep, dim=1)
+            cos, sin = self.rope(seq_len, x.device)
+            qf, kf = q.float(), k.float()
+            q = ((qf * cos) + (_rotate_half(qf) * sin)).to(x.dtype)
+            k = ((kf * cos[:, :, :kv_len, :]) + (_rotate_half(kf) * sin[:, :, :kv_len, :])).to(x.dtype)
 
         if self.attn_softcap > 0:
             # Gemma-2 style logit soft-capping: tanh(score/cap)*cap keeps logits bounded.
+            if self.n_rep > 1:
+                k = k.repeat_interleave(self.n_rep, dim=1)
+                v = v.repeat_interleave(self.n_rep, dim=1)
             cap = self.attn_softcap
             scores = torch.matmul(q, k.transpose(-1, -2)) / math.sqrt(self.head_dim)
             scores = cap * torch.tanh(scores / cap)
@@ -149,9 +149,21 @@ class Attention(nn.Module):
             # Cross-attention over an independent sequence axis: apply an explicit causal mask
             # instead of silently attending to future positions.
             attn_mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=x.device).tril()
-            out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+            try:
+                out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, enable_gqa=(self.n_rep > 1))
+            except TypeError:
+                if self.n_rep > 1:
+                    k = k.repeat_interleave(self.n_rep, dim=1)
+                    v = v.repeat_interleave(self.n_rep, dim=1)
+                out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
         else:
-            out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal"))
+            try:
+                out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal"), enable_gqa=(self.n_rep > 1))
+            except TypeError:
+                if self.n_rep > 1:
+                    k = k.repeat_interleave(self.n_rep, dim=1)
+                    v = v.repeat_interleave(self.n_rep, dim=1)
+                out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal"))
         out = out.transpose(1, 2).contiguous().view(bsz, seq_len, self.dim)
         return self.o_proj(out)
 
