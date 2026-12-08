@@ -615,10 +615,37 @@ def _emit_forward_lines(
             extra_args = [src_expr_by_target.get(f"{nid}:{p}", "x") for p in in_ports[1:]]
             call_args = ", ".join([f"v_{snid}_out", *extra_args])
             times = int(node.params.get("times", 1))
+            bptt_steps = int(node.params.get("bptt_steps", 0))
+            dynamic_t = bool(node.params.get("dynamic_t", False))
+            t_mean = float(node.params.get("t_mean", float(times)))
+            t_min = int(node.params.get("t_min", 1))
+            t_max = int(node.params.get("t_max", max(times, 8)))
+
             lines.append(f"v_{snid}_out = {src_expr_by_target.get(f'{nid}:{first}', 'x')}")
             if bool(node.params.get("share_weights", False)):
-                lines.append(f"for _ in range({times}):")
-                lines.append(f"    v_{snid}_out = self.{snid}({call_args})")
+                if dynamic_t:
+                    lines.append(f"if num_loops is not None:")
+                    lines.append(f"    _n_loops_{snid} = int(num_loops)")
+                    lines.append(f"elif self.training:")
+                    lines.append(
+                        f"    _n_loops_{snid} = int(torch.poisson(torch.tensor({t_mean}, device=v_{snid}_out.device)).clamp({t_min}, {t_max}).item())"
+                    )
+                    lines.append(f"else:")
+                    lines.append(f"    _n_loops_{snid} = {times}")
+                else:
+                    lines.append(f"_n_loops_{snid} = int(num_loops) if num_loops is not None else {times}")
+
+                if bptt_steps > 0:
+                    lines.append(f"_no_grad_loops_{snid} = max(0, _n_loops_{snid} - {bptt_steps})")
+                    lines.append(f"if _no_grad_loops_{snid} > 0:")
+                    lines.append(f"    with torch.no_grad():")
+                    lines.append(f"        for _ in range(_no_grad_loops_{snid}):")
+                    lines.append(f"            v_{snid}_out = self.{snid}({call_args})")
+                    lines.append(f"for _ in range(_n_loops_{snid} - _no_grad_loops_{snid}):")
+                    lines.append(f"    v_{snid}_out = self.{snid}({call_args})")
+                else:
+                    lines.append(f"for _ in range(_n_loops_{snid}):")
+                    lines.append(f"    v_{snid}_out = self.{snid}({call_args})")
             else:
                 lines.append(f"for _block in self.{snid}:")
                 lines.append(f"    v_{snid}_out = _block({call_args})")
@@ -848,7 +875,7 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
         + "        for m in self.modules():\n"
         + "            if isinstance(m, RotaryEmbedding):\n"
         + "                m.set_base(base)\n"
-        + f"\n    def forward(self, {in_param}: torch.Tensor, labels: torch.Tensor | None = None):\n"
+        + f"\n    def forward(self, {in_param}: torch.Tensor, labels: torch.Tensor | None = None, num_loops: int | None = None):\n"
         + fwd_block
         + "\n"
     )
