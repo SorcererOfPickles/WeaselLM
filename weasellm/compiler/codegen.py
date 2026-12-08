@@ -446,10 +446,15 @@ class SDPA_Core(nn.Module):
 
 
 class Scan_Core(nn.Module):
-    def __init__(self, mode: str = "linear_decay", chunk_size: int = 64) -> None:
+    def __init__(self, mode: str = "linear_decay", chunk_size: int = 8, decay_min: float = 1e-4) -> None:
         super().__init__()
         self.mode = mode
         self.chunk_size = chunk_size
+        self.decay_min = float(decay_min)
+        assert self.chunk_size * abs(math.log(self.decay_min)) < 80, (
+            f"块内 log 累积 {self.chunk_size * abs(math.log(self.decay_min)):.1f} "
+            f"会超出 fp32 的 e^88 上限，请改小 chunk_size 或抬高 decay_min"
+        )
 
     def forward(self, u: torch.Tensor, decay: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         # Chunkwise fp32 causal linear scan: prevents exp(-log_d) overflow in fp16 at 8K+
@@ -458,7 +463,7 @@ class Scan_Core(nn.Module):
         rem = seq_len % cs
         pad = (cs - rem) % cs
         u_f = u.float()
-        d_f = torch.sigmoid(decay.float()).clamp(1e-4, 1.0 - 1e-4)
+        d_f = torch.sigmoid(decay.float()).clamp(self.decay_min, 1.0 - self.decay_min)
         if pad > 0:
             u_f = F.pad(u_f, (0, 0, 0, pad))
             d_f = F.pad(d_f, (0, 0, 0, pad), value=1.0)
