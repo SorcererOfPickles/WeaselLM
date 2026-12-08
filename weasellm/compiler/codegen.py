@@ -73,6 +73,8 @@ class Attention(nn.Module):
         value_residual: bool = False,
         lambda_init: float = 1.0,
         attn_softcap: float = 0.0,
+        qk_norm: bool = False,
+        rope_base: float = 10000.0,
     ) -> None:
         super().__init__()
         self.dim = dim
@@ -90,7 +92,9 @@ class Attention(nn.Module):
         self.v_proj = nn.Linear(dim, n_kv_heads * self.head_dim, bias=False)
         self.o_proj = nn.Linear(n_heads * self.head_dim, dim, bias=False)
         self.o_proj._is_residual_proj = True
-        self.rope = RotaryEmbedding(self.head_dim, max_seq_len=max_seq_len) if rope_mode == "self" else None
+        self.q_norm = RMSNorm(self.head_dim) if qk_norm else None
+        self.k_norm = RMSNorm(self.head_dim) if qk_norm else None
+        self.rope = RotaryEmbedding(self.head_dim, max_seq_len=max_seq_len, base=rope_base) if rope_mode == "self" else None
         if value_residual:
             self.lam_v = nn.Parameter(torch.tensor(float(lambda_init)))
 
@@ -102,6 +106,10 @@ class Attention(nn.Module):
         q = self.q_proj(x).view(bsz, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
         k = self.k_proj(kv_in).view(bsz, kv_len, self.n_kv_heads, self.head_dim).transpose(1, 2)
         v = self.v_proj(kv_in).view(bsz, kv_len, self.n_kv_heads, self.head_dim).transpose(1, 2)
+
+        if self.q_norm is not None and self.k_norm is not None:
+            q = self.q_norm(q)
+            k = self.k_norm(k)
 
         # Value residual (ResFormer): V_l = V_l + lambda * V_1.
         # Self-attention only: cross-attention values live on another sequence axis and
@@ -448,7 +456,9 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
             f"rope_mode={p.get('rope_mode', 'self')!r}, mask_type={p.get('mask_type', 'causal')!r}, "
             f"value_residual={bool(p.get('value_residual', False))}, "
             f"lambda_init={float(p.get('lambda_init', 1.0))}, "
-            f"attn_softcap={float(p.get('attn_softcap', 0.0))})"
+            f"attn_softcap={float(p.get('attn_softcap', 0.0))}, "
+            f"qk_norm={bool(p.get('qk_norm', False))}, "
+            f"rope_base={float(p.get('rope_base', 10000.0))})"
         )
     if node.type == "SwiGLU":
         return f"self.{nid} = SwiGLU(dim={int(p['dim'])}, mult={float(p.get('mult', 2.6667))})"
