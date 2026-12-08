@@ -626,7 +626,7 @@ def _emit_forward_lines(
                 if dynamic_t:
                     lines.append(f"if num_loops is not None:")
                     lines.append(f"    _n_loops_{snid} = int(num_loops)")
-                    lines.append(f"elif self.training:")
+                    lines.append(f"elif self.training and v_{snid}_out.device.type != 'meta':")
                     lines.append(
                         f"    _n_loops_{snid} = int(torch.poisson(torch.tensor({t_mean}, device=v_{snid}_out.device)).clamp({t_min}, {t_max}).item())"
                     )
