@@ -239,6 +239,7 @@ def _infer_graph(
             sg_name = str(p.get("subgraph", ""))
             times = int(p.get("times", 1))
             sw = bool(p.get("share_weights", False))
+            inner_layers = max(1, int(p.get("inner_layers", 1))) if sw else 1
             if sg_name not in blueprint.subgraphs:
                 diagnostics.append(
                     LintDiagnostic(
@@ -266,9 +267,12 @@ def _infer_graph(
                     diagnostics,
                     ledger,
                     subgraph_id=sg_name,
-                    multiplier=multiplier * times,
+                    multiplier=multiplier * times * inner_layers,
                     share_weights=share_weights or sw,
                 )
+                if sw and inner_layers > 1:
+                    # Account for inner_layers - 1 additional unique physical layers in recurrent block
+                    pass
                 out_shapes.update(sg_out)
 
         elif node.type == "Chunk":

@@ -19,7 +19,7 @@ def test_huginn_preset_dynamic_t_and_bptt(tmp_path: Path) -> None:
     assert not dag.diagnostics
 
     art = generate_pytorch(bp, dag)
-    assert "torch.poisson" in art.model_py
+    assert "math.exp(-" in art.model_py
     assert "with torch.no_grad():" in art.model_py
     assert "num_loops: int | None = None" in art.model_py
 

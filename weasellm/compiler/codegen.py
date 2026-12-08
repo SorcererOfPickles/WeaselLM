@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import random
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -102,6 +103,7 @@ class Attention(nn.Module):
         self.q_norm = RMSNorm(self.head_dim) if qk_norm else None
         self.k_norm = RMSNorm(self.head_dim) if qk_norm else None
         self.rope = RotaryEmbedding(self.head_dim, max_seq_len=max_seq_len, base=rope_base) if rope_mode == "self" else None
+        self._v_anchor: torch.Tensor | None = None
         if value_residual:
             self.lam_v = nn.Parameter(torch.tensor(float(lambda_init)))
 
@@ -118,14 +120,12 @@ class Attention(nn.Module):
             q = self.q_norm(q)
             k = self.k_norm(k)
 
-        # Value residual (ResFormer): V_l = V_l + lambda * V_1.
-        # Self-attention only: cross-attention values live on another sequence axis and
-        # must not be mixed with (or clobber) the self-attention slot.
+        # Value residual (ResFormer): per-layer cross-loop anchor (stores loop-1 V, adds on loops 2..T)
         if self.value_residual and kv is None:
-            if _VR_SLOT[0] is None or _VR_SLOT[0].shape != v.shape:
-                _VR_SLOT[0] = v
+            if self._v_anchor is None or self._v_anchor.shape != v.shape:
+                self._v_anchor = v
             else:
-                v = v + self.lam_v * _VR_SLOT[0]
+                v = v + self.lam_v * self._v_anchor
 
         if self.rope is not None:
             cos, sin = self.rope(seq_len, x.device)
@@ -512,6 +512,7 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
         sg_name = str(p.get("subgraph", ""))
         cls_name = f"Subgraph_{_camel_case(sg_name)}"
         times = int(p.get("times", 1))
+        inner_layers = max(1, int(p.get("inner_layers", 1)))
         mod_cap = float(p.get("mod_capacity", 1.0))
         dim = int(blueprint.global_config.d_model)
 
@@ -519,6 +520,8 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
             return f"MoDWrapper({expr}, {dim}, {mod_cap})" if mod_cap < 1.0 else expr
 
         if bool(p.get("share_weights", False)):
+            if inner_layers > 1:
+                return f"self.{nid} = nn.ModuleList([{_wrap(cls_name + '()')} for _ in range({inner_layers})])"
             return f"self.{nid} = {_wrap(cls_name + '()')}"
         return f"self.{nid} = nn.ModuleList([{_wrap(cls_name + '()')} for _ in range({times})])"
     if node.type == "SDPA_Core":
@@ -622,30 +625,43 @@ def _emit_forward_lines(
             t_max = int(node.params.get("t_max", max(times, 8)))
 
             lines.append(f"v_{snid}_out = {src_expr_by_target.get(f'{nid}:{first}', 'x')}")
+            inner_layers = max(1, int(node.params.get("inner_layers", 1)))
             if bool(node.params.get("share_weights", False)):
                 if dynamic_t:
                     lines.append(f"if num_loops is not None:")
                     lines.append(f"    _n_loops_{snid} = int(num_loops)")
-                    lines.append(f"elif self.training and v_{snid}_out.device.type != 'meta':")
-                    lines.append(
-                        f"    _n_loops_{snid} = int(torch.poisson(torch.tensor({t_mean}, device=v_{snid}_out.device)).clamp({t_min}, {t_max}).item())"
-                    )
+                    lines.append(f"elif self.training:")
+                    # Pure-Python Knuth Poisson sampler on CPU (zero CUDA device sync)
+                    lines.append(f"    _L, _k, _p = math.exp(-{t_mean}), 0, 1.0")
+                    lines.append(f"    while _p > _L:")
+                    lines.append(f"        _k += 1")
+                    lines.append(f"        _p *= random.random()")
+                    lines.append(f"    _n_loops_{snid} = max({t_min}, min({t_max}, _k - 1))")
                     lines.append(f"else:")
                     lines.append(f"    _n_loops_{snid} = {times}")
                 else:
                     lines.append(f"_n_loops_{snid} = int(num_loops) if num_loops is not None else {times}")
+
+                step_call = (
+                    f"for _blk in self.{snid}:\n        v_{snid}_out = _blk({call_args})"
+                    if inner_layers > 1
+                    else f"v_{snid}_out = self.{snid}({call_args})"
+                )
 
                 if bptt_steps > 0:
                     lines.append(f"_no_grad_loops_{snid} = max(0, _n_loops_{snid} - {bptt_steps})")
                     lines.append(f"if _no_grad_loops_{snid} > 0:")
                     lines.append(f"    with torch.no_grad():")
                     lines.append(f"        for _ in range(_no_grad_loops_{snid}):")
-                    lines.append(f"            v_{snid}_out = self.{snid}({call_args})")
+                    for sl in step_call.splitlines():
+                        lines.append(f"            {sl}")
                     lines.append(f"for _ in range(_n_loops_{snid} - _no_grad_loops_{snid}):")
-                    lines.append(f"    v_{snid}_out = self.{snid}({call_args})")
+                    for sl in step_call.splitlines():
+                        lines.append(f"    {sl}")
                 else:
                     lines.append(f"for _ in range(_n_loops_{snid}):")
-                    lines.append(f"    v_{snid}_out = self.{snid}({call_args})")
+                    for sl in step_call.splitlines():
+                        lines.append(f"    {sl}")
             else:
                 lines.append(f"for _block in self.{snid}:")
                 lines.append(f"    v_{snid}_out = _block({call_args})")
@@ -841,7 +857,7 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
     logits_var = fwd_lines[ret_idx].replace("return ", "")
     fwd_lines = fwd_lines[:ret_idx] + [f"logits = {logits_var}"] + fwd_lines[ret_idx + 1 :]
     fwd_lines.insert(0, "_AUX_LOSSES.clear()")
-    fwd_lines.insert(1, "_VR_SLOT[0] = None")
+    fwd_lines.insert(1, "for _m in self.modules():\n            if isinstance(_m, Attention): _m._v_anchor = None")
     fwd_lines.append("if labels is None:")
     fwd_lines.append("    return logits")
     fwd_lines.append("shift_logits = logits[:, :-1, :].contiguous()")

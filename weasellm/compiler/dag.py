@@ -113,15 +113,19 @@ def _count_residual_layers(
             sg_id = str(node.params.get("subgraph", ""))
             times_raw = node.params.get("times", 1)
             times = int(times_raw) if isinstance(times_raw, (int, float)) and not isinstance(times_raw, bool) else 1
+            inner_layers_raw = node.params.get("inner_layers", 1)
+            inner_layers = int(inner_layers_raw) if isinstance(inner_layers_raw, (int, float)) and not isinstance(inner_layers_raw, bool) else 1
+            # For weight-shared loops, physical unique depth is inner_layers (not loop count T)
+            phys_count = max(1, inner_layers) if bool(node.params.get("share_weights", False)) else times
             if sg_id in blueprint.subgraphs and sg_id not in visited:
                 inner = _count_residual_layers(
                     blueprint.subgraphs[sg_id].nodes,
                     blueprint,
                     visited | {sg_id},
                 )
-                total += times * max(1, inner)
+                total += phys_count * max(1, inner)
             else:
-                total += times
+                total += phys_count
     return total
 
 
