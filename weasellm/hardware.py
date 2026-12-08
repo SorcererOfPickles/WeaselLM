@@ -19,6 +19,15 @@ class ProfileSpec:
 
 
 PROFILE_SPECS: dict[str, ProfileSpec] = {
+    "sm120_blackwell": ProfileSpec(
+        id="sm120_blackwell",
+        label_zh="RTX 50 系 / Blackwell (sm_120)",
+        label_en="RTX 50xx / Blackwell (sm_120)",
+        dtype="bf16",
+        use_enable_gqa=True,
+        note_zh="支持 bf16 / fp8 与原生 Flash/GQA",
+        note_en="Supports bf16/fp8 and native Flash/GQA",
+    ),
     "sm89_ada": ProfileSpec(
         id="sm89_ada",
         label_zh="RTX 40 系 / Ada (sm_89)",
@@ -80,6 +89,7 @@ _ORDERED_CUDA_CAPS = [
     (7.5, "sm75_turing"),
     (8.0, "sm80_ampere"),
     (8.9, "sm89_ada"),
+    (12.0, "sm120_blackwell"),
 ]
 
 

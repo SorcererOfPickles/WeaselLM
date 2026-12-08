@@ -93,6 +93,7 @@ class ProxyScaleConfig(BaseModel):
 
 TargetProfile = Literal[
     "auto",
+    "sm120_blackwell",
     "sm89_ada",
     "sm80_ampere",
     "sm75_turing",

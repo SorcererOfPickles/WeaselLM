@@ -12,7 +12,7 @@ from weasellm.presets import build_llama_preset
 
 
 def test_hardware_profiles_cover_consumer_and_volta() -> None:
-    for pid in ("sm89_ada", "sm80_ampere", "sm75_turing", "sm70_volta", "mps_apple", "cpu"):
+    for pid in ("sm120_blackwell", "sm89_ada", "sm80_ampere", "sm75_turing", "sm70_volta", "mps_apple", "cpu"):
         assert pid in PROFILE_SPECS
     assert resolve_profile("sm70_volta").dtype == "fp16"
     assert resolve_profile("sm70_volta").use_enable_gqa is False
