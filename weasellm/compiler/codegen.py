@@ -83,6 +83,7 @@ class Attention(nn.Module):
         attn_softcap: float = 0.0,
         qk_norm: bool = False,
         rope_base: float = 10000.0,
+        use_enable_gqa: bool = False,
     ) -> None:
         super().__init__()
         self.dim = dim
@@ -94,6 +95,7 @@ class Attention(nn.Module):
         self.mask_type = mask_type
         self.value_residual = value_residual
         self.attn_softcap = attn_softcap
+        self.use_enable_gqa = use_enable_gqa
 
         self.q_proj = nn.Linear(dim, n_heads * self.head_dim, bias=False)
         self.k_proj = nn.Linear(dim, n_kv_heads * self.head_dim, bias=False)
@@ -138,12 +140,11 @@ class Attention(nn.Module):
             q = ((qf * cos) + (_rotate_half(qf) * sin)).to(x.dtype)
             k = ((kf * cos[:, :, :kv_len, :]) + (_rotate_half(kf) * sin[:, :, :kv_len, :])).to(x.dtype)
 
-        if self.n_rep > 1:
-            k = k.repeat_interleave(self.n_rep, dim=1)
-            v = v.repeat_interleave(self.n_rep, dim=1)
-
         if self.attn_softcap > 0:
             # Gemma-2 style logit soft-capping: tanh(score/cap)*cap keeps logits bounded.
+            if self.n_rep > 1:
+                k = k.repeat_interleave(self.n_rep, dim=1)
+                v = v.repeat_interleave(self.n_rep, dim=1)
             cap = self.attn_softcap
             scores = torch.matmul(q, k.transpose(-1, -2)) / math.sqrt(self.head_dim)
             scores = cap * torch.tanh(scores / cap)
@@ -152,13 +153,30 @@ class Attention(nn.Module):
                 scores = scores.masked_fill(~mask, float("-inf"))
             probs = torch.softmax(scores, dim=-1)
             out = torch.matmul(probs, v)
-        elif self.mask_type == "causal" and kv is not None and kv_len != seq_len:
-            # Cross-attention over an independent sequence axis: apply an explicit causal mask
-            # instead of silently attending to future positions.
-            attn_mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=x.device).tril()
-            out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+        elif self.use_enable_gqa and self.n_rep > 1:
+            try:
+                if self.mask_type == "causal" and kv is not None and kv_len != seq_len:
+                    attn_mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=x.device).tril()
+                    out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, enable_gqa=True)
+                else:
+                    out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal"), enable_gqa=True)
+            except TypeError:
+                k = k.repeat_interleave(self.n_rep, dim=1)
+                v = v.repeat_interleave(self.n_rep, dim=1)
+                if self.mask_type == "causal" and kv is not None and kv_len != seq_len:
+                    attn_mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=x.device).tril()
+                    out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+                else:
+                    out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal"))
         else:
-            out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal"))
+            if self.n_rep > 1:
+                k = k.repeat_interleave(self.n_rep, dim=1)
+                v = v.repeat_interleave(self.n_rep, dim=1)
+            if self.mask_type == "causal" and kv is not None and kv_len != seq_len:
+                attn_mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=x.device).tril()
+                out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+            else:
+                out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal"))
         out = out.transpose(1, 2).contiguous().view(bsz, seq_len, self.dim)
         res = self.o_proj(out)
         if return_v:
@@ -285,13 +303,23 @@ class MoE(nn.Module):
             # Shape-only path: data-dependent index selection cannot run on meta tensors.
             out = x_flat
         else:
-            for k_idx in range(self.top_k):
-                expert_ids = topk_idx[:, k_idx]
-                weights = topk_probs[:, k_idx].unsqueeze(-1)
-                for e_id in range(self.num_experts):
-                    mask = expert_ids == e_id
-                    if mask.any():
-                        out[mask] = out[mask] + weights[mask] * self.experts[e_id](x_flat[mask])
+            # Grouped dispatch via argsort + bincount (avoids per-k boolean mask scans)
+            flat_exp = topk_idx.reshape(-1)
+            flat_w = topk_probs.reshape(-1, 1)
+            flat_tok = torch.arange(x_flat.shape[0], device=x_flat.device).repeat_interleave(self.top_k)
+            order = torch.argsort(flat_exp, stable=True)
+            sorted_exp = flat_exp[order]
+            sorted_tok = flat_tok[order]
+            sorted_w = flat_w[order]
+            counts = torch.bincount(sorted_exp, minlength=self.num_experts).tolist()
+            offset = 0
+            for e_id, cnt in enumerate(counts):
+                if cnt > 0:
+                    tok_idx = sorted_tok[offset : offset + cnt]
+                    w_slice = sorted_w[offset : offset + cnt]
+                    e_out = self.experts[e_id](x_flat[tok_idx]) * w_slice
+                    out.index_add_(0, tok_idx, e_out)
+                    offset += cnt
 
         if self.shared_expert is not None:
             shared = self.shared_expert(x_flat)
@@ -418,15 +446,33 @@ class SDPA_Core(nn.Module):
 
 
 class Scan_Core(nn.Module):
-    def __init__(self, mode: str = "linear_decay") -> None:
+    def __init__(self, mode: str = "linear_decay", chunk_size: int = 64) -> None:
         super().__init__()
         self.mode = mode
+        self.chunk_size = chunk_size
 
     def forward(self, u: torch.Tensor, decay: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        # Pure PyTorch cumsum-based causal linear scan (no Python token loop)
-        d = torch.sigmoid(decay).clamp(1e-4, 1.0 - 1e-4)
-        log_d = torch.log(d).cumsum(dim=1)
-        out = torch.exp(log_d) * (u * torch.exp(-log_d)).cumsum(dim=1)
+        # Chunkwise fp32 causal linear scan: prevents exp(-log_d) overflow in fp16 at 8K+
+        bsz, seq_len, dim = u.shape
+        cs = self.chunk_size
+        rem = seq_len % cs
+        pad = (cs - rem) % cs
+        u_f = u.float()
+        d_f = torch.sigmoid(decay.float()).clamp(1e-4, 1.0 - 1e-4)
+        if pad > 0:
+            u_f = F.pad(u_f, (0, 0, 0, pad))
+            d_f = F.pad(d_f, (0, 0, 0, pad), value=1.0)
+        n_chunks = u_f.shape[1] // cs
+        u_c = u_f.view(bsz, n_chunks, cs, dim)
+        log_d = torch.log(d_f.view(bsz, n_chunks, cs, dim)).cumsum(dim=2)
+        local = torch.exp(log_d) * (u_c * torch.exp(-log_d)).cumsum(dim=2)
+        outs = []
+        state = torch.zeros((bsz, 1, dim), device=u.device, dtype=torch.float32)
+        for ci in range(n_chunks):
+            chunk_out = local[:, ci] + state * torch.exp(log_d[:, ci])
+            outs.append(chunk_out)
+            state = chunk_out[:, -1:, :]
+        out = torch.cat(outs, dim=1)[:, :seq_len, :].to(u.dtype)
         return out, out[:, -1:, :]
 
 
@@ -467,6 +513,7 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
     if node.type == "RMSNorm":
         return f"self.{nid} = RMSNorm({int(p['dim'])}, eps={float(p.get('eps', 1e-6))})"
     if node.type == "Attention":
+        prof = resolve_profile(blueprint.global_config.target_profile)
         return (
             f"self.{nid} = Attention(dim={int(p['dim'])}, n_heads={int(p['n_heads'])}, "
             f"n_kv_heads={int(p['n_kv_heads'])}, max_seq_len={max_seq}, "
@@ -475,7 +522,8 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
             f"lambda_init={float(p.get('lambda_init', 1.0))}, "
             f"attn_softcap={float(p.get('attn_softcap', 0.0))}, "
             f"qk_norm={bool(p.get('qk_norm', False))}, "
-            f"rope_base={float(p.get('rope_base', 10000.0))})"
+            f"rope_base={float(p.get('rope_base', 10000.0))}, "
+            f"use_enable_gqa={prof.use_enable_gqa})"
         )
     if node.type == "SwiGLU":
         return f"self.{nid} = SwiGLU(dim={int(p['dim'])}, mult={float(p.get('mult', 2.6667))})"
