@@ -27,7 +27,7 @@ def test_looped_preset_shared_weights() -> None:
 
     art = generate_pytorch(res.blueprint, dag)
     ast.parse(art.model_py)
-    assert "for _ in range(16):" in art.model_py
+    assert "_n_loops_layers = int(num_loops) if num_loops is not None else 16" in art.model_py
 
 
 def test_photon_preset_chunk_unchunk_and_cross_attn() -> None:
