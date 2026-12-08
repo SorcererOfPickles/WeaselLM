@@ -469,9 +469,12 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
             f"bias={bool(p.get('bias', False))})"
         )
     if node.type == "MTP":
+        w = float(p.get("weight", 0.0))
+        if w <= 0.0:
+            return f"# {nid} (MTP disabled: weight=0.0)"
         return (
             f"self.{nid} = MTPHeads(dim={int(p['dim'])}, vocab_size={int(p['vocab_size'])}, "
-            f"num_extra={int(p.get('num_extra_heads', 2))}, weight={float(p.get('weight', 0.3))})"
+            f"num_extra={int(p.get('num_extra_heads', 2))}, weight={w})"
         )
     if node.type == "Add":
         return f"self.{nid} = AddComb(mode={str(p.get('mode', 'add'))!r})"
@@ -613,8 +616,9 @@ def _emit_forward_lines(
         elif node.type == "MTP":
             arg = src_expr_by_target[f"{nid}:x"]
             lines.append(f"v_{snid}_out = {arg}")
-            lines.append("if labels is not None:")
-            lines.append(f"    _AUX_LOSSES.append(self.{snid}({arg}, labels))")
+            if float(node.params.get("weight", 0.0)) > 0.0:
+                lines.append("if labels is not None:")
+                lines.append(f"    _AUX_LOSSES.append(self.{snid}({arg}, labels))")
         elif node.type == "SDPA_Core":
             q_a = src_expr_by_target[f"{nid}:q"]
             k_a = src_expr_by_target[f"{nid}:k"]
