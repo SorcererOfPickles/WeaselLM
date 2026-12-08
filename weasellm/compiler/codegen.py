@@ -776,7 +776,10 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
 
     # Weight tying
     tie_lines: list[str] = []
-    mtp_nodes = [n for n in root_nodes.values() if n.type == "MTP"]
+    mtp_nodes = [
+        n for n in root_nodes.values()
+        if n.type == "MTP" and float(n.params.get("weight", 0.0)) > 0.0
+    ]
     embed_nodes = [n for n in root_nodes.values() if n.type == "TokenEmbedding"]
     if mtp_nodes and embed_nodes:
         # DeepSeek-V3 style: MTP heads share the output embedding instead of adding new parameters.
