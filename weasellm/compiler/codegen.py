@@ -47,17 +47,23 @@ def _rotate_half(x: torch.Tensor) -> torch.Tensor:
 class RotaryEmbedding(nn.Module):
     def __init__(self, head_dim: int, max_seq_len: int = 4096, base: float = 10000.0) -> None:
         super().__init__()
-        inv_freq = 1.0 / (base ** (torch.arange(0, head_dim, 2).float() / head_dim))
+        self.head_dim = head_dim
+        self.max_seq_len = max_seq_len
+        self.set_base(base)
+
+    def set_base(self, base: float) -> None:
+        dev = self.inv_freq.device if hasattr(self, "inv_freq") else torch.device("cpu")
+        inv_freq = 1.0 / (float(base) ** (torch.arange(0, self.head_dim, 2, device=dev).float() / self.head_dim))
         self.register_buffer("inv_freq", inv_freq, persistent=False)
-        t = torch.arange(max_seq_len, dtype=inv_freq.dtype)
+        t = torch.arange(self.max_seq_len, device=dev, dtype=torch.float32)
         freqs = torch.outer(t, inv_freq)
         emb = torch.cat((freqs, freqs), dim=-1)
         self.register_buffer("cos_cached", emb.cos(), persistent=False)
         self.register_buffer("sin_cached", emb.sin(), persistent=False)
 
-    def forward(self, seq_len: int, device: torch.device, dtype: torch.dtype) -> tuple[torch.Tensor, torch.Tensor]:
-        cos = self.cos_cached[:seq_len].to(device=device, dtype=dtype)
-        sin = self.sin_cached[:seq_len].to(device=device, dtype=dtype)
+    def forward(self, seq_len: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        cos = self.cos_cached[:seq_len].to(device=device, dtype=torch.float32)
+        sin = self.sin_cached[:seq_len].to(device=device, dtype=torch.float32)
         return cos.unsqueeze(0).unsqueeze(0), sin.unsqueeze(0).unsqueeze(0)
 
 
@@ -835,6 +841,10 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
         + "                nn.init.zeros_(module.bias)\n"
         + "        elif isinstance(module, nn.Embedding):\n"
         + "            nn.init.normal_(module.weight, mean=0.0, std=0.02)\n"
+        + "\n    def set_rope_base(self, base: float) -> None:\n"
+        + "        for m in self.modules():\n"
+        + "            if isinstance(m, RotaryEmbedding):\n"
+        + "                m.set_base(base)\n"
         + f"\n    def forward(self, {in_param}: torch.Tensor, labels: torch.Tensor | None = None):\n"
         + fwd_block
         + "\n"
