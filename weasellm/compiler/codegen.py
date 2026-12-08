@@ -699,8 +699,16 @@ def _emit_forward_lines(
                     for sl in step_lines:
                         lines.append(f"    {sl}")
             else:
-                lines.append(f"for _block in self.{snid}:")
-                lines.append(f"    v_{snid}_out = _block({call_args})")
+                sg_obj = blueprint.subgraphs.get(str(node.params.get("subgraph", ""))) if blueprint else None
+                has_vr = bool(sg_obj and any(n.type == "Attention" and bool(n.params.get("value_residual", False)) for n in sg_obj.nodes))
+                if has_vr:
+                    lines.append(f"_anchor_{snid} = None")
+                    lines.append(f"for _i, _block in enumerate(self.{snid}):")
+                    lines.append(f"    v_{snid}_out, _v_i = _block({call_args}, v_anchor=_anchor_{snid})")
+                    lines.append(f"    if _i == 0: _anchor_{snid} = _v_i")
+                else:
+                    lines.append(f"for _block in self.{snid}:")
+                    lines.append(f"    v_{snid}_out = _block({call_args})")
         elif node.type == "MTP":
             arg = src_expr_by_target[f"{nid}:x"]
             lines.append(f"v_{snid}_out = {arg}")
