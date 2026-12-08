@@ -6,6 +6,7 @@ import json
 
 from weasellm.compiler.codegen import generate_pytorch
 from weasellm.compiler.dag import analyze_dag
+from weasellm.compiler.resolve import resolve_blueprint
 from weasellm.hardware import PROFILE_SPECS, detect_hardware_profile, resolve_profile
 from weasellm.presets import build_llama_preset
 
@@ -23,7 +24,8 @@ def test_hardware_profiles_cover_consumer_and_volta() -> None:
 def test_codegen_config_includes_resolved_profile() -> None:
     bp = build_llama_preset()
     bp.global_config.target_profile = "sm70_volta"
-    art = generate_pytorch(bp, analyze_dag(bp))
+    res = resolve_blueprint(bp).blueprint
+    art = generate_pytorch(res, analyze_dag(res))
     cfg = json.loads(art.config_json)
     assert cfg["resolved_profile"] == "sm70_volta"
     assert cfg["recommended_dtype"] == "fp16"
