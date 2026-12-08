@@ -392,9 +392,10 @@ class SDPA_Core(nn.Module):
                             head_dim,
                             max_seq_len=max(self.max_seq_len, seq_len, kv_len),
                         ).to(q.device)
-                    cos, sin = self._rope(max(seq_len, kv_len), q.device, q.dtype)
-                    q_h = (q_h * cos[:, :, :seq_len, :]) + (_rotate_half(q_h) * sin[:, :, :seq_len, :])
-                    k_h = (k_h * cos[:, :, :kv_len, :]) + (_rotate_half(k_h) * sin[:, :, :kv_len, :])
+                    cos, sin = self._rope(max(seq_len, kv_len), q.device)
+                    qf, kf = q_h.float(), k_h.float()
+                    q_h = ((qf * cos[:, :, :seq_len, :]) + (_rotate_half(qf) * sin[:, :, :seq_len, :])).to(q_h.dtype)
+                    k_h = ((kf * cos[:, :, :kv_len, :]) + (_rotate_half(kf) * sin[:, :, :kv_len, :])).to(k_h.dtype)
                 n_rep = self.n_heads // self.n_kv_heads
                 if n_rep > 1:
                     k_h = k_h.repeat_interleave(n_rep, dim=1)
