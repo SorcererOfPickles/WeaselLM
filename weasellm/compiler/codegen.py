@@ -258,7 +258,9 @@ class MoDWrapper(nn.Module):
         bsz, seq_len, dim = x.shape
         score = torch.sigmoid(self.router(x)).squeeze(-1)
         k = max(1, int(seq_len * self.capacity))
-        top_w, top_idx = torch.topk(score, k, dim=1, sorted=True)
+        top_w, top_idx = torch.topk(score, k, dim=1)
+        top_idx, order = torch.sort(top_idx, dim=1)  # restore causal token order
+        top_w = torch.gather(top_w, 1, order)
         idx_exp = top_idx.unsqueeze(-1).expand(-1, -1, dim)
         x_sel = torch.gather(x, 1, idx_exp)
         y_sel = self.inner(x_sel, *args)
