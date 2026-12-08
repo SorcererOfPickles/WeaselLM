@@ -702,10 +702,8 @@ def _emit_forward_lines(
                 sg_obj = blueprint.subgraphs.get(str(node.params.get("subgraph", ""))) if blueprint else None
                 has_vr = bool(sg_obj and any(n.type == "Attention" and bool(n.params.get("value_residual", False)) for n in sg_obj.nodes))
                 if has_vr:
-                    lines.append(f"_anchor_{snid} = None")
-                    lines.append(f"for _i, _block in enumerate(self.{snid}):")
-                    lines.append(f"    v_{snid}_out, _v_i = _block({call_args}, v_anchor=_anchor_{snid})")
-                    lines.append(f"    if _i == 0: _anchor_{snid} = _v_i")
+                    lines.append(f"for _block in self.{snid}:")
+                    lines.append(f"    v_{snid}_out, _ = _block({call_args})")
                 else:
                     lines.append(f"for _block in self.{snid}:")
                     lines.append(f"    v_{snid}_out = _block({call_args})")
@@ -855,6 +853,8 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
         has_vr = any(n.type == "Attention" and bool(n.params.get("value_residual", False)) for n in sg.nodes)
         in_args = ", ".join(f"{_safe_ident(p)}: torch.Tensor" for p in sg.inputs)
         if has_vr:
+            if "e" not in sg.inputs and len(sg.inputs) == 1:
+                in_args += ", e: torch.Tensor | None = None"
             in_args += ", v_anchor: torch.Tensor | None = None"
         fwd_lines = _emit_forward_lines(sg.nodes, sg.edges, order, sg.inputs, sg.outputs, blueprint)
         if has_vr:
