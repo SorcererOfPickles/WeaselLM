@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 
 from weasellm.compiler.dag import CompiledDAG, _kahn_sort
+from weasellm.hardware import resolve_profile
 from weasellm.schema import ArchBlueprint, EdgeDef, NodeDef
 
 
@@ -867,5 +868,10 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
     )
     sections.append(cli_footer)
 
-    config_json = json.dumps(blueprint.global_config.model_dump(), indent=2)
+    cfg_dict = blueprint.global_config.model_dump()
+    prof = resolve_profile(blueprint.global_config.target_profile)
+    cfg_dict["resolved_profile"] = prof.id
+    cfg_dict["recommended_dtype"] = prof.dtype
+    cfg_dict["use_enable_gqa"] = prof.use_enable_gqa
+    config_json = json.dumps(cfg_dict, indent=2)
     return GeneratedArtifacts(model_py="\n\n".join(sections), config_json=config_json)

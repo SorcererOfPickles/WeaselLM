@@ -91,6 +91,17 @@ class ProxyScaleConfig(BaseModel):
     baseline_match: Literal["active_body_params", "total_body_params"] = "active_body_params"
 
 
+TargetProfile = Literal[
+    "auto",
+    "sm89_ada",
+    "sm80_ampere",
+    "sm75_turing",
+    "sm70_volta",
+    "mps_apple",
+    "cpu",
+]
+
+
 class GlobalConfig(BaseModel):
     """Global variable pool ($var targets) and wind-tunnel defaults."""
 
@@ -101,6 +112,7 @@ class GlobalConfig(BaseModel):
     n_layers: int = 16
     max_seq_len: int = 4096
     aux_loss_coef: float = 0.01
+    target_profile: TargetProfile = "auto"
     proxy_scale: ProxyScaleConfig = Field(default_factory=ProxyScaleConfig)
 
 

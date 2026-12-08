@@ -6,6 +6,7 @@ from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
+from weasellm.hardware import PROFILE_SPECS, detect_hardware_profile, resolve_profile
 from weasellm.ui.canvas import get_selected_node_ids
 from weasellm.ui.i18n import is_en, t
 from weasellm.ui.state import AppState
@@ -90,6 +91,23 @@ def render_inspector_panel(
         _add_int_with_tip("n_kv_heads", "n_kv_heads", gc.n_kv_heads, 1, "KV 分组头数（GQA 省显存用，需整除 n_heads）")
         _add_int_with_tip("n_layers", "n_layers", gc.n_layers, 1, "主干网络重复堆叠的层数")
         _add_int_with_tip("vocab_size", "vocab_size", gc.vocab_size, 1000, "词表大小（决定嵌入层与输出头参数量）")
+
+    prof_ids = ["auto", *PROFILE_SPECS.keys()]
+    dpg.add_combo(
+        label="Target GPU" if is_en() else "目标硬件配置",
+        items=prof_ids,
+        default_value=gc.target_profile,
+        parent=parent_tag,
+        callback=lambda s, a: (setattr(gc, "target_profile", a), state.recompute(), on_change()),
+    )
+    resolved = resolve_profile(gc.target_profile)
+    _, hw_name = detect_hardware_profile()
+    hw_msg = (
+        f"  {resolved.label_en} | dtype={resolved.dtype}"
+        if is_en()
+        else f"  本机: {hw_name} -> 推荐 {resolved.dtype} ({resolved.note_zh})"
+    )
+    dpg.add_text(hw_msg, parent=parent_tag, wrap=340, color=(150, 215, 255))
     if not state.plain_mode:
         dpg.add_separator(parent=parent_tag)
         dpg.add_text(f"Proxy: vocab={ps.vocab_size}, d={ps.d_model}, ratio={ps.layer_ratio}", parent=parent_tag)
