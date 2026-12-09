@@ -51,11 +51,13 @@ class RotaryEmbedding(nn.Module):
         super().__init__()
         self.head_dim = head_dim
         self.max_seq_len = max_seq_len
+        self.base = float(base)
         self.set_base(base)
 
     def set_base(self, base: float) -> None:
+        self.base = float(base)
         dev = self.inv_freq.device if hasattr(self, "inv_freq") else torch.device("cpu")
-        inv_freq = 1.0 / (float(base) ** (torch.arange(0, self.head_dim, 2, device=dev).float() / self.head_dim))
+        inv_freq = 1.0 / (self.base ** (torch.arange(0, self.head_dim, 2, device=dev).float() / self.head_dim))
         self.register_buffer("inv_freq", inv_freq, persistent=False)
         t = torch.arange(self.max_seq_len, device=dev, dtype=torch.float32)
         freqs = torch.outer(t, inv_freq)
@@ -64,6 +66,9 @@ class RotaryEmbedding(nn.Module):
         self.register_buffer("sin_cached", emb.sin(), persistent=False)
 
     def forward(self, seq_len: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        if seq_len > self.max_seq_len:
+            self.max_seq_len = seq_len
+            self.set_base(self.base)
         cos = self.cos_cached[:seq_len].to(device=device, dtype=torch.float32)
         sin = self.sin_cached[:seq_len].to(device=device, dtype=torch.float32)
         return cos.unsqueeze(0).unsqueeze(0), sin.unsqueeze(0).unsqueeze(0)
