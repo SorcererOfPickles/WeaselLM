@@ -364,21 +364,39 @@ class Chunk(nn.Module):
 
 
 class Unchunk(nn.Module):
-    def __init__(self, chunk_size: int = 4, method: str = "linear_split", in_dim: int = 256, out_dim: int = 256) -> None:
+    def __init__(
+        self,
+        chunk_size: int = 4,
+        method: str = "linear_split",
+        in_dim: int = 256,
+        out_dim: int = 256,
+        intra_chunk_ar: bool = False,
+    ) -> None:
         super().__init__()
         self.chunk_size = chunk_size
         self.method = method
         self.out_dim = out_dim
+        self.intra_chunk_ar = intra_chunk_ar
         self.proj = nn.Linear(in_dim, out_dim * chunk_size, bias=False) if method == "linear_split" else nn.Linear(in_dim, out_dim, bias=False)
+        if intra_chunk_ar:
+            self.ar_qkv = nn.Linear(out_dim, out_dim * 3, bias=False)
+            self.ar_o = nn.Linear(out_dim, out_dim, bias=False)
 
     def forward(self, x: torch.Tensor, orig_len: int | None = None) -> torch.Tensor:
         bsz, seq_c, _ = x.shape
         # Causal PHOTON conditioning: chunk g only sees previous chunk g-1 (no future-token leakage)
         x_cond = F.pad(x[:, :-1, :], (0, 0, 1, 0))
         if self.method == "linear_split":
-            out = self.proj(x_cond).view(bsz, seq_c * self.chunk_size, self.out_dim)
+            y = self.proj(x_cond).view(bsz, seq_c, self.chunk_size, self.out_dim)
         else:
-            out = self.proj(x_cond).repeat_interleave(self.chunk_size, dim=1)
+            y = self.proj(x_cond).unsqueeze(2).expand(-1, -1, self.chunk_size, -1)
+        if self.intra_chunk_ar:
+            # Intra-chunk causal self-attention over [B * seq_c, chunk_size, out_dim]
+            yc = y.reshape(bsz * seq_c, self.chunk_size, self.out_dim)
+            q, k, v = self.ar_qkv(yc).chunk(3, dim=-1)
+            ar_out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+            y = (yc + self.ar_o(ar_out)).view(bsz, seq_c, self.chunk_size, self.out_dim)
+        out = y.reshape(bsz, seq_c * self.chunk_size, self.out_dim)
         if orig_len is not None:
             out = out[:, :orig_len, :]
         return out
@@ -575,7 +593,8 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
         return (
             f"self.{nid} = Unchunk(chunk_size={int(p.get('chunk_size', 4))}, "
             f"method={str(p.get('method', 'linear_split'))!r}, "
-            f"in_dim={int(p.get('in_dim', d_model))}, out_dim={int(p.get('out_dim', d_model))})"
+            f"in_dim={int(p.get('in_dim', d_model))}, out_dim={int(p.get('out_dim', d_model))}, "
+            f"intra_chunk_ar={bool(p.get('intra_chunk_ar', False))})"
         )
     if node.type == "Repeat":
         sg_name = str(p.get("subgraph", ""))
