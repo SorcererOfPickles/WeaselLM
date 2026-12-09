@@ -391,11 +391,18 @@ class Unchunk(nn.Module):
         else:
             y = self.proj(x_cond).unsqueeze(2).expand(-1, -1, self.chunk_size, -1)
         if self.intra_chunk_ar:
-            # Intra-chunk causal self-attention over [B * seq_c, chunk_size, out_dim]
-            yc = y.reshape(bsz * seq_c, self.chunk_size, self.out_dim)
-            q, k, v = self.ar_qkv(yc).chunk(3, dim=-1)
-            ar_out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
-            y = (yc + self.ar_o(ar_out)).view(bsz, seq_c, self.chunk_size, self.out_dim)
+            # True PHOTON intra-chunk sequential autoregression: x_j = G(U_{g-1}, x_0..x_{j-1})
+            xs: list[torch.Tensor] = []
+            for j in range(self.chunk_size):
+                base_j = y[:, :, j, :]
+                if j > 0:
+                    prev = torch.stack(xs, dim=2)  # [B, seq_c, j, out_dim]
+                    q_j = self.ar_qkv(base_j).chunk(3, dim=-1)[0].unsqueeze(2)
+                    k_p, v_p = self.ar_qkv(prev).chunk(3, dim=-1)[1:]
+                    ctx_j = F.scaled_dot_product_attention(q_j, k_p, v_p).squeeze(2)
+                    base_j = base_j + self.ar_o(ctx_j)
+                xs.append(base_j)
+            y = torch.stack(xs, dim=2)
         out = y.reshape(bsz, seq_c * self.chunk_size, self.out_dim)
         if orig_len is not None:
             out = out[:, :orig_len, :]
