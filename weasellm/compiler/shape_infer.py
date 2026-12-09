@@ -267,7 +267,7 @@ def _infer_graph(
                     diagnostics,
                     ledger,
                     subgraph_id=sg_name,
-                    multiplier=multiplier * times * inner_layers,
+                    multiplier=multiplier * (inner_layers if sw else times),
                     share_weights=share_weights or sw,
                 )
                 if sw and inner_layers > 1:
