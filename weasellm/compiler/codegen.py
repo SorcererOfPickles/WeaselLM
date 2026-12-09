@@ -150,9 +150,9 @@ class Attention(nn.Module):
             v_out = v.detach()
 
         if self.rope is not None:
-            cos, sin = self.rope(seq_len, x.device)
+            cos, sin = self.rope(max(seq_len, kv_len), x.device)
             qf, kf = q.float(), k.float()
-            q = ((qf * cos) + (_rotate_half(qf) * sin)).to(x.dtype)
+            q = ((qf * cos[:, :, :seq_len, :]) + (_rotate_half(qf) * sin[:, :, :seq_len, :])).to(x.dtype)
             k = ((kf * cos[:, :, :kv_len, :]) + (_rotate_half(kf) * sin[:, :, :kv_len, :])).to(x.dtype)
 
         if self.attn_softcap > 0:
@@ -165,6 +165,13 @@ class Attention(nn.Module):
             scores = cap * torch.tanh(scores / cap)
             if self.mask_type == "causal":
                 mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=x.device).tril()
+                scores = scores.masked_fill(~mask, float("-inf"))
+            elif self.mask_type == "sliding_window":
+                mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=x.device).tril()
+                if self.window_size > 0 and kv is None:
+                    qi = torch.arange(seq_len, device=x.device)[:, None]
+                    kj = torch.arange(kv_len, device=x.device)[None, :]
+                    mask = mask & ((qi - kj) <= self.window_size)
                 scores = scores.masked_fill(~mask, float("-inf"))
             probs = torch.softmax(scores, dim=-1)
             out = torch.matmul(probs, v)
@@ -294,9 +301,9 @@ class MoDWrapper(nn.Module):
         self.residual_inner = residual_inner
         self.register_buffer("ema_threshold", torch.tensor(0.5))
 
-    def forward(self, x: torch.Tensor, *args: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, *args: torch.Tensor, **kwargs):
         if self.capacity >= 1.0 or x.device.type == "meta":
-            return self.inner(x, *args)
+            return self.inner(x, *args, **kwargs)
         bsz, seq_len, dim = x.shape
         score = torch.sigmoid(self.router(x)).squeeze(-1)
         if self.training:
@@ -309,28 +316,52 @@ class MoDWrapper(nn.Module):
             top_w = torch.gather(top_w, 1, order)
             idx_exp = top_idx.unsqueeze(-1).expand(-1, -1, dim)
             x_sel = torch.gather(x, 1, idx_exp)
-            y_sel = self.inner(x_sel, *args)
+            raw_sel = self.inner(x_sel, *args, **kwargs)
+            is_tuple = isinstance(raw_sel, tuple)
+            y_sel = raw_sel[0] if is_tuple else raw_sel
             if self.residual_inner:
                 delta = ((y_sel - x_sel) * top_w.unsqueeze(-1)).to(x.dtype)
-                return x.scatter_add(1, idx_exp, delta)
-            out = torch.zeros_like(x)
-            return out.scatter_add(1, idx_exp, (y_sel * top_w.unsqueeze(-1)).to(x.dtype))
+                res = x.scatter_add(1, idx_exp, delta)
+            else:
+                out = torch.zeros_like(x)
+                res = out.scatter_add(1, idx_exp, (y_sel * top_w.unsqueeze(-1)).to(x.dtype))
+            return (res, *raw_sel[1:]) if is_tuple else res
 
         # Causal eval/generation: independent per-token threshold (no future leakage, works for seq_len=1)
         mask = score >= self.ema_threshold
         out = x.clone() if self.residual_inner else torch.zeros_like(x)
         if not mask.any():
+            if kwargs.get("return_v", False):
+                return out, None
+            if isinstance(self.inner, MoE):
+                return out, x.new_zeros(())
             return out
+        is_tuple = False
+        aux_acc: list[torch.Tensor] = []
         for b in range(bsz):
             sel = mask[b].nonzero(as_tuple=False).squeeze(-1)
             if sel.numel() == 0:
                 continue
             xb = x[b : b + 1, sel, :]
             b_args = [a[b : b + 1] if isinstance(a, torch.Tensor) and a.shape[0] == bsz else a for a in args]
-            yb = self.inner(xb, *b_args)
+            b_kwargs = {
+                k_: (v_[b : b + 1] if isinstance(v_, torch.Tensor) and v_.shape[0] == bsz else v_)
+                for k_, v_ in kwargs.items()
+            }
+            raw_b = self.inner(xb, *b_args, **b_kwargs)
+            if isinstance(raw_b, tuple):
+                is_tuple = True
+                yb = raw_b[0]
+                if len(raw_b) > 1 and isinstance(raw_b[1], torch.Tensor) and raw_b[1].ndim == 0:
+                    aux_acc.append(raw_b[1])
+            else:
+                yb = raw_b
             wb = score[b : b + 1, sel].unsqueeze(-1)
             upd = (xb + (yb - xb) * wb).to(out.dtype) if self.residual_inner else (yb * wb).to(out.dtype)
             out[b : b + 1].index_copy_(1, sel, upd)
+        if is_tuple:
+            extra = torch.stack(aux_acc).mean() if aux_acc else None
+            return out, extra
         return out
 
 
@@ -361,7 +392,7 @@ class MoE(nn.Module):
         bsz, seq_len, dim = x.shape
         x_flat = x.view(-1, dim)
         logits = self.router(x_flat)
-        probs = F.softmax(logits, dim=-1)
+        probs = F.softmax(logits.float(), dim=-1)
         topk_probs, topk_idx = torch.topk(probs, self.top_k, dim=-1)
         topk_probs = topk_probs / (topk_probs.sum(dim=-1, keepdim=True) + 1e-9)
 
@@ -384,8 +415,8 @@ class MoE(nn.Module):
                 if cnt > 0:
                     tok_idx = sorted_tok[offset : offset + cnt]
                     w_slice = sorted_w[offset : offset + cnt]
-                    e_out = self.experts[e_id](x_flat[tok_idx]) * w_slice
-                    out.index_add_(0, tok_idx, e_out)
+                    e_out = self.experts[e_id](x_flat[tok_idx]) * w_slice.to(x_flat.dtype)
+                    out.index_add_(0, tok_idx, e_out.to(out.dtype))
                     offset += cnt
 
         if self.shared_expert is not None:
@@ -534,7 +565,7 @@ class SDPA_Core(nn.Module):
                     q_h,
                     k_h,
                     v_h,
-                    is_causal=(self.mask_type == "causal"),
+                    is_causal=(self.mask_type in ("causal", "sliding_window")),
                     scale=self.scale,
                 )
                 return out.transpose(1, 2).contiguous().view(bsz, seq_len, dim)
@@ -542,11 +573,11 @@ class SDPA_Core(nn.Module):
                 q.unsqueeze(1),
                 k.unsqueeze(1),
                 v.unsqueeze(1),
-                is_causal=(self.mask_type == "causal"),
+                is_causal=(self.mask_type in ("causal", "sliding_window")),
                 scale=self.scale,
             )
             return out.squeeze(1)
-        return F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal"), scale=self.scale)
+        return F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type in ("causal", "sliding_window")), scale=self.scale)
 
 
 class Scan_Core(nn.Module):
