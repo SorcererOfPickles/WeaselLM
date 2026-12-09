@@ -699,12 +699,18 @@ def _emit_forward_lines(
                 sc = _safe_ident(src_chunk)
                 lines.append(f"v_{snid}_out = self.{snid}({arg}, orig_len=_orig_len_{sc})")
                 if bool(node.params.get("intra_chunk_ar", False)):
+                    # Find the downstream Repeat encoder fed by this Chunk node via DAG edges (no name hardcoding)
+                    enc_var = arg
+                    for e_def in edges:
+                        if e_def.source.split(":", 1)[0] == src_chunk:
+                            tgt_id = e_def.target.split(":", 1)[0]
+                            if tgt_id in node_map and node_map[tgt_id].type == "Repeat":
+                                enc_var = f"v_{_safe_ident(tgt_id)}_out"
+                                break
                     lines.append(f"if self.training and v_{snid}_out.device.type != 'meta':")
-                    lines.append(f"    _AUX_LOSSES.append(0.1 * F.mse_loss(v_{snid}_out, _chunk_in_{sc}.detach()))")
-                    # L_context uses the encoder output at level sc (v_enc1_out / v_enc2_out), not decoder v_unchunk2_out
-                    enc_var = f"v_enc{sc[-1]}_out" if sc in ("chunk1", "chunk2") else arg
+                    lines.append(f"    _AUX_LOSSES.append(F.mse_loss(v_{snid}_out, _chunk_in_{sc}.detach()))")
                     lines.append(f"    if {enc_var}.shape[1] > 1:")
-                    lines.append(f"        _AUX_LOSSES.append(0.1 * F.mse_loss({enc_var}[:, :-1], v_{sc}_out[:, 1:].detach()))")
+                    lines.append(f"        _AUX_LOSSES.append(F.mse_loss({enc_var}[:, :-1], v_{sc}_out[:, 1:].detach()))")
             else:
                 lines.append(f"v_{snid}_out = self.{snid}({arg})")
         elif node.type == "Attention":
