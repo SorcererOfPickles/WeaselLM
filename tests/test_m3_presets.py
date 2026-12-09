@@ -38,8 +38,8 @@ def test_photon_preset_chunk_unchunk_and_cross_attn() -> None:
 
     inf = infer_shapes_and_ledger(res.blueprint, dag)
     assert not inf.diagnostics
-    # Verify Chunk(4) -> Unchunk(4) restores S
-    unchunk_edge = inf.edge_shapes["pe6"]
+    # Verify 2-level Chunk(4) -> Chunk(4) -> Unchunk(4) -> Unchunk(4) restores S
+    unchunk_edge = inf.edge_shapes["pe8"]
     assert isinstance(unchunk_edge[1], SymbolicDim)
     assert (unchunk_edge[1].num, unchunk_edge[1].den) == (1, 1)
 
@@ -47,7 +47,8 @@ def test_photon_preset_chunk_unchunk_and_cross_attn() -> None:
     ast.parse(art.model_py)
     assert "class Chunk(nn.Module):" in art.model_py
     assert "class Unchunk(nn.Module):" in art.model_py
-    assert "kv=v_unchunk_out" in art.model_py
+    assert "orig_len=_orig_len_chunk2" in art.model_py
+    assert "orig_len=_orig_len_chunk1" in art.model_py
 
 
 def test_export_with_zip_and_bench(tmp_path: Path) -> None:

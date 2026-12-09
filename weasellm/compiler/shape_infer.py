@@ -303,6 +303,8 @@ def _infer_graph(
             # linear_split projects to k * out_dim in one shot; repeat mode projects once.
             proj_out = out_dim * k if method == "linear_split" else out_dim
             unchunk_params = in_dim * proj_out
+            if bool(p.get("intra_chunk_ar", False)):
+                unchunk_params += 4 * out_dim * out_dim
             ledger.body_params += unchunk_params * param_mult
             ledger.active_body_params += unchunk_params * param_mult
             ledger.flops_per_token += 2 * unchunk_params * multiplier
