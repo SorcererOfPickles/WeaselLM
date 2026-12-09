@@ -199,7 +199,7 @@ class Attention(nn.Module):
                     attn_mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=x.device).tril()
                     out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, enable_gqa=True)
                 else:
-                    out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal"), enable_gqa=True)
+                    out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type in ("causal", "sliding_window")), enable_gqa=True)
             except TypeError:
                 k = k.repeat_interleave(self.n_rep, dim=1)
                 v = v.repeat_interleave(self.n_rep, dim=1)
@@ -207,7 +207,7 @@ class Attention(nn.Module):
                     attn_mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=x.device).tril()
                     out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
                 else:
-                    out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal"))
+                    out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type in ("causal", "sliding_window")))
         else:
             if self.n_rep > 1:
                 k = k.repeat_interleave(self.n_rep, dim=1)
@@ -216,7 +216,7 @@ class Attention(nn.Module):
                 attn_mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=x.device).tril()
                 out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
             else:
-                out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type == "causal"))
+                out = F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type in ("causal", "sliding_window")))
         out = out.transpose(1, 2).contiguous().view(bsz, seq_len, self.dim)
         res = self.o_proj(out)
         if return_v:

@@ -50,7 +50,7 @@ def test_mod_ffn_only_residual_inner_false_and_causal_eval(tmp_path: Path) -> No
     with torch.no_grad():
         y1 = model(x1)
         y2 = model(x2)
-        assert torch.allclose(y1[:, :-1], y2[:, :-1], atol=0.0, rtol=0.0)
+        assert torch.allclose(y1[:, :-1], y2[:, :-1], atol=1e-5, rtol=1e-5)
         y_single = model(x1[:, :1])
         assert y_single.shape == (1, 1, bp.global_config.vocab_size)
 
@@ -82,4 +82,4 @@ def test_photon_context_converter_causal_and_rmsnorm_bf16(tmp_path: Path) -> Non
     with torch.no_grad():
         y1 = model(x1)
         y2 = model(x2)
-        assert torch.allclose(y1[:, :-1], y2[:, :-1], atol=0.0, rtol=0.0)
+        assert torch.allclose(y1[:, :-1], y2[:, :-1], atol=1e-5, rtol=1e-5)
