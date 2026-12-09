@@ -533,7 +533,11 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
             f"use_enable_gqa={prof.use_enable_gqa})"
         )
     if node.type == "SwiGLU":
-        return f"self.{nid} = SwiGLU(dim={int(p['dim'])}, mult={float(p.get('mult', 2.6667))})"
+        expr = f"SwiGLU(dim={int(p['dim'])}, mult={float(p.get('mult', 2.6667))})"
+        mod_cap = float(p.get("mod_capacity", 1.0))
+        if mod_cap < 1.0:
+            expr = f"MoDWrapper({expr}, {int(p['dim'])}, {mod_cap})"
+        return f"self.{nid} = {expr}"
     if node.type == "Linear":
         cls = "BitLinear" if str(p.get("quant", "fp16")) == "int158" else "nn.Linear"
         return (
@@ -577,10 +581,11 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
         times = int(p.get("times", 1))
         inner_layers = max(1, int(p.get("inner_layers", 1)))
         mod_cap = float(p.get("mod_capacity", 1.0))
+        mod_scope = str(p.get("mod_scope", "block"))
         dim = int(blueprint.global_config.d_model)
 
         def _wrap(expr: str) -> str:
-            return f"MoDWrapper({expr}, {dim}, {mod_cap})" if mod_cap < 1.0 else expr
+            return f"MoDWrapper({expr}, {dim}, {mod_cap})" if (mod_cap < 1.0 and mod_scope == "block") else expr
 
         if bool(p.get("share_weights", False)):
             use_loop_norm = bool(p.get("loop_norm", inner_layers > 1 or bool(p.get("dynamic_t", False))))
@@ -904,6 +909,16 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
         cls_name = f"Subgraph_{_camel_case(sg_id)}"
         sg_nodes = {n.id: n for n in sg.nodes}
         order = dag.subgraph_orders.get(sg_id, [n.id for n in sg.nodes])
+        # Propagate Repeat(mod_scope="ffn_only") capacity to SwiGLU nodes in this subgraph
+        ffn_mod_cap = 1.0
+        for rn in root_nodes.values():
+            if rn.type == "Repeat" and str(rn.params.get("subgraph", "")) == sg_id:
+                if str(rn.params.get("mod_scope", "block")) == "ffn_only" and float(rn.params.get("mod_capacity", 1.0)) < 1.0:
+                    ffn_mod_cap = float(rn.params.get("mod_capacity", 1.0))
+        if ffn_mod_cap < 1.0:
+            for n in sg.nodes:
+                if n.type == "SwiGLU":
+                    n.params["mod_capacity"] = ffn_mod_cap
         init_lines = [f"        {_emit_module_init(sg_nodes[nid], blueprint)}" for nid in order]
         has_vr = any(n.type == "Attention" and bool(n.params.get("value_residual", False)) for n in sg.nodes)
         in_args = ", ".join(f"{_safe_ident(p)}: torch.Tensor" for p in sg.inputs)
