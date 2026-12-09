@@ -701,8 +701,10 @@ def _emit_forward_lines(
                 if bool(node.params.get("intra_chunk_ar", False)):
                     lines.append(f"if self.training and v_{snid}_out.device.type != 'meta':")
                     lines.append(f"    _AUX_LOSSES.append(0.1 * F.mse_loss(v_{snid}_out, _chunk_in_{sc}.detach()))")
-                    lines.append(f"    if v_{sc}_out.shape[1] > 1:")
-                    lines.append(f"        _AUX_LOSSES.append(0.1 * F.mse_loss({arg}[:, :-1], v_{sc}_out[:, 1:].detach()))")
+                    # L_context uses the encoder output at level sc (v_enc1_out / v_enc2_out), not decoder v_unchunk2_out
+                    enc_var = f"v_enc{sc[-1]}_out" if sc in ("chunk1", "chunk2") else arg
+                    lines.append(f"    if {enc_var}.shape[1] > 1:")
+                    lines.append(f"        _AUX_LOSSES.append(0.1 * F.mse_loss({enc_var}[:, :-1], v_{sc}_out[:, 1:].detach()))")
             else:
                 lines.append(f"v_{snid}_out = self.{snid}({arg})")
         elif node.type == "Attention":
