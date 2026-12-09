@@ -74,9 +74,9 @@ def test_photon_context_converter_causal_and_rmsnorm_bf16(tmp_path: Path) -> Non
     x2 = x1.clone()
     x2[0, -1] = (x2[0, -1] + 1) % bp.global_config.vocab_size
     model.train()
-    _, loss, aux = model(x1, labels=x1)
+    _, loss, info = model(x1, labels=x1)
     loss.backward()
-    assert torch.isfinite(loss) and aux.item() < 1.0
+    assert torch.isfinite(loss) and info["aux_loss"].item() < 1.0
 
     model.eval()
     with torch.no_grad():
