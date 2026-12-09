@@ -403,11 +403,6 @@ class Unchunk(nn.Module):
                     base_j = base_j + self.ar_o(ctx_j)
                 xs.append(base_j)
             y = torch.stack(xs, dim=2)
-        if self.intra_chunk_ar and self.training and x.device.type != "meta":
-            # PHOTON auxiliary losses: L_context (next-chunk prediction) + L_rec (reconstruction)
-            if seq_c > 1:
-                _AUX_LOSSES.append(0.1 * F.mse_loss(x[:, :-1, :], x[:, 1:, :].detach()))
-            _AUX_LOSSES.append(0.1 * F.mse_loss(y, y.detach()))
         out = y.reshape(bsz, seq_c * self.chunk_size, self.out_dim)
         if orig_len is not None:
             out = out[:, :orig_len, :]
