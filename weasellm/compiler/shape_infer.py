@@ -88,7 +88,7 @@ def _infer_graph(
             edge_shapes[e.id] = shp
             incoming_by_target[e.target] = (e, shp)
 
-    param_mult = 1 if share_weights else multiplier
+    param_mult = multiplier
     seq_len = blueprint.global_config.max_seq_len
     vocab_size = blueprint.global_config.vocab_size
 

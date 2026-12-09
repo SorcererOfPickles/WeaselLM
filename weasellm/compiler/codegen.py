@@ -921,7 +921,10 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
                     n.params["mod_capacity"] = ffn_mod_cap
         init_lines = [f"        {_emit_module_init(sg_nodes[nid], blueprint)}" for nid in order]
         has_vr = any(n.type == "Attention" and bool(n.params.get("value_residual", False)) for n in sg.nodes)
-        in_args = ", ".join(f"{_safe_ident(p)}: torch.Tensor" for p in sg.inputs)
+        in_args = ", ".join(
+            f"{_safe_ident(p)}: torch.Tensor | None = None" if p == "e" else f"{_safe_ident(p)}: torch.Tensor"
+            for p in sg.inputs
+        )
         if has_vr:
             if "e" not in sg.inputs and len(sg.inputs) == 1:
                 in_args += ", e: torch.Tensor | None = None"
