@@ -71,6 +71,8 @@ def _infer_graph(
     ledger: LedgerSummary,
     subgraph_id: str | None = None,
     multiplier: int = 1,
+    flops_mult: float = 1.0,
+    active_scale: float = 1.0,
     share_weights: bool = False,
 ) -> dict[str, TensorShape]:
     node_map = {n.id: n for n in nodes}
@@ -89,8 +91,14 @@ def _infer_graph(
             incoming_by_target[e.target] = (e, shp)
 
     param_mult = multiplier
+    eff_flops_mult = flops_mult if flops_mult > 1.0 else float(multiplier)
     seq_len = blueprint.global_config.max_seq_len
     vocab_size = blueprint.global_config.vocab_size
+
+    def _seq_scale(edge: tuple[EdgeDef, TensorShape] | None) -> float:
+        if edge is not None and len(edge[1]) >= 2 and isinstance(edge[1][1], SymbolicDim):
+            return edge[1][1].num / max(1, edge[1][1].den)
+        return 1.0
 
     out_port_shapes: dict[str, TensorShape] = {}
 
@@ -151,13 +159,14 @@ def _infer_graph(
 
             head_dim = dim // max(1, n_heads)
             kv_dim = n_kv_heads * head_dim
-            attn_params = (dim * dim + 2 * dim * kv_dim + dim * dim)
+            s_scale = _seq_scale(in_edge)
+            attn_params = (dim * dim + 2 * dim * kv_dim + dim * dim) + (2 * head_dim if bool(p.get("qk_norm", False)) else 0)
             ledger.body_params += attn_params * param_mult
-            ledger.active_body_params += attn_params * param_mult
-            ledger.flops_per_token += (2 * attn_params + 4 * dim * seq_len) * multiplier
+            ledger.active_body_params += int(round(attn_params * param_mult * active_scale))
+            ledger.flops_per_token += int(round((2 * attn_params + 4 * dim * seq_len * s_scale) * eff_flops_mult * s_scale * active_scale))
             kv_bytes_per_tok = 2 * kv_dim * 2  # K and V in fp16 (2 bytes)
-            ledger.kv_cache_32k_gb += (kv_bytes_per_tok * 32768 * multiplier) / (1024**3)
-            ledger.kv_cache_128k_gb += (kv_bytes_per_tok * 131072 * multiplier) / (1024**3)
+            ledger.kv_cache_32k_gb += (kv_bytes_per_tok * 32768 * s_scale * param_mult) / (1024**3)
+            ledger.kv_cache_128k_gb += (kv_bytes_per_tok * 131072 * s_scale * param_mult) / (1024**3)
 
         elif node.type == "SwiGLU":
             dim = int(p.get("dim", blueprint.global_config.d_model))
@@ -165,10 +174,14 @@ def _infer_graph(
             d_ff = int(round(dim * mult))
             in_edge = incoming_by_target.get(f"{nid}:x")
             out_shapes["out"] = in_edge[1] if in_edge else [SymbolicDim(axis="B"), SymbolicDim(axis="S"), dim]
+            s_scale = _seq_scale(in_edge)
             ffn_params = 3 * dim * d_ff
-            ledger.body_params += ffn_params * param_mult
-            ledger.active_body_params += ffn_params * param_mult
-            ledger.flops_per_token += 2 * ffn_params * multiplier
+            ffn_mod_cap = float(p.get("mod_capacity", 1.0))
+            eff_act = active_scale * (ffn_mod_cap if ffn_mod_cap < 1.0 else 1.0)
+            router_p = dim if ffn_mod_cap < 1.0 else 0
+            ledger.body_params += (ffn_params + router_p) * param_mult
+            ledger.active_body_params += int(round((ffn_params * eff_act + router_p) * param_mult))
+            ledger.flops_per_token += int(round(2 * ffn_params * eff_flops_mult * s_scale * eff_act))
 
         elif node.type == "MoE":
             dim = int(p.get("dim", blueprint.global_config.d_model))
@@ -178,14 +191,15 @@ def _infer_graph(
             d_ff = int(round(dim * mult))
             in_edge = incoming_by_target.get(f"{nid}:x")
             out_shapes["out"] = in_edge[1] if in_edge else [SymbolicDim(axis="B"), SymbolicDim(axis="S"), dim]
+            s_scale = _seq_scale(in_edge)
             router_params = dim * num_experts
             expert_params = 3 * dim * d_ff
             shared_on = bool(p.get("shared_expert", False))
             shared_params = expert_params + (dim if bool(p.get("shared_expert_gate", True)) else 0) if shared_on else 0
             ledger.body_params += (router_params + num_experts * expert_params + shared_params) * param_mult
             active_p = router_params + top_k * expert_params + shared_params
-            ledger.active_body_params += active_p * param_mult
-            ledger.flops_per_token += 2 * active_p * multiplier
+            ledger.active_body_params += int(round(active_p * param_mult * active_scale))
+            ledger.flops_per_token += int(round(2 * active_p * eff_flops_mult * s_scale * active_scale))
 
         elif node.type == "MTP":
             dim = int(p.get("dim", blueprint.global_config.d_model))
@@ -256,6 +270,15 @@ def _infer_graph(
                     e = incoming_by_target.get(f"{nid}:{port}")
                     if e is not None:
                         sg_in[port] = e[1]
+                mod_cap = float(p.get("mod_capacity", 1.0))
+                mod_scope = str(p.get("mod_scope", "block"))
+                child_param_mult = multiplier * (inner_layers if sw else times)
+                child_flops_mult = eff_flops_mult * (times * inner_layers if sw else times)
+                child_active = active_scale * (mod_cap if (mod_cap < 1.0 and mod_scope == "block") else 1.0)
+                if mod_cap < 1.0 and mod_scope == "block":
+                    dim_r = int(blueprint.global_config.d_model)
+                    ledger.body_params += dim_r * child_param_mult
+                    ledger.active_body_params += dim_r * child_param_mult
                 sg_out = _infer_graph(
                     sg.nodes,
                     sg.edges,
@@ -267,12 +290,11 @@ def _infer_graph(
                     diagnostics,
                     ledger,
                     subgraph_id=sg_name,
-                    multiplier=multiplier * (inner_layers if sw else times),
+                    multiplier=child_param_mult,
+                    flops_mult=child_flops_mult,
+                    active_scale=child_active,
                     share_weights=share_weights or sw,
                 )
-                if sw and inner_layers > 1:
-                    # Account for inner_layers - 1 additional unique physical layers in recurrent block
-                    pass
                 out_shapes.update(sg_out)
 
         elif node.type == "Chunk":
@@ -282,10 +304,10 @@ def _infer_graph(
             method = str(p.get("method", "concat_proj"))
             # concat_proj flattens k tokens before projecting; mean_pool projects per token.
             proj_in = in_dim * k if method == "concat_proj" else in_dim
-            chunk_params = proj_in * out_dim
+            chunk_params = proj_in * out_dim + in_dim  # + in_norm
             ledger.body_params += chunk_params * param_mult
             ledger.active_body_params += chunk_params * param_mult
-            ledger.flops_per_token += 2 * chunk_params * multiplier
+            ledger.flops_per_token += int(round(2 * (proj_in * out_dim) * eff_flops_mult / k))
             in_edge = incoming_by_target.get(f"{nid}:x")
             if in_edge and len(in_edge[1]) >= 2:
                 shp = list(in_edge[1])
@@ -302,12 +324,12 @@ def _infer_graph(
             method = str(p.get("method", "linear_split"))
             # linear_split projects to k * out_dim in one shot; repeat mode projects once.
             proj_out = out_dim * k if method == "linear_split" else out_dim
-            unchunk_params = in_dim * proj_out
+            unchunk_params = in_dim * proj_out + in_dim  # + in_norm
             if bool(p.get("intra_chunk_ar", False)):
-                unchunk_params += 4 * out_dim * out_dim
+                unchunk_params += 4 * out_dim * out_dim + out_dim  # ar_qkv + ar_o + ar_norm
             ledger.body_params += unchunk_params * param_mult
             ledger.active_body_params += unchunk_params * param_mult
-            ledger.flops_per_token += 2 * unchunk_params * multiplier
+            ledger.flops_per_token += int(round(2 * unchunk_params * eff_flops_mult / k))
             in_edge = incoming_by_target.get(f"{nid}:x")
             if in_edge and len(in_edge[1]) >= 2:
                 shp = list(in_edge[1])

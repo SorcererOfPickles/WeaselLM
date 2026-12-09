@@ -1,4 +1,6 @@
-"""PHOTON-style 2-level hierarchical Chunk/Unchunk preset blueprint (L=2)."""
+"""PHOTON-style 2-level hierarchical Chunk/Unchunk preset blueprint (L=2) with Context Converter & Local Decoder."""
+
+import copy
 
 from weasellm.presets.llama import build_llama_preset
 from weasellm.schema import (
@@ -12,8 +14,16 @@ from weasellm.schema import (
 
 
 def build_photon_preset() -> ArchBlueprint:
-    """Build a 2-level hierarchical PHOTON (L=2) blueprint."""
+    """Build a 2-level hierarchical PHOTON (L=2) blueprint with bounded local causal decoder."""
     llama = build_llama_preset()
+    local_block = copy.deepcopy(llama.subgraphs["llama_block"])
+    for n in local_block.nodes:
+        if n.type == "Attention":
+            n.params["mask_type"] = "sliding_window"
+            n.params["window_size"] = 64
+    subgraphs = dict(llama.subgraphs)
+    subgraphs["local_dec_block"] = local_block
+
     root = GraphDef(
         inputs=["ids"],
         outputs=["logits"],
@@ -22,7 +32,7 @@ def build_photon_preset() -> ArchBlueprint:
                 id="embed",
                 type="TokenEmbedding",
                 params={"vocab_size": "$vocab_size", "dim": "$d_model"},
-                position=(240.0, 80.0),
+                position=(240.0, 60.0),
             ),
             NodeDef(
                 id="chunk1",
@@ -34,7 +44,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "out_dim": "$d_model",
                     "pad_to_multiple": True,
                 },
-                position=(140.0, 210.0),
+                position=(140.0, 180.0),
             ),
             NodeDef(
                 id="enc1",
@@ -45,7 +55,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "share_weights": False,
                     "scalable": True,
                 },
-                position=(380.0, 210.0),
+                position=(380.0, 180.0),
             ),
             NodeDef(
                 id="chunk2",
@@ -57,7 +67,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "out_dim": "$d_model",
                     "pad_to_multiple": True,
                 },
-                position=(620.0, 210.0),
+                position=(620.0, 180.0),
             ),
             NodeDef(
                 id="enc2",
@@ -68,7 +78,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "share_weights": False,
                     "scalable": True,
                 },
-                position=(860.0, 210.0),
+                position=(860.0, 180.0),
             ),
             NodeDef(
                 id="unchunk2",
@@ -81,7 +91,13 @@ def build_photon_preset() -> ArchBlueprint:
                     "intra_chunk_ar": True,
                     "source_chunk": "chunk2",
                 },
-                position=(620.0, 350.0),
+                position=(620.0, 310.0),
+            ),
+            NodeDef(
+                id="lat1_fuse",
+                type="Add",
+                params={"mode": "add"},
+                position=(480.0, 310.0),
             ),
             NodeDef(
                 id="unchunk1",
@@ -94,13 +110,36 @@ def build_photon_preset() -> ArchBlueprint:
                     "intra_chunk_ar": True,
                     "source_chunk": "chunk1",
                 },
-                position=(380.0, 350.0),
+                position=(320.0, 310.0),
+            ),
+            NodeDef(
+                id="unchunk1_norm",
+                type="RMSNorm",
+                params={"dim": "$d_model", "eps": 1e-6},
+                position=(180.0, 380.0),
+            ),
+            NodeDef(
+                id="tok_fuse",
+                type="Add",
+                params={"mode": "add"},
+                position=(240.0, 450.0),
+            ),
+            NodeDef(
+                id="local_dec",
+                type="Repeat",
+                params={
+                    "subgraph": "local_dec_block",
+                    "times": 2,
+                    "share_weights": False,
+                    "scalable": False,
+                },
+                position=(420.0, 450.0),
             ),
             NodeDef(
                 id="final_norm",
                 type="RMSNorm",
                 params={"dim": "$d_model", "eps": 1e-6},
-                position=(240.0, 480.0),
+                position=(600.0, 450.0),
             ),
             NodeDef(
                 id="lm_head",
@@ -112,7 +151,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "tie_weights": True,
                     "tie_to": "embed",
                 },
-                position=(520.0, 480.0),
+                position=(780.0, 450.0),
             ),
         ],
         edges=[
@@ -122,19 +161,25 @@ def build_photon_preset() -> ArchBlueprint:
             EdgeDef(id="pe4", **{"from": "enc1:out", "to": "chunk2:x"}),
             EdgeDef(id="pe5", **{"from": "chunk2:out", "to": "enc2:x"}),
             EdgeDef(id="pe6", **{"from": "enc2:out", "to": "unchunk2:x"}),
-            EdgeDef(id="pe7", **{"from": "unchunk2:out", "to": "unchunk1:x"}),
-            EdgeDef(id="pe8", **{"from": "unchunk1:out", "to": "final_norm:x"}),
-            EdgeDef(id="pe9", **{"from": "final_norm:out", "to": "lm_head:x"}),
-            EdgeDef(id="pe10", **{"from": "lm_head:out", "to": "out:logits"}),
+            EdgeDef(id="pe7", **{"from": "enc1:out", "to": "lat1_fuse:a"}),
+            EdgeDef(id="pe7b", **{"from": "unchunk2:out", "to": "lat1_fuse:b"}),
+            EdgeDef(id="pe7c", **{"from": "lat1_fuse:out", "to": "unchunk1:x"}),
+            EdgeDef(id="pe8", **{"from": "unchunk1:out", "to": "unchunk1_norm:x"}),
+            EdgeDef(id="pe8b", **{"from": "embed:out", "to": "tok_fuse:a"}),
+            EdgeDef(id="pe8c", **{"from": "unchunk1_norm:out", "to": "tok_fuse:b"}),
+            EdgeDef(id="pe8d", **{"from": "tok_fuse:out", "to": "local_dec:x"}),
+            EdgeDef(id="pe9", **{"from": "local_dec:out", "to": "final_norm:x"}),
+            EdgeDef(id="pe10", **{"from": "final_norm:out", "to": "lm_head:x"}),
+            EdgeDef(id="pe11", **{"from": "lm_head:out", "to": "out:logits"}),
         ],
     )
 
     return ArchBlueprint(
         meta=ArchMeta(
             name="PHOTON Hierarchical",
-            description="2-level hierarchical PHOTON (L=2): Chunk(4)->Enc1->Chunk(4)->Enc2->Unchunk(4)->Unchunk(4).",
+            description="2-level PHOTON (L=2) with Context Converter + bounded local causal decoder (window=64).",
         ),
         global_config=GlobalConfig(),
-        subgraphs=llama.subgraphs,
+        subgraphs=subgraphs,
         graph=root,
     )

@@ -37,8 +37,14 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(dim))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        norm = x.float().pow(2).mean(-1, keepdim=True)
-        return (x * torch.rsqrt(norm + self.eps)).type_as(x) * self.weight
+        xf = x.float()
+        norm = xf.pow(2).mean(-1, keepdim=True)
+        return (xf * torch.rsqrt(norm + self.eps) * self.weight.float()).to(x.dtype)
+
+
+def _unit_rms(z: torch.Tensor) -> torch.Tensor:
+    zf = z.float()
+    return zf * torch.rsqrt(zf.pow(2).mean(-1, keepdim=True) + 1e-6)
 
 
 def _rotate_half(x: torch.Tensor) -> torch.Tensor:
@@ -66,12 +72,14 @@ class RotaryEmbedding(nn.Module):
         self.register_buffer("sin_cached", emb.sin(), persistent=False)
 
     def forward(self, seq_len: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-        if seq_len > self.max_seq_len:
+        if seq_len > self.cos_cached.shape[0]:
             self.max_seq_len = seq_len
             self.set_base(self.base)
-        cos = self.cos_cached[:seq_len].to(device=device, dtype=torch.float32)
-        sin = self.sin_cached[:seq_len].to(device=device, dtype=torch.float32)
-        return cos.unsqueeze(0).unsqueeze(0), sin.unsqueeze(0).unsqueeze(0)
+        if self.cos_cached.device != device:
+            self.cos_cached = self.cos_cached.to(device=device, dtype=torch.float32)
+            self.sin_cached = self.sin_cached.to(device=device, dtype=torch.float32)
+            self.inv_freq = self.inv_freq.to(device=device)
+        return self.cos_cached[:seq_len].unsqueeze(0).unsqueeze(0), self.sin_cached[:seq_len].unsqueeze(0).unsqueeze(0)
 
 
 class Attention(nn.Module):
@@ -89,6 +97,7 @@ class Attention(nn.Module):
         qk_norm: bool = False,
         rope_base: float = 10000.0,
         use_enable_gqa: bool = False,
+        window_size: int = 0,
     ) -> None:
         super().__init__()
         self.dim = dim
@@ -101,6 +110,7 @@ class Attention(nn.Module):
         self.value_residual = value_residual
         self.attn_softcap = attn_softcap
         self.use_enable_gqa = use_enable_gqa
+        self.window_size = int(window_size)
 
         self.q_proj = nn.Linear(dim, n_heads * self.head_dim, bias=False)
         self.k_proj = nn.Linear(dim, n_kv_heads * self.head_dim, bias=False)
@@ -158,6 +168,31 @@ class Attention(nn.Module):
                 scores = scores.masked_fill(~mask, float("-inf"))
             probs = torch.softmax(scores, dim=-1)
             out = torch.matmul(probs, v)
+        elif self.mask_type == "sliding_window" and self.window_size > 0 and kv is None and seq_len > self.window_size:
+            # O(T * W) chunked sliding-window causal SDPA (never materializes a [T, T] mask)
+            if self.n_rep > 1:
+                k = k.repeat_interleave(self.n_rep, dim=1)
+                v = v.repeat_interleave(self.n_rep, dim=1)
+            w = self.window_size
+            pad = (w - (seq_len % w)) % w
+            q_p = F.pad(q, (0, 0, 0, pad)) if pad > 0 else q
+            k_p = F.pad(k, (0, 0, 0, pad)) if pad > 0 else k
+            v_p = F.pad(v, (0, 0, 0, pad)) if pad > 0 else v
+            n_blk = q_p.shape[2] // w
+            q_b = q_p.view(bsz, self.n_heads, n_blk, w, self.head_dim)
+            k_b = k_p.view(bsz, self.n_heads, n_blk, w, self.head_dim)
+            v_b = v_p.view(bsz, self.n_heads, n_blk, w, self.head_dim)
+            out0 = F.scaled_dot_product_attention(q_b[:, :, 0], k_b[:, :, 0], v_b[:, :, 0], is_causal=True)
+            if n_blk > 1:
+                k_win = torch.cat([k_b[:, :, :-1], k_b[:, :, 1:]], dim=3)
+                v_win = torch.cat([v_b[:, :, :-1], v_b[:, :, 1:]], dim=3)
+                qi = torch.arange(w, device=x.device)[:, None]
+                kj = torch.arange(2 * w, device=x.device)[None, :]
+                win_mask = (kj >= qi) & (kj <= w + qi)
+                out_rest = F.scaled_dot_product_attention(q_b[:, :, 1:], k_win, v_win, attn_mask=win_mask)
+                out = torch.cat([out0.unsqueeze(2), out_rest], dim=2).reshape(bsz, self.n_heads, n_blk * w, self.head_dim)[:, :, :seq_len, :]
+            else:
+                out = out0[:, :, :seq_len, :]
         elif self.use_enable_gqa and self.n_rep > 1:
             try:
                 if self.mask_type == "causal" and kv is not None and kv_len != seq_len:
@@ -249,28 +284,54 @@ class MTPHeads(nn.Module):
 
 
 class MoDWrapper(nn.Module):
-    """Mixture-of-Depths: router decides per token whether to apply the block or skip it."""
+    """Mixture-of-Depths: static top-k in training, causal EMA threshold in eval/generation."""
 
-    def __init__(self, inner: nn.Module, dim: int, capacity: float = 0.5) -> None:
+    def __init__(self, inner: nn.Module, dim: int, capacity: float = 0.5, residual_inner: bool = True) -> None:
         super().__init__()
         self.inner = inner
         self.router = nn.Linear(dim, 1, bias=False)
         self.capacity = float(capacity)
+        self.residual_inner = residual_inner
+        self.register_buffer("ema_threshold", torch.tensor(0.5))
 
     def forward(self, x: torch.Tensor, *args: torch.Tensor) -> torch.Tensor:
         if self.capacity >= 1.0 or x.device.type == "meta":
             return self.inner(x, *args)
         bsz, seq_len, dim = x.shape
         score = torch.sigmoid(self.router(x)).squeeze(-1)
-        k = max(1, int(seq_len * self.capacity))
-        top_w, top_idx = torch.topk(score, k, dim=1)
-        top_idx, order = torch.sort(top_idx, dim=1)  # restore causal token order
-        top_w = torch.gather(top_w, 1, order)
-        idx_exp = top_idx.unsqueeze(-1).expand(-1, -1, dim)
-        x_sel = torch.gather(x, 1, idx_exp)
-        y_sel = self.inner(x_sel, *args)
-        delta = (y_sel - x_sel) * top_w.unsqueeze(-1).to(y_sel.dtype)
-        return x.scatter_add(1, idx_exp, delta)
+        if self.training:
+            k = max(1, int(seq_len * self.capacity))
+            top_w, top_idx = torch.topk(score, k, dim=1)
+            with torch.no_grad():
+                thr_val = top_w.min(dim=1).values.mean().to(self.ema_threshold.dtype)
+                self.ema_threshold.mul_(0.99).add_(thr_val * 0.01)
+            top_idx, order = torch.sort(top_idx, dim=1)  # restore causal token order
+            top_w = torch.gather(top_w, 1, order)
+            idx_exp = top_idx.unsqueeze(-1).expand(-1, -1, dim)
+            x_sel = torch.gather(x, 1, idx_exp)
+            y_sel = self.inner(x_sel, *args)
+            if self.residual_inner:
+                delta = ((y_sel - x_sel) * top_w.unsqueeze(-1)).to(x.dtype)
+                return x.scatter_add(1, idx_exp, delta)
+            out = torch.zeros_like(x)
+            return out.scatter_add(1, idx_exp, (y_sel * top_w.unsqueeze(-1)).to(x.dtype))
+
+        # Causal eval/generation: independent per-token threshold (no future leakage, works for seq_len=1)
+        mask = score >= self.ema_threshold
+        out = x.clone() if self.residual_inner else torch.zeros_like(x)
+        if not mask.any():
+            return out
+        for b in range(bsz):
+            sel = mask[b].nonzero(as_tuple=False).squeeze(-1)
+            if sel.numel() == 0:
+                continue
+            xb = x[b : b + 1, sel, :]
+            b_args = [a[b : b + 1] if isinstance(a, torch.Tensor) and a.shape[0] == bsz else a for a in args]
+            yb = self.inner(xb, *b_args)
+            wb = score[b : b + 1, sel].unsqueeze(-1)
+            upd = (xb + (yb - xb) * wb).to(out.dtype) if self.residual_inner else (yb * wb).to(out.dtype)
+            out[b : b + 1].index_copy_(1, sel, upd)
+        return out
 
 
 _VR_SLOT: list = [None]
@@ -346,9 +407,11 @@ class Chunk(nn.Module):
         super().__init__()
         self.chunk_size = chunk_size
         self.method = method
+        self.in_norm = RMSNorm(in_dim)
         self.proj = nn.Linear(in_dim * chunk_size, out_dim, bias=False) if method == "concat_proj" else nn.Linear(in_dim, out_dim, bias=False)
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, int]:
+        x = self.in_norm(x)
         bsz, orig_len, dim = x.shape
         rem = orig_len % self.chunk_size
         pad_len = (self.chunk_size - rem) % self.chunk_size
@@ -382,29 +445,37 @@ class Unchunk(nn.Module):
         self.method = method
         self.out_dim = out_dim
         self.intra_chunk_ar = intra_chunk_ar
+        self.in_norm = RMSNorm(in_dim)
         self.proj = nn.Linear(in_dim, out_dim * chunk_size, bias=False) if method == "linear_split" else nn.Linear(in_dim, out_dim, bias=False)
         if intra_chunk_ar:
+            self.ar_norm = RMSNorm(out_dim)
+            self.ar_heads = math.gcd(out_dim, 16)
             self.ar_qkv = nn.Linear(out_dim, out_dim * 3, bias=False)
             self.ar_o = nn.Linear(out_dim, out_dim, bias=False)
+            self.ar_o._is_residual_proj = True
 
     def forward(self, x: torch.Tensor, orig_len: int | None = None) -> torch.Tensor:
         bsz, seq_c, _ = x.shape
         # Causal PHOTON conditioning: chunk g only sees previous chunk g-1 (no future-token leakage)
-        x_cond = F.pad(x[:, :-1, :], (0, 0, 1, 0))
+        x_cond = self.in_norm(F.pad(x[:, :-1, :], (0, 0, 1, 0)))
         if self.method == "linear_split":
             y = self.proj(x_cond).view(bsz, seq_c, self.chunk_size, self.out_dim)
         else:
             y = self.proj(x_cond).unsqueeze(2).expand(-1, -1, self.chunk_size, -1)
         if self.intra_chunk_ar:
-            # True PHOTON intra-chunk sequential autoregression: x_j = G(U_{g-1}, x_0..x_{j-1})
+            # True PHOTON intra-chunk sequential autoregression: multi-head + RMSNorm
+            hd = self.out_dim // self.ar_heads
             xs: list[torch.Tensor] = []
             for j in range(self.chunk_size):
                 base_j = y[:, :, j, :]
                 if j > 0:
                     prev = torch.stack(xs, dim=2)  # [B, seq_c, j, out_dim]
-                    q_j = self.ar_qkv(base_j).chunk(3, dim=-1)[0].unsqueeze(2)
-                    k_p, v_p = self.ar_qkv(prev).chunk(3, dim=-1)[1:]
-                    ctx_j = F.scaled_dot_product_attention(q_j, k_p, v_p).squeeze(2)
+                    q_j = self.ar_qkv(self.ar_norm(base_j)).chunk(3, dim=-1)[0]
+                    q_j = q_j.view(bsz * seq_c, 1, self.ar_heads, hd).transpose(1, 2)
+                    k_p, v_p = self.ar_qkv(self.ar_norm(prev)).chunk(3, dim=-1)[1:]
+                    k_p = k_p.view(bsz * seq_c, j, self.ar_heads, hd).transpose(1, 2)
+                    v_p = v_p.view(bsz * seq_c, j, self.ar_heads, hd).transpose(1, 2)
+                    ctx_j = F.scaled_dot_product_attention(q_j, k_p, v_p).transpose(1, 2).reshape(bsz, seq_c, self.out_dim)
                     base_j = base_j + self.ar_o(ctx_j)
                 xs.append(base_j)
             y = torch.stack(xs, dim=2)
@@ -562,13 +633,14 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
             f"attn_softcap={float(p.get('attn_softcap', 0.0))}, "
             f"qk_norm={bool(p.get('qk_norm', False))}, "
             f"rope_base={float(p.get('rope_base', 10000.0))}, "
-            f"use_enable_gqa={prof.use_enable_gqa})"
+            f"use_enable_gqa={prof.use_enable_gqa}, "
+            f"window_size={int(p.get('window_size', 0)) if p.get('mask_type', 'causal') == 'sliding_window' else 0})"
         )
     if node.type == "SwiGLU":
         expr = f"SwiGLU(dim={int(p['dim'])}, mult={float(p.get('mult', 2.6667))})"
         mod_cap = float(p.get("mod_capacity", 1.0))
         if mod_cap < 1.0:
-            expr = f"MoDWrapper({expr}, {int(p['dim'])}, {mod_cap})"
+            expr = f"MoDWrapper({expr}, {int(p['dim'])}, {mod_cap}, residual_inner=False)"
         return f"self.{nid} = {expr}"
     if node.type == "Linear":
         cls = "BitLinear" if str(p.get("quant", "fp16")) == "int158" else "nn.Linear"
@@ -713,9 +785,9 @@ def _emit_forward_lines(
                                 enc_var = f"v_{_safe_ident(tgt_id)}_out"
                                 break
                     lines.append(f"if self.training and v_{snid}_out.device.type != 'meta':")
-                    lines.append(f"    _AUX_LOSSES.append(F.mse_loss(v_{snid}_out, _chunk_in_{sc}.detach()))")
+                    lines.append(f"    _AUX_LOSSES.append(F.mse_loss(_unit_rms(v_{snid}_out), _unit_rms(_chunk_in_{sc}.detach())))")
                     lines.append(f"    if {enc_var}.shape[1] > 1:")
-                    lines.append(f"        _AUX_LOSSES.append(F.mse_loss({enc_var}[:, :-1], v_{sc}_out[:, 1:].detach()))")
+                    lines.append(f"        _AUX_LOSSES.append(F.mse_loss(_unit_rms({enc_var}[:, :-1]), _unit_rms(v_{sc}_out[:, 1:].detach())))")
             else:
                 lines.append(f"v_{snid}_out = self.{snid}({arg})")
         elif node.type == "Attention":
