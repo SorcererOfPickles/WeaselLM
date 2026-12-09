@@ -689,13 +689,19 @@ def _emit_forward_lines(
             lines.append(f"_AUX_LOSSES.append(_aux_{snid})")
         elif node.type == "Chunk":
             arg = src_expr_by_target[f"{nid}:x"]
-            lines.append(f"v_{snid}_out, _orig_len_{snid} = self.{snid}({arg})")
+            lines.append(f"_chunk_in_{snid} = {arg}")
+            lines.append(f"v_{snid}_out, _orig_len_{snid} = self.{snid}(_chunk_in_{snid})")
             last_chunk_id = snid
         elif node.type == "Unchunk":
             arg = src_expr_by_target[f"{nid}:x"]
             src_chunk = str(node.params.get("source_chunk", "")) or (last_chunk_id or "")
             if src_chunk:
-                lines.append(f"v_{snid}_out = self.{snid}({arg}, orig_len=_orig_len_{_safe_ident(src_chunk)})")
+                sc = _safe_ident(src_chunk)
+                lines.append(f"v_{snid}_out = self.{snid}({arg}, orig_len=_orig_len_{sc})")
+                lines.append(f"if self.training and v_{snid}_out.device.type != 'meta':")
+                lines.append(f"    _AUX_LOSSES.append(0.1 * F.mse_loss(v_{snid}_out, _chunk_in_{sc}.detach()))")
+                lines.append(f"    if v_{sc}_out.shape[1] > 1:")
+                lines.append(f"        _AUX_LOSSES.append(0.1 * F.mse_loss({arg}[:, :-1, :], v_{sc}_out[:, 1:, :].detach()))")
             else:
                 lines.append(f"v_{snid}_out = self.{snid}({arg})")
         elif node.type == "Attention":
