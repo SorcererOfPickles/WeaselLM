@@ -911,7 +911,7 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
         order = dag.subgraph_orders.get(sg_id, [n.id for n in sg.nodes])
         # Propagate Repeat(mod_scope="ffn_only") capacity to SwiGLU nodes in this subgraph
         ffn_mod_cap = 1.0
-        for rn in root_nodes.values():
+        for rn in blueprint.graph.nodes:
             if rn.type == "Repeat" and str(rn.params.get("subgraph", "")) == sg_id:
                 if str(rn.params.get("mod_scope", "block")) == "ffn_only" and float(rn.params.get("mod_capacity", 1.0)) < 1.0:
                     ffn_mod_cap = float(rn.params.get("mod_capacity", 1.0))
