@@ -373,10 +373,12 @@ class Unchunk(nn.Module):
 
     def forward(self, x: torch.Tensor, orig_len: int | None = None) -> torch.Tensor:
         bsz, seq_c, _ = x.shape
+        # Causal PHOTON conditioning: chunk g only sees previous chunk g-1 (no future-token leakage)
+        x_cond = F.pad(x[:, :-1, :], (0, 0, 1, 0))
         if self.method == "linear_split":
-            out = self.proj(x).view(bsz, seq_c * self.chunk_size, self.out_dim)
+            out = self.proj(x_cond).view(bsz, seq_c * self.chunk_size, self.out_dim)
         else:
-            out = self.proj(x).repeat_interleave(self.chunk_size, dim=1)
+            out = self.proj(x_cond).repeat_interleave(self.chunk_size, dim=1)
         if orig_len is not None:
             out = out[:, :orig_len, :]
         return out
