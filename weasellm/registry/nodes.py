@@ -187,6 +187,14 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         default_params={"type": "rmsnorm", "dim": "$d_model"},
         milestone="L3",
     ),
+    "RoPE": NodeSpec(
+        node_type="RoPE",
+        category="L3_Algebra",
+        inputs=("x",),
+        outputs=("out",),
+        default_params={"n_heads": 1, "rope_base": 10000.0},
+        milestone="L3",
+    ),
     "LearnableParam": NodeSpec(
         node_type="LearnableParam",
         category="L3_Algebra",

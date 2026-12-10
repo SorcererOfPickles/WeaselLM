@@ -367,6 +367,9 @@ def _infer_graph(
                         shp[-1] = sizes[i]
                     out_shapes[f"out_{i}"] = shp
 
+        elif node.type == "RoPE":
+            in_edge = incoming_by_target.get(f"{nid}:x")
+            out_shapes["out"] = in_edge[1] if in_edge else [SymbolicDim(axis="B"), SymbolicDim(axis="S"), blueprint.global_config.d_model]
         elif node.type == "Concat":
             n_in = int(p.get("num_inputs", 2))
             first = incoming_by_target.get(f"{nid}:in_0")

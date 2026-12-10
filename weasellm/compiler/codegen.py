@@ -617,6 +617,27 @@ class Scan_Core(nn.Module):
         return out, out[:, -1:, :]
 
 
+class RoPENode(nn.Module):
+    """Standalone decoupled RoPE operator for L3 graphs (e.g. DeepSeek MLA q^R / k^R)."""
+
+    def __init__(self, n_heads: int = 1, max_seq_len: int = 4096, base: float = 10000.0) -> None:
+        super().__init__()
+        self.n_heads = max(1, int(n_heads))
+        self.max_seq_len = int(max_seq_len)
+        self.base = float(base)
+        self._rope: RotaryEmbedding | None = None
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        bsz, seq_len, dim = x.shape
+        hd = dim // self.n_heads
+        if self._rope is None or self._rope.head_dim != hd:
+            self._rope = RotaryEmbedding(hd, max_seq_len=max(self.max_seq_len, seq_len), base=self.base).to(x.device)
+        cos, sin = self._rope(seq_len, x.device)
+        xh = x.view(bsz, seq_len, self.n_heads, hd).transpose(1, 2).float()
+        out = ((xh * cos) + (_rotate_half(xh) * sin)).to(x.dtype)
+        return out.transpose(1, 2).contiguous().view(bsz, seq_len, dim)
+
+
 class LearnableParamNode(nn.Module):
     def __init__(self, shape: list[int], init: str = "ones") -> None:
         super().__init__()
@@ -741,6 +762,12 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
         )
     if node.type == "Scan_Core":
         return f"self.{nid} = Scan_Core(mode={str(p.get('mode', 'linear_decay'))!r})"
+    if node.type == "RoPE":
+        max_seq = blueprint.global_config.max_seq_len
+        return (
+            f"self.{nid} = RoPENode(n_heads={int(p.get('n_heads', 1))}, "
+            f"max_seq_len={max_seq}, base={float(p.get('rope_base', 10000.0))})"
+        )
     if node.type == "LearnableParam":
         shp = p.get("shape", [1])
         return f"self.{nid} = LearnableParamNode(shape={shp!r}, init={str(p.get('init', 'ones'))!r})"
@@ -958,11 +985,28 @@ def _emit_forward_lines(
             n_out = len(sizes) if isinstance(sizes, list) and sizes else 2
             lhs = ", ".join(f"v_{snid}_out_{i}" for i in range(n_out))
             lines.append(f"{lhs} = torch.split({arg}, {sizes!r}, dim={dim})")
+        elif node.type == "RoPE":
+            arg = src_expr_by_target[f"{nid}:x"]
+            lines.append(f"v_{snid}_out = self.{snid}({arg})")
         elif node.type == "Concat":
             dim = int(node.params.get("dim", -1))
             n_in = int(node.params.get("num_inputs", 2))
-            args = ", ".join(src_expr_by_target[f"{nid}:in_{i}"] for i in range(n_in))
-            lines.append(f"v_{snid}_out = torch.cat([{args}], dim={dim})")
+            n_heads = int(node.params.get("n_heads", 0))
+            in_exprs = [src_expr_by_target[f"{nid}:in_{i}"] for i in range(n_in)]
+            if n_heads > 0 and n_in == 2:
+                # Per-head concat with single-head broadcast (e.g. MLA [k^C, broadcast(k^R)])
+                a_e, b_e = in_exprs
+                lines.append(f"_ca_{snid} = {a_e}.view({a_e}.shape[0], {a_e}.shape[1], {n_heads}, -1)")
+                lines.append(
+                    f"_cb_{snid} = {b_e}.unsqueeze(2).expand(-1, -1, {n_heads}, -1) "
+                    f"if {b_e}.shape[-1] < {n_heads} * 2 or {b_e}.shape[-1] % {n_heads} != 0 "
+                    f"else {b_e}.view({b_e}.shape[0], {b_e}.shape[1], {n_heads}, -1)"
+                )
+                lines.append(
+                    f"v_{snid}_out = torch.cat([_ca_{snid}, _cb_{snid}], dim=-1).reshape({a_e}.shape[0], {a_e}.shape[1], -1)"
+                )
+            else:
+                lines.append(f"v_{snid}_out = torch.cat([{', '.join(in_exprs)}], dim={dim})")
         elif node.type == "Permute":
             arg = src_expr_by_target[f"{nid}:x"]
             dims = node.params.get("dims", [0, 2, 1, 3])

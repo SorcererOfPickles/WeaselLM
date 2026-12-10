@@ -28,6 +28,7 @@ NodeType = Literal[
     "MathOp",
     "Activation",
     "Norm",
+    "RoPE",
     "LearnableParam",
     "SDPA_Core",
     "Scan_Core",
