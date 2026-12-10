@@ -87,3 +87,50 @@ def test_mla_multi_node_l3_graph_runs_and_is_causal(tmp_path: Path) -> None:
     model.eval()
     with torch.no_grad():
         assert torch.allclose(model(x1)[:, :-1], model(x2)[:, :-1], atol=1e-5, rtol=1e-5)
+
+
+def test_native_mla_matrix_absorption_exact_equivalence(tmp_path: Path) -> None:
+    """Verify native MLA training path vs matrix-absorbed incremental KV cache path are mathematically identical."""
+    bp = build_proxy_blueprint(build_llama_preset())
+    for n in bp.subgraphs["llama_block"].nodes:
+        if n.type == "Attention":
+            n.type = "MLA"
+            n.params = {
+                "dim": "$d_model",
+                "n_heads": "$n_heads",
+                "kv_lora_rank": 64,
+                "q_lora_rank": 64,
+                "qk_nope_head_dim": 48,
+                "qk_rope_head_dim": 16,
+                "v_head_dim": 64,
+                "rope_base": 10000.0,
+            }
+    res = resolve_blueprint(bp).blueprint
+    art = generate_pytorch(res, analyze_dag(res))
+    p = tmp_path / "native_mla.py"
+    p.write_text(art.model_py, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("native_mla", p)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    mla = mod.MLA(dim=256, n_heads=4, kv_lora_rank=64, q_lora_rank=64, qk_nope_head_dim=48, qk_rope_head_dim=16, v_head_dim=64)
+    mla.eval()
+    x = torch.randn(2, 12, 256)
+    with torch.no_grad():
+        # 1. Standard training path (SDPA)
+        y_train = mla(x, use_cache=False)
+        # 2. Matrix-absorbed full prefill path
+        y_prefill, cache_full = mla(x, use_cache=True)
+        assert cache_full[0].shape == (2, 12, 64)   # compressed c_kv only
+        assert cache_full[1].shape == (2, 1, 12, 16)  # shared k_rope only
+        assert torch.allclose(y_train, y_prefill, atol=1e-4, rtol=1e-4)
+
+        # 3. Matrix-absorbed incremental token-by-token decoding
+        cache = None
+        ys = []
+        for t in range(12):
+            yt, cache = mla(x[:, t : t + 1, :], kv_cache=cache, use_cache=True)
+            ys.append(yt)
+        y_inc = torch.cat(ys, dim=1)
+        assert torch.allclose(y_train, y_inc, atol=1e-4, rtol=1e-4)

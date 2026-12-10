@@ -52,6 +52,23 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         },
         milestone="M0",
     ),
+    "MLA": NodeSpec(
+        node_type="MLA",
+        category="SequenceMixing",
+        inputs=("x",),
+        outputs=("out",),
+        default_params={
+            "dim": "$d_model",
+            "n_heads": "$n_heads",
+            "kv_lora_rank": 128,
+            "q_lora_rank": 128,
+            "qk_nope_head_dim": 48,
+            "qk_rope_head_dim": 16,
+            "v_head_dim": 64,
+            "rope_base": 10000.0,
+        },
+        milestone="M0",
+    ),
     "SwiGLU": NodeSpec(
         node_type="SwiGLU",
         category="FFN",

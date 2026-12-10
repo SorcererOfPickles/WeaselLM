@@ -168,6 +168,30 @@ def _infer_graph(
             ledger.kv_cache_32k_gb += (kv_bytes_per_tok * 32768 * s_scale * param_mult) / (1024**3)
             ledger.kv_cache_128k_gb += (kv_bytes_per_tok * 131072 * s_scale * param_mult) / (1024**3)
 
+        elif node.type == "MLA":
+            dim = int(p.get("dim", blueprint.global_config.d_model))
+            n_heads = int(p.get("n_heads", blueprint.global_config.n_heads))
+            kv_rank = int(p.get("kv_lora_rank", 128))
+            q_rank = int(p.get("q_lora_rank", 128))
+            d_nope = int(p.get("qk_nope_head_dim", 48))
+            d_rope = int(p.get("qk_rope_head_dim", 16))
+            d_v = int(p.get("v_head_dim", 64))
+            in_edge = incoming_by_target.get(f"{nid}:x")
+            out_shapes["out"] = in_edge[1] if in_edge else [SymbolicDim(axis="B"), SymbolicDim(axis="S"), dim]
+            s_scale = _seq_scale(in_edge)
+            mla_params = (
+                dim * q_rank + q_rank + q_rank * n_heads * (d_nope + d_rope)
+                + dim * kv_rank + kv_rank + kv_rank * n_heads * (d_nope + d_v)
+                + dim * d_rope + (n_heads * d_v) * dim
+            )
+            ledger.body_params += mla_params * param_mult
+            ledger.active_body_params += int(round(mla_params * param_mult * active_scale))
+            ledger.flops_per_token += int(round((2 * mla_params + 4 * n_heads * (d_nope + d_rope) * seq_len * s_scale) * eff_flops_mult * s_scale * active_scale))
+            # Compressed MLA KV cache: only c_kv (kv_rank) + shared k_rope (d_rope) in fp16!
+            kv_bytes_per_tok = (kv_rank + d_rope) * 2
+            ledger.kv_cache_32k_gb += (kv_bytes_per_tok * 32768 * s_scale * param_mult) / (1024**3)
+            ledger.kv_cache_128k_gb += (kv_bytes_per_tok * 131072 * s_scale * param_mult) / (1024**3)
+
         elif node.type == "SwiGLU":
             dim = int(p.get("dim", blueprint.global_config.d_model))
             mult = float(p.get("mult", 2.6667))

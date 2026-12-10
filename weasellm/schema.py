@@ -13,6 +13,7 @@ NodeType = Literal[
     "TokenEmbedding",
     "RMSNorm",
     "Attention",
+    "MLA",
     "SwiGLU",
     "MoE",
     "Linear",

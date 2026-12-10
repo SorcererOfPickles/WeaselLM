@@ -231,6 +231,104 @@ class Attention(nn.Module):
         return res
 
 
+class MLA(nn.Module):
+    """DeepSeek-V2/V3 Multi-Head Latent Attention with matrix-absorbed compressed KV cache."""
+
+    def __init__(
+        self,
+        dim: int,
+        n_heads: int,
+        kv_lora_rank: int = 128,
+        q_lora_rank: int = 128,
+        qk_nope_head_dim: int = 48,
+        qk_rope_head_dim: int = 16,
+        v_head_dim: int = 64,
+        max_seq_len: int = 4096,
+        rope_base: float = 10000.0,
+    ) -> None:
+        super().__init__()
+        self.dim = dim
+        self.n_heads = n_heads
+        self.kv_lora_rank = kv_lora_rank
+        self.q_lora_rank = q_lora_rank
+        self.d_nope = qk_nope_head_dim
+        self.d_rope = qk_rope_head_dim
+        self.d_v = v_head_dim
+        self.scale = 1.0 / math.sqrt(self.d_nope + self.d_rope)
+
+        self.w_dq = nn.Linear(dim, q_lora_rank, bias=False)
+        self.q_norm = RMSNorm(q_lora_rank)
+        self.w_uq = nn.Linear(q_lora_rank, n_heads * self.d_nope, bias=False)
+        self.w_qr = nn.Linear(q_lora_rank, n_heads * self.d_rope, bias=False)
+
+        self.w_dkv = nn.Linear(dim, kv_lora_rank, bias=False)
+        self.kv_norm = RMSNorm(kv_lora_rank)
+        self.w_uk = nn.Linear(kv_lora_rank, n_heads * self.d_nope, bias=False)
+        self.w_uv = nn.Linear(kv_lora_rank, n_heads * self.d_v, bias=False)
+        self.w_kr = nn.Linear(dim, self.d_rope, bias=False)
+
+        self.w_o = nn.Linear(n_heads * self.d_v, dim, bias=False)
+        self.w_o._is_residual_proj = True
+        self.rope = RotaryEmbedding(self.d_rope, max_seq_len=max_seq_len, base=rope_base)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        kv_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
+        use_cache: bool = False,
+    ):
+        bsz, seq_len, _ = x.shape
+        past_len = kv_cache[0].shape[1] if kv_cache is not None else 0
+        total_len = past_len + seq_len
+
+        cos_all, sin_all = self.rope(total_len, x.device)
+        cos = cos_all[:, :, past_len:total_len, :]
+        sin = sin_all[:, :, past_len:total_len, :]
+
+        c_q = self.q_norm(self.w_dq(x))
+        q_nope = self.w_uq(c_q).view(bsz, seq_len, self.n_heads, self.d_nope).transpose(1, 2)
+        q_r_raw = self.w_qr(c_q).view(bsz, seq_len, self.n_heads, self.d_rope).transpose(1, 2).float()
+        q_rope = ((q_r_raw * cos) + (_rotate_half(q_r_raw) * sin)).to(x.dtype)
+
+        c_kv = self.kv_norm(self.w_dkv(x))
+        k_r_raw = self.w_kr(x).view(bsz, seq_len, 1, self.d_rope).transpose(1, 2).float()
+        k_rope = ((k_r_raw * cos) + (_rotate_half(k_r_raw) * sin)).to(x.dtype)
+
+        if not use_cache and kv_cache is None:
+            # Standard training path (SDPA)
+            q = torch.cat([q_nope, q_rope], dim=-1)
+            k_nope = self.w_uk(c_kv).view(bsz, seq_len, self.n_heads, self.d_nope).transpose(1, 2)
+            k = torch.cat([k_nope, k_rope.expand(-1, self.n_heads, -1, -1)], dim=-1)
+            v = self.w_uv(c_kv).view(bsz, seq_len, self.n_heads, self.d_v).transpose(1, 2)
+            out = F.scaled_dot_product_attention(q, k, v, is_causal=True, scale=self.scale)
+            return self.w_o(out.transpose(1, 2).contiguous().view(bsz, seq_len, self.n_heads * self.d_v))
+
+        # Matrix-absorbed inference path: cache ONLY compressed (c_kv, k_rope)
+        if kv_cache is not None:
+            c_kv_all = torch.cat([kv_cache[0], c_kv], dim=1)
+            k_rope_all = torch.cat([kv_cache[1], k_rope], dim=2)
+        else:
+            c_kv_all = c_kv
+            k_rope_all = k_rope
+
+        w_uk = self.w_uk.weight.view(self.n_heads, self.d_nope, self.kv_lora_rank)
+        q_abs = torch.einsum("bhsd,hdc->bhsc", q_nope, w_uk)
+        scores = (
+            torch.matmul(q_abs, c_kv_all.unsqueeze(1).transpose(-1, -2))
+            + torch.matmul(q_rope, k_rope_all.transpose(-1, -2))
+        ) * self.scale
+        if seq_len > 1:
+            q_pos = past_len + torch.arange(seq_len, device=x.device)[:, None]
+            k_pos = torch.arange(total_len, device=x.device)[None, :]
+            scores = scores.masked_fill(k_pos > q_pos, float("-inf"))
+        probs = torch.softmax(scores.float(), dim=-1).to(x.dtype)
+        latent_out = torch.matmul(probs, c_kv_all.unsqueeze(1))
+        w_uv = self.w_uv.weight.view(self.n_heads, self.d_v, self.kv_lora_rank)
+        out_h = torch.einsum("bhsc,hvc->bhsv", latent_out, w_uv)
+        out = self.w_o(out_h.transpose(1, 2).contiguous().view(bsz, seq_len, self.n_heads * self.d_v))
+        return out, (c_kv_all, k_rope_all)
+
+
 class SwiGLU(nn.Module):
     def __init__(self, dim: int, mult: float = 2.6667) -> None:
         super().__init__()
@@ -688,6 +786,16 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
             f"use_enable_gqa={prof.use_enable_gqa}, "
             f"window_size={int(p.get('window_size', 0)) if p.get('mask_type', 'causal') == 'sliding_window' else 0})"
         )
+    if node.type == "MLA":
+        return (
+            f"self.{nid} = MLA(dim={int(p['dim'])}, n_heads={int(p['n_heads'])}, "
+            f"kv_lora_rank={int(p.get('kv_lora_rank', 128))}, "
+            f"q_lora_rank={int(p.get('q_lora_rank', 128))}, "
+            f"qk_nope_head_dim={int(p.get('qk_nope_head_dim', 48))}, "
+            f"qk_rope_head_dim={int(p.get('qk_rope_head_dim', 16))}, "
+            f"v_head_dim={int(p.get('v_head_dim', 64))}, "
+            f"max_seq_len={max_seq}, rope_base={float(p.get('rope_base', 10000.0))})"
+        )
     if node.type == "SwiGLU":
         expr = f"SwiGLU(dim={int(p['dim'])}, mult={float(p.get('mult', 2.6667))})"
         mod_cap = float(p.get("mod_capacity", 1.0))
@@ -815,7 +923,7 @@ def _emit_forward_lines(
         if node.type == "TokenEmbedding":
             arg = src_expr_by_target[f"{nid}:ids"]
             lines.append(f"v_{snid}_out = self.{snid}({arg})")
-        elif node.type in ("RMSNorm", "SwiGLU", "Linear"):
+        elif node.type in ("RMSNorm", "SwiGLU", "Linear", "MLA"):
             arg = src_expr_by_target[f"{nid}:x"]
             lines.append(f"v_{snid}_out = self.{snid}({arg})")
         elif node.type == "MoE":
