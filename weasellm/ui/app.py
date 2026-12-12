@@ -140,23 +140,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.add_table_column(init_width_or_weight=420, width_stretch=True)
             with dpg.table_row():
                 with dpg.child_window(tag="left_panel", width=-1, height=-1, border=False):
-                    if get_active_theme() == "amber":
-                        brand_w = 896
-                        brand_h = 46
-                        brand_dl = dpg.add_drawlist(width=brand_w, height=brand_h, tag="brand_status_bar")
-                        dpg.draw_rectangle(
-                            (0, 0),
-                            (brand_w, brand_h),
-                            color=(120, 96, 43, 255),
-                            fill=(14, 16, 11, 255),
-                            parent=brand_dl,
-                        )
-                        draw_ermine_emblem(brand_dl, 24.0, 23.0, 16.0)
-                        dpg.draw_text((48, 7), "WEASELLM", color=(245, 184, 46, 255), size=18, parent=brand_dl)
-                        dpg.draw_text((48, 26), "NEURAL ARCHITECTURE LABORATORY", color=(152, 128, 71, 255), size=12, parent=brand_dl)
-                        dpg.draw_rectangle((670, 15), (678, 23), color=(164, 181, 121, 255), fill=(164, 181, 121, 255), parent=brand_dl)
-                        dpg.draw_text((686, 11), "SYSTEM READY", color=(164, 181, 121, 255), size=13, parent=brand_dl)
-                        dpg.draw_text((788, 11), "ALPHA / SYS.01", color=(152, 128, 71, 255), size=13, parent=brand_dl)
+                    with dpg.group(tag="brand_bar_slot"):
+                        pass
                     with dpg.group(horizontal=True, tag="graph_tabs_bar"):
                         pass
                     with dpg.child_window(tag="tutorial_container", width=-1, height=190, border=True, show=state.show_tutorial):
@@ -375,6 +360,26 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         _refresh_ledger_only()
 
     def _refresh_right_headers() -> None:
+        if dpg.does_item_exist("brand_bar_slot"):
+            dpg.delete_item("brand_bar_slot", children_only=True)
+            if get_active_theme() == "amber":
+                bw = 896
+                try:
+                    lp_w = int(dpg.get_item_rect_size("left_panel")[0])
+                    if lp_w > 300:
+                        bw = lp_w - 8
+                except Exception:
+                    pass
+                bh = 46
+                bdl = dpg.add_drawlist(width=bw, height=bh, parent="brand_bar_slot")
+                dpg.draw_rectangle((0, 0), (bw, bh), color=(120, 96, 43, 255), fill=(14, 16, 11, 255), parent=bdl)
+                draw_ermine_emblem(bdl, 44.0, 23.0, 15.0)
+                dpg.draw_text((90, 7), "WEASELLM", color=(245, 184, 46, 255), size=18, parent=bdl)
+                dpg.draw_text((90, 26), "NEURAL ARCHITECTURE LABORATORY", color=(152, 128, 71, 255), size=12, parent=bdl)
+                rx = max(360, bw - 226)
+                dpg.draw_rectangle((rx, 15), (rx + 8, 23), color=(164, 181, 121, 255), fill=(164, 181, 121, 255), parent=bdl)
+                dpg.draw_text((rx + 16, 11), "SYSTEM READY", color=(164, 181, 121, 255), size=13, parent=bdl)
+                dpg.draw_text((rx + 118, 11), "ALPHA / SYS.01", color=(152, 128, 71, 255), size=13, parent=bdl)
         _hdr_w = 380
         try:
             _rp_w = int(dpg.get_item_rect_size("right_panel")[0])
@@ -563,30 +568,22 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         zoom_state["dirty"] = True
 
     def _on_mouse_wheel(sender: int | str, app_data: float) -> None:
-        # DearPyGui may drop layout data (KeyError: 'rect_min') for items that are being
-        # re-created in the same frame, so every lookup here must be defensive.
+        # Use viewport & right_panel width instead of get_item_rect_min (which raises KeyError on child_window in DPG 2.3.1).
         try:
             if dpg.is_item_hovered("tutorial_container") or dpg.is_item_hovered("right_panel"):
-                return
-            if not dpg.does_item_exist("left_panel"):
                 return
             pos = dpg.get_mouse_pos(local=False)
             if not pos:
                 return
-            lmin = dpg.get_item_rect_min("left_panel")
-            lmax = dpg.get_item_rect_max("left_panel")
-            if not lmin or not lmax:
-                return
-            top_y = lmin[1]
-            if dpg.does_item_exist("graph_tabs_bar"):
-                try:
-                    tabs_max = dpg.get_item_rect_max("graph_tabs_bar")
-                    if tabs_max and tabs_max[1] > top_y:
-                        top_y = tabs_max[1]
-                except Exception:
-                    pass
-            inside = lmin[0] <= pos[0] <= lmax[0] and top_y <= pos[1] <= lmax[1]
-            if inside:
+            vp_w = dpg.get_viewport_client_width()
+            rp_w = 420
+            try:
+                _rw = int(dpg.get_item_rect_size("right_panel")[0])
+                if _rw > 100:
+                    rp_w = _rw
+            except Exception:
+                pass
+            if 0 <= pos[0] <= (vp_w - rp_w - 8) and pos[1] >= 100:
                 factor = 1.1 if app_data > 0 else 0.9
                 _apply_zoom(zoom_state["value"] * factor)
         except Exception:
