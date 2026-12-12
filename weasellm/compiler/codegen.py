@@ -478,7 +478,6 @@ class MoDWrapper(nn.Module):
 
 
 _VR_SLOT: list = [None]
-_AUX_LOSSES: list = []
 
 
 class MoE(nn.Module):
@@ -915,6 +914,16 @@ def _repeat_inputs(node: NodeDef, blueprint: ArchBlueprint) -> tuple[str, ...]:
     return tuple(sg.inputs) if sg is not None else ("x",)
 
 
+def _subgraph_has_aux(sg_obj: Any) -> bool:
+    if not sg_obj:
+        return False
+    return any(
+        n.type in ("MoE", "AuxLoss")
+        or (n.type == "Unchunk" and bool(n.params.get("intra_chunk_ar", False)))
+        for n in sg_obj.nodes
+    )
+
+
 def _emit_forward_lines(
     nodes: list[NodeDef],
     edges: list[EdgeDef],
@@ -933,7 +942,7 @@ def _emit_forward_lines(
         else:
             src_expr_by_target[e.target] = f"v_{_safe_ident(s_node)}_{_safe_ident(s_port)}"
 
-    lines: list[str] = []
+    lines: list[str] = ["_aux_list: list = []"]
     last_chunk_id: str | None = None
     for nid in order:
         node = node_map[nid]
@@ -947,7 +956,7 @@ def _emit_forward_lines(
         elif node.type == "MoE":
             arg = src_expr_by_target[f"{nid}:x"]
             lines.append(f"v_{snid}_out, _aux_{snid} = self.{snid}({arg})")
-            lines.append(f"_AUX_LOSSES.append(_aux_{snid})")
+            lines.append(f"_aux_list.append(_aux_{snid})")
         elif node.type == "Chunk":
             arg = src_expr_by_target[f"{nid}:x"]
             lines.append(f"_chunk_in_{snid} = {arg}")
@@ -969,9 +978,9 @@ def _emit_forward_lines(
                                 enc_var = f"v_{_safe_ident(tgt_id)}_out"
                                 break
                     lines.append(f"if self.training and v_{snid}_out.device.type != 'meta':")
-                    lines.append(f"    _AUX_LOSSES.append(F.mse_loss(_unit_rms(v_{snid}_out), _unit_rms(_chunk_in_{sc}.detach())))")
+                    lines.append(f"    _aux_list.append(F.mse_loss(_unit_rms(v_{snid}_out), _unit_rms(_chunk_in_{sc}.detach())))")
                     lines.append(f"    if {enc_var}.shape[1] > 1:")
-                    lines.append(f"        _AUX_LOSSES.append(F.mse_loss(_unit_rms({enc_var}[:, :-1]), _unit_rms(v_{sc}_out[:, 1:].detach())))")
+                    lines.append(f"        _aux_list.append(F.mse_loss(_unit_rms({enc_var}[:, :-1]), _unit_rms(v_{sc}_out[:, 1:].detach())))")
             else:
                 lines.append(f"v_{snid}_out = self.{snid}({arg})")
         elif node.type == "Attention":
@@ -1022,26 +1031,49 @@ def _emit_forward_lines(
 
                 sg_obj = blueprint.subgraphs.get(str(node.params.get("subgraph", ""))) if blueprint else None
                 has_vr = bool(sg_obj and any(n.type == "Attention" and bool(n.params.get("value_residual", False)) for n in sg_obj.nodes))
+                has_aux = _subgraph_has_aux(sg_obj)
 
                 if has_vr:
                     lines.append(f"_anchors_{snid} = [None] * {inner_layers}")
                     if inner_layers > 1:
-                        step_lines = [
-                            f"for _i, _blk in enumerate(self.{snid}):",
-                            f"    v_{snid}_out, _v_i = _blk({call_args}, v_anchor=_anchors_{snid}[_i])",
-                            f"    if _t == 0: _anchors_{snid}[_i] = _v_i",
-                        ]
+                        if has_aux:
+                            step_lines = [
+                                f"for _i, _blk in enumerate(self.{snid}):",
+                                f"    v_{snid}_out, _v_i, _aux_i = _blk({call_args}, v_anchor=_anchors_{snid}[_i])",
+                                f"    if _t == 0: _anchors_{snid}[_i] = _v_i",
+                                f"    if _aux_i is not None: _aux_list.append(_aux_i)",
+                            ]
+                        else:
+                            step_lines = [
+                                f"for _i, _blk in enumerate(self.{snid}):",
+                                f"    v_{snid}_out, _v_i = _blk({call_args}, v_anchor=_anchors_{snid}[_i])",
+                                f"    if _t == 0: _anchors_{snid}[_i] = _v_i",
+                            ]
                     else:
-                        step_lines = [
-                            f"v_{snid}_out, _v_i = self.{snid}({call_args}, v_anchor=_anchors_{snid}[0])",
-                            f"if _t == 0: _anchors_{snid}[0] = _v_i",
-                        ]
+                        if has_aux:
+                            step_lines = [
+                                f"v_{snid}_out, _v_i, _aux_i = self.{snid}({call_args}, v_anchor=_anchors_{snid}[0])",
+                                f"if _t == 0: _anchors_{snid}[0] = _v_i",
+                                f"if _aux_i is not None: _aux_list.append(_aux_i)",
+                            ]
+                        else:
+                            step_lines = [
+                                f"v_{snid}_out, _v_i = self.{snid}({call_args}, v_anchor=_anchors_{snid}[0])",
+                                f"if _t == 0: _anchors_{snid}[0] = _v_i",
+                            ]
                 else:
-                    step_lines = (
-                        [f"for _blk in self.{snid}:", f"    v_{snid}_out = _blk({call_args})"]
-                        if inner_layers > 1
-                        else [f"v_{snid}_out = self.{snid}({call_args})"]
-                    )
+                    if has_aux:
+                        step_lines = (
+                            [f"for _blk in self.{snid}:", f"    v_{snid}_out, _aux_i = _blk({call_args})", f"    if _aux_i is not None: _aux_list.append(_aux_i)"]
+                            if inner_layers > 1
+                            else [f"v_{snid}_out, _aux_i = self.{snid}({call_args})", f"if _aux_i is not None: _aux_list.append(_aux_i)"]
+                        )
+                    else:
+                        step_lines = (
+                            [f"for _blk in self.{snid}:", f"    v_{snid}_out = _blk({call_args})"]
+                            if inner_layers > 1
+                            else [f"v_{snid}_out = self.{snid}({call_args})"]
+                        )
                 if use_loop_norm:
                     step_lines.append(f"v_{snid}_out = self.{snid}_loop_norm(v_{snid}_out)")
 
@@ -1065,9 +1097,18 @@ def _emit_forward_lines(
             else:
                 sg_obj = blueprint.subgraphs.get(str(node.params.get("subgraph", ""))) if blueprint else None
                 has_vr = bool(sg_obj and any(n.type == "Attention" and bool(n.params.get("value_residual", False)) for n in sg_obj.nodes))
-                if has_vr:
+                has_aux = _subgraph_has_aux(sg_obj)
+                if has_vr and has_aux:
+                    lines.append(f"for _block in self.{snid}:")
+                    lines.append(f"    v_{snid}_out, _, _aux_i = _block({call_args})")
+                    lines.append(f"    if _aux_i is not None: _aux_list.append(_aux_i)")
+                elif has_vr:
                     lines.append(f"for _block in self.{snid}:")
                     lines.append(f"    v_{snid}_out, _ = _block({call_args})")
+                elif has_aux:
+                    lines.append(f"for _block in self.{snid}:")
+                    lines.append(f"    v_{snid}_out, _aux_i = _block({call_args})")
+                    lines.append(f"    if _aux_i is not None: _aux_list.append(_aux_i)")
                 else:
                     lines.append(f"for _block in self.{snid}:")
                     lines.append(f"    v_{snid}_out = _block({call_args})")
@@ -1076,7 +1117,7 @@ def _emit_forward_lines(
             lines.append(f"v_{snid}_out = {arg}")
             if float(node.params.get("weight", 0.0)) > 0.0:
                 lines.append("if labels is not None:")
-                lines.append(f"    _AUX_LOSSES.append(self.{snid}({arg}, labels))")
+                lines.append(f"    _aux_list.append(self.{snid}({arg}, labels))")
         elif node.type == "SDPA_Core":
             q_a = src_expr_by_target[f"{nid}:q"]
             k_a = src_expr_by_target[f"{nid}:k"]
@@ -1251,7 +1292,17 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
                 in_args += ", e: torch.Tensor | None = None"
             in_args += ", v_anchor: torch.Tensor | None = None"
         fwd_lines = _emit_forward_lines(sg.nodes, sg.edges, order, sg.inputs, sg.outputs, blueprint)
-        if has_vr:
+        has_aux = _subgraph_has_aux(sg)
+        if has_aux:
+            last_ret = fwd_lines[-1]
+            if last_ret.startswith("return "):
+                ret_expr = last_ret[7:]
+                fwd_lines[-1] = "_aux_sub = sum(_aux_list) if _aux_list else None"
+                if has_vr:
+                    fwd_lines.append(f"return {ret_expr}, _v_out, _aux_sub")
+                else:
+                    fwd_lines.append(f"return {ret_expr}, _aux_sub")
+        elif has_vr:
             last_ret = fwd_lines[-1]
             if last_ret.startswith("return "):
                 fwd_lines[-1] = f"return {last_ret[7:]}, _v_out"
@@ -1301,16 +1352,15 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
     ret_idx = max(i for i, ln in enumerate(fwd_lines) if ln.startswith("return "))
     logits_var = fwd_lines[ret_idx].replace("return ", "")
     fwd_lines = fwd_lines[:ret_idx] + [f"logits = {logits_var}"] + fwd_lines[ret_idx + 1 :]
-    fwd_lines.insert(0, "_AUX_LOSSES.clear()")
     fwd_lines.append("if labels is None:")
     fwd_lines.append("    return logits")
     fwd_lines.append("shift_logits = logits[:, :-1, :].contiguous()")
     fwd_lines.append("shift_labels = labels[:, 1:].contiguous()")
     fwd_lines.append("ce_loss = F.cross_entropy(shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1))")
     aux_coef = float(blueprint.global_config.aux_loss_coef)
-    fwd_lines.append(f"total_aux = (sum(_AUX_LOSSES) * {aux_coef}) if _AUX_LOSSES else ce_loss.new_zeros(())")
+    fwd_lines.append(f"total_aux = (sum(_aux_list) * {aux_coef}) if _aux_list else ce_loss.new_zeros(())")
     fwd_lines.append("total_loss = ce_loss + total_aux")
-    fwd_lines.append("return logits, total_loss, {'ce_loss': ce_loss, 'aux_loss': total_aux}")
+    fwd_lines.append("return logits, total_loss, {'ce_loss': ce_loss, 'aux_loss': total_aux, 'total_loss': total_loss}")
     fwd_block = "\n".join(f"        {ln}" for ln in fwd_lines)
 
     in_param = _safe_ident(blueprint.graph.inputs[0]) if blueprint.graph.inputs else "ids"

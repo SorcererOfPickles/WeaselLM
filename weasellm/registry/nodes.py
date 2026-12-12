@@ -460,6 +460,7 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         outputs=("out",),
         default_params={"dim": "$d_model", "num_experts": 8, "top_k": 2, "mult": 2.6667},
         milestone="M3",
+        aux_loss_spec={"kind": "load_balance", "default_coef": 0.01},
     ),
     "Linear": NodeSpec(
         node_type="Linear",
@@ -540,6 +541,7 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
             "source_chunk": "",
         },
         milestone="M3",
+        aux_loss_spec={"kind": "intra_chunk_ar", "default_coef": 1.0},
     ),
     # Level 3: Open Tensor Algebra Primitives (9, incl. Linear above)
     "Split": NodeSpec(
@@ -664,6 +666,7 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         count_params=_mtp_count_params,
         estimate_flops=_mtp_estimate_flops,
         validate_config=lambda nid, p, sg: [],
+        aux_loss_spec={"kind": "mtp", "default_coef": 0.3},
     ),
     "MoD": NodeSpec(
         node_type="MoD",
@@ -682,7 +685,7 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         estimate_flops=_mod_estimate_flops,
         validate_config=lambda nid, p, sg: [],
         weight_binding={"router": "dim"},
-        aux_loss_spec={"type": "capacity_rate", "target_param": "capacity"},
+        aux_loss_spec={"kind": "capacity_rate", "default_coef": 0.01, "target_param": "capacity"},
     ),
 }
 
