@@ -393,12 +393,22 @@ class MTPHeads(nn.Module):
 class MoDWrapper(nn.Module):
     """Mixture-of-Depths: static top-k in training, causal EMA threshold in eval/generation."""
 
-    def __init__(self, inner: nn.Module, dim: int, capacity: float = 0.5, residual_inner: bool = True) -> None:
+    def __init__(
+        self,
+        inner: nn.Module,
+        dim: int,
+        capacity: float = 0.5,
+        residual_inner: bool = True,
+        routing_mode: str = "legacy",
+    ) -> None:
         super().__init__()
         self.inner = inner
         self.router = nn.Linear(dim, 1, bias=False)
         self.capacity = float(capacity)
         self.residual_inner = residual_inner
+        self.routing_mode = str(routing_mode)
+        self.last_target_rate = float(capacity)
+        self.last_actual_rate = float(capacity)
         self.register_buffer("ema_threshold", torch.tensor(0.5))
 
     def forward(self, x: torch.Tensor, *args: torch.Tensor, **kwargs):
@@ -406,8 +416,9 @@ class MoDWrapper(nn.Module):
             return self.inner(x, *args, **kwargs)
         bsz, seq_len, dim = x.shape
         score = torch.sigmoid(self.router(x)).squeeze(-1)
-        if self.training:
+        if self.routing_mode == "legacy" and self.training:
             k = max(1, int(seq_len * self.capacity))
+            self.last_actual_rate = float(k / max(1, seq_len))
             top_w, top_idx = torch.topk(score, k, dim=1)
             with torch.no_grad():
                 thr_val = top_w.min(dim=1).values.mean().to(self.ema_threshold.dtype)
@@ -427,8 +438,9 @@ class MoDWrapper(nn.Module):
                 res = out.scatter_add(1, idx_exp, (y_sel * top_w.unsqueeze(-1)).to(x.dtype))
             return (res, *raw_sel[1:]) if is_tuple else res
 
-        # Causal eval/generation: independent per-token threshold (no future leakage, works for seq_len=1)
+        # Causal threshold: independent per-token threshold (no future leakage, works for seq_len=1)
         mask = score >= self.ema_threshold
+        self.last_actual_rate = float(mask.float().mean().item())
         out = x.clone() if self.residual_inner else torch.zeros_like(x)
         if not mask.any():
             if kwargs.get("return_v", False):
@@ -802,7 +814,9 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
         expr = f"SwiGLU(dim={int(p['dim'])}, mult={float(p.get('mult', 2.6667))})"
         mod_cap = float(p.get("mod_capacity", 1.0))
         if mod_cap < 1.0:
-            expr = f"MoDWrapper({expr}, {int(p['dim'])}, {mod_cap}, residual_inner=False)"
+            routing_mode = str(p.get("routing_mode", "legacy"))
+            rm_arg = f", routing_mode={routing_mode!r}" if routing_mode != "legacy" else ""
+            expr = f"MoDWrapper({expr}, {int(p['dim'])}, {mod_cap}, residual_inner=False{rm_arg})"
         return f"self.{nid} = {expr}"
     if node.type == "Linear":
         cls = "BitLinear" if str(p.get("quant", "fp16")) == "int158" else "nn.Linear"
@@ -849,10 +863,12 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
         inner_layers = max(1, int(p.get("inner_layers", 1)))
         mod_cap = float(p.get("mod_capacity", 1.0))
         mod_scope = str(p.get("mod_scope", "block"))
+        routing_mode = str(p.get("routing_mode", "legacy"))
+        rm_arg = f", routing_mode={routing_mode!r}" if routing_mode != "legacy" else ""
         dim = int(blueprint.global_config.d_model)
 
         def _wrap(expr: str) -> str:
-            return f"MoDWrapper({expr}, {dim}, {mod_cap})" if (mod_cap < 1.0 and mod_scope == "block") else expr
+            return f"MoDWrapper({expr}, {dim}, {mod_cap}{rm_arg})" if (mod_cap < 1.0 and mod_scope == "block") else expr
 
         if bool(p.get("share_weights", False)):
             use_loop_norm = bool(p.get("loop_norm", inner_layers > 1 or bool(p.get("dynamic_t", False))))

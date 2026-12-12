@@ -360,6 +360,25 @@ def _repeat_validate_config(
     return []
 
 
+def _mod_infer_shape(
+    p: dict[str, Any], in_shapes: dict[str, TensorShape], ctx: ResourceContext
+) -> dict[str, TensorShape]:
+    return {"out": in_shapes["x"]}
+
+
+def _mod_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, int, int]:
+    # Physical parameters are never scaled by capacity; router has `dim` weights.
+    dim = int(p.get("dim", ctx.d_model))
+    total = dim * ctx.param_mult
+    return 0, total, total
+
+
+def _mod_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
+    dim = int(p.get("dim", ctx.d_model))
+    seq = max(1, int(ctx.seq_len * ctx.seq_scale))
+    return int(round(2 * seq * dim * ctx.flops_mult * ctx.active_scale))
+
+
 NODE_REGISTRY: dict[NodeType, NodeSpec] = {
     "TokenEmbedding": NodeSpec(
         node_type="TokenEmbedding",
@@ -645,6 +664,25 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         count_params=_mtp_count_params,
         estimate_flops=_mtp_estimate_flops,
         validate_config=lambda nid, p, sg: [],
+    ),
+    "MoD": NodeSpec(
+        node_type="MoD",
+        category="L1_Routing",
+        inputs=("x",),
+        outputs=("out",),
+        default_params={
+            "dim": "$d_model",
+            "capacity": 0.5,
+            "routing_mode": "legacy",
+            "residual_inner": True,
+        },
+        milestone="M1",
+        infer_shape=_mod_infer_shape,
+        count_params=_mod_count_params,
+        estimate_flops=_mod_estimate_flops,
+        validate_config=lambda nid, p, sg: [],
+        weight_binding={"router": "dim"},
+        aux_loss_spec={"type": "capacity_rate", "target_param": "capacity"},
     ),
 }
 

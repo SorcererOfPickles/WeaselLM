@@ -418,6 +418,18 @@ def _infer_graph(
                     dim_r = int(blueprint.global_config.d_model)
                     ledger.body_params += dim_r * child_param_mult
                     ledger.active_body_params += dim_r * child_param_mult
+                    if any(n.type == "Attention" for n in sg.nodes):
+                        diagnostics.append(
+                            LintDiagnostic(
+                                level="warn",
+                                node_id=nid,
+                                subgraph_id=subgraph_id,
+                                message=(
+                                    "Attention-wrapped MoD (mod_scope='block') packs selected tokens contiguously "
+                                    "without original position_ids; prefer mod_scope='ffn_only' for strict RoPE position preservation."
+                                ),
+                            )
+                        )
                 sg_out = _infer_graph(
                     sg.nodes,
                     sg.edges,
