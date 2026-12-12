@@ -475,66 +475,40 @@ def get_plot_series_theme(primary: bool = True) -> int | str:
 
 
 def draw_ermine_emblem(dl_id: int | str, cx: float, cy: float, r: float) -> None:
-    """Draw a crisp, low-poly flat vector emblem of the winter ermine gripping a crowned basilisk."""
+    """Draw a crisp, low-poly flat vector emblem of the winter ermine (stoat) alone."""
     def p(nx: float, ny: float) -> tuple[float, float]:
         return (cx + nx * r, cy + ny * r)
 
-    frame_col = (48, 41, 26, 255)       # #30291A
-    bg_col = (14, 16, 11, 255)          # #0E100B
-    bas_dark = (120, 96, 43, 255)       # #78602B
-    bas_mid = (152, 128, 71, 255)       # #988047
+    frame_col = (120, 96, 43, 255)      # #78602B
+    bg_col = (18, 19, 15, 255)          # #12130F
     erm_light = (255, 242, 198, 255)    # #FFF2C6
-    erm_shade = (255, 215, 122, 255)    # #FFD77A
+    erm_shade = (245, 184, 46, 255)     # #F5B82E
     tail_black = (8, 9, 7, 255)         # #080907
 
-    # Subtle circular frame
     dpg.draw_circle((cx, cy), r, color=frame_col, fill=bg_col, thickness=1.5, parent=dl_id)
 
-    # Coiled crowned basilisk (lower-right / center-bottom)
-    basilisk_coil = [
-        p(-0.55, 0.52), p(-0.20, 0.68), p(0.32, 0.65),
-        p(0.62, 0.35), p(0.45, 0.08), p(0.05, 0.25),
-        p(-0.32, 0.28),
-    ]
-    dpg.draw_polygon(basilisk_coil, color=bas_dark, fill=bas_dark, parent=dl_id)
-
-    basilisk_neck = [
-        p(-0.10, 0.22), p(0.22, -0.05), p(0.48, -0.18),
-        p(0.62, -0.02), p(0.38, 0.22), p(0.08, 0.38),
-    ]
-    dpg.draw_polygon(basilisk_neck, color=bas_mid, fill=bas_mid, parent=dl_id)
-
-    # Basilisk head + 3-point crown
-    basilisk_head = [
-        p(0.35, -0.15), p(0.55, -0.32), p(0.75, -0.18),
-        p(0.60, -0.02),
-    ]
-    dpg.draw_polygon(basilisk_head, color=bas_mid, fill=bas_mid, parent=dl_id)
-    dpg.draw_triangle(p(0.45, -0.25), p(0.50, -0.44), p(0.56, -0.28), color=bas_dark, fill=bas_dark, parent=dl_id)
-    dpg.draw_triangle(p(0.56, -0.28), p(0.63, -0.42), p(0.66, -0.24), color=bas_dark, fill=bas_dark, parent=dl_id)
-
-    # Winter ermine arched over and gripping the basilisk's neck
+    # Sleek arched winter ermine silhouette (head right, tail left)
     ermine_body = [
-        p(-0.68, 0.10), p(-0.42, -0.35), p(-0.05, -0.58),
-        p(0.28, -0.45), p(0.38, -0.20), p(0.15, -0.12),
-        p(-0.10, -0.28), p(-0.38, -0.05),
+        p(-0.62, 0.25), p(-0.38, -0.18), p(-0.02, -0.44),
+        p(0.32, -0.36), p(0.48, -0.05), p(0.24, 0.22),
+        p(-0.08, 0.08), p(-0.36, 0.34),
     ]
     dpg.draw_polygon(ermine_body, color=erm_light, fill=erm_light, parent=dl_id)
 
-    # Ermine lower-belly facet & forelimb gripping neck
-    dpg.draw_triangle(p(-0.10, -0.28), p(0.15, -0.12), p(0.05, 0.06), color=erm_shade, fill=erm_shade, parent=dl_id)
-    dpg.draw_triangle(p(0.15, -0.12), p(0.38, -0.20), p(0.26, 0.04), color=erm_shade, fill=erm_shade, parent=dl_id)
+    # Amber belly facet & foreleg
+    dpg.draw_triangle(p(-0.08, 0.08), p(0.24, 0.22), p(0.18, 0.48), color=erm_shade, fill=erm_shade, parent=dl_id)
+    dpg.draw_triangle(p(-0.36, 0.34), p(-0.08, 0.08), p(-0.18, 0.48), color=erm_shade, fill=erm_shade, parent=dl_id)
 
-    # Ermine head & ear
+    # Alert head + pointed ear + eye
     dpg.draw_polygon(
-        [p(0.18, -0.46), p(0.38, -0.52), p(0.48, -0.32), p(0.30, -0.22)],
+        [p(0.28, -0.36), p(0.66, -0.26), p(0.72, -0.08), p(0.40, 0.02)],
         color=erm_light, fill=erm_light, parent=dl_id,
     )
-    dpg.draw_triangle(p(0.16, -0.46), p(0.22, -0.64), p(0.30, -0.48), color=erm_shade, fill=erm_shade, parent=dl_id)
+    dpg.draw_triangle(p(0.26, -0.35), p(0.34, -0.62), p(0.46, -0.34), color=erm_shade, fill=erm_shade, parent=dl_id)
+    dpg.draw_circle(p(0.50, -0.22), max(1.2, r * 0.07), color=tail_black, fill=tail_black, parent=dl_id)
 
-    # Black-tipped ermine tail
+    # Iconic black-tipped stoat tail
     dpg.draw_polygon(
-        [p(-0.68, 0.10), p(-0.38, -0.05), p(-0.56, 0.36), p(-0.75, 0.28)],
+        [p(-0.62, 0.25), p(-0.36, 0.34), p(-0.56, 0.62), p(-0.78, 0.48)],
         color=tail_black, fill=tail_black, parent=dl_id,
     )
-    dpg.draw_polyline([p(-0.42, -0.35), p(-0.05, -0.58), p(0.28, -0.45)], color=erm_shade, thickness=1.2, parent=dl_id)
