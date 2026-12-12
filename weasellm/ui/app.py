@@ -26,10 +26,15 @@ from weasellm.ui.theme import (
     get_danger_red_button_theme,
     get_plot_series_theme,
     get_primary_button_theme,
+    get_splitter_theme,
     get_tokens,
     set_active_theme,
 )
 from weasellm.ui.tutorial import TUTORIAL_STEPS, render_tutorial_banner
+
+# Right-hand instrument column: order matters for the draggable splitters.
+SECTION_ORDER = ["inspector", "ledger", "plot", "log"]
+DEFAULT_SECTION_HEIGHTS = {"inspector": 196, "ledger": 232, "plot": 212, "log": -1}
 
 
 def _load_cjk_font_if_available() -> None:
@@ -54,6 +59,36 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     tags: dict[str, int | str] = {}
     zoom_state = {"value": 1.0, "dirty": False, "refresh_all": False}
+    section_heights = dict(DEFAULT_SECTION_HEIGHTS)
+
+    def _resize_sections(upper: str, lower: str, delta) -> None:
+        """Drag handler for the thin bars between right-panel sections."""
+        dy = 0.0
+        if isinstance(delta, (list, tuple)) and len(delta) >= 2:
+            dy = float(delta[1])
+        if abs(dy) < 0.5:
+            return
+        upper_h = section_heights[upper]
+        if lower == "log":
+            new_h = max(90.0, min(upper_h + dy, 1200.0))
+            section_heights[upper] = new_h
+            dpg.configure_item(f"{upper}_section", height=int(new_h))
+            return
+        lower_h = section_heights[lower]
+        new_h = max(90.0, upper_h + dy)
+        shift = new_h - upper_h
+        if lower_h - shift < 90.0:
+            shift = lower_h - 90.0
+            new_h = upper_h + shift
+        section_heights[upper] = new_h
+        section_heights[lower] = lower_h - shift
+        dpg.configure_item(f"{upper}_section", height=int(new_h))
+        dpg.configure_item(f"{lower}_section", height=int(section_heights[lower]))
+
+    def _make_splitter(idx: int) -> None:
+        bar = dpg.add_button(label="", height=7, width=-1, tag=f"splitter_{idx}")
+        dpg.bind_item_theme(bar, get_splitter_theme())
+
 
     with dpg.window(tag="main_window", label="WeaselLM Studio (v0.4.0)"):
         with dpg.menu_bar():
@@ -125,69 +160,81 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                         pass
 
                 with dpg.child_window(tag="right_panel", width=-1, height=-1, border=False):
-                    with dpg.child_window(tag="inspector_container", height=210):
-                        pass
-                    with dpg.child_window(tag="ledger_container", height=285):
-                        dpg.bind_item_theme("ledger_container", get_compact_panel_theme())
-                    with dpg.child_window(tag="plot_container", height=180):
-                        with dpg.group(tag="wt_header_slot"):
-                            pass
-                        with dpg.collapsing_header(label="Wind Tunnel Settings", tag="wt_settings_header", default_open=False):
-                            dpg.add_checkbox(
-                                label="Synthetic (Smoke Test)",
-                                default_value=state.wt_synthetic,
-                                callback=lambda _s, a: setattr(state, "wt_synthetic", bool(a)),
-                            )
-                            dpg.add_input_text(
-                                label="Dataset",
-                                default_value=state.wt_dataset,
-                                callback=lambda _s, a: setattr(state, "wt_dataset", str(a)),
-                            )
-                            dpg.add_input_text(
-                                label="Dataset File",
-                                default_value=state.wt_dataset_file,
-                                callback=lambda _s, a: setattr(state, "wt_dataset_file", str(a)),
-                            )
-                            dpg.add_input_text(
-                                label="Tokenizer",
-                                default_value=state.wt_tokenizer,
-                                callback=lambda _s, a: setattr(state, "wt_tokenizer", str(a)),
-                            )
-                            dpg.add_input_int(
-                                label="Max Tokens",
-                                default_value=state.wt_max_tokens,
-                                min_value=128,
-                                min_clamped=True,
-                                callback=lambda _s, a: setattr(state, "wt_max_tokens", int(a)),
-                            )
-                            dpg.add_input_int(
-                                label="Seq Len",
-                                default_value=state.wt_seq_len,
-                                min_value=16,
-                                min_clamped=True,
-                                callback=lambda _s, a: setattr(state, "wt_seq_len", int(a)),
-                            )
-                            dpg.add_input_text(
-                                label="Seeds",
-                                default_value=state.wt_seeds,
-                                callback=lambda _s, a: setattr(state, "wt_seeds", str(a)),
-                            )
-                        with dpg.plot(label=t("panel.plot"), tag="wt_plot", height=-1, width=-1):
-                            dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast, outside=True)
-                            dpg.add_plot_axis(dpg.mvXAxis, label="", tag="wt_x_axis")
-                            with dpg.plot_axis(dpg.mvYAxis, label="", tag="wt_y_axis"):
-                                dpg.add_line_series([], [], label=t("panel.series_proxy"), tag="wt_proxy_series")
-                                dpg.add_line_series([], [], label=t("panel.series_base"), tag="wt_base_series")
-                        dpg.bind_item_theme("wt_proxy_series", get_plot_series_theme(primary=True))
-                        dpg.bind_item_theme("wt_base_series", get_plot_series_theme(primary=False))
-                        dpg.set_axis_limits("wt_x_axis", 0.0, 20.0)
-                        dpg.set_axis_limits("wt_y_axis", 0.0, 9.0)
-                    with dpg.child_window(tag="log_container", height=-1):
-                        dpg.bind_item_theme("log_container", get_compact_log_theme())
-                        with dpg.group(tag="log_header_slot"):
-                            pass
-                        dpg.add_text(t("panel.log"), tag="log_title", color=get_tokens()["accent"])
-                        dpg.add_text(state.last_log, tag="log_text", wrap=360)
+                    # Each section: pinned amber header (never scrolls) + scrolling body.
+                    # The thin bars between sections are draggable to resize them.
+                    def _section_body(name: str) -> None:
+                        if name == "inspector":
+                            with dpg.child_window(tag="inspector_container", height=-1, border=False):
+                                pass
+                        elif name == "ledger":
+                            with dpg.child_window(tag="ledger_container", height=-1, border=False):
+                                dpg.bind_item_theme("ledger_container", get_compact_panel_theme())
+                        elif name == "plot":
+                            with dpg.child_window(tag="plot_container", height=-1, border=False):
+                                with dpg.collapsing_header(label="Wind Tunnel Settings", tag="wt_settings_header", default_open=False):
+                                    dpg.add_checkbox(
+                                        label="Synthetic (Smoke Test)",
+                                        default_value=state.wt_synthetic,
+                                        callback=lambda _s, a: setattr(state, "wt_synthetic", bool(a)),
+                                    )
+                                    dpg.add_input_text(
+                                        label="Dataset",
+                                        default_value=state.wt_dataset,
+                                        callback=lambda _s, a: setattr(state, "wt_dataset", str(a)),
+                                    )
+                                    dpg.add_input_text(
+                                        label="Dataset File",
+                                        default_value=state.wt_dataset_file,
+                                        callback=lambda _s, a: setattr(state, "wt_dataset_file", str(a)),
+                                    )
+                                    dpg.add_input_text(
+                                        label="Tokenizer",
+                                        default_value=state.wt_tokenizer,
+                                        callback=lambda _s, a: setattr(state, "wt_tokenizer", str(a)),
+                                    )
+                                    dpg.add_input_int(
+                                        label="Max Tokens",
+                                        default_value=state.wt_max_tokens,
+                                        min_value=128,
+                                        min_clamped=True,
+                                        callback=lambda _s, a: setattr(state, "wt_max_tokens", int(a)),
+                                    )
+                                    dpg.add_input_int(
+                                        label="Seq Len",
+                                        default_value=state.wt_seq_len,
+                                        min_value=16,
+                                        min_clamped=True,
+                                        callback=lambda _s, a: setattr(state, "wt_seq_len", int(a)),
+                                    )
+                                    dpg.add_input_text(
+                                        label="Seeds",
+                                        default_value=state.wt_seeds,
+                                        callback=lambda _s, a: setattr(state, "wt_seeds", str(a)),
+                                    )
+                                with dpg.plot(label=t("panel.plot"), tag="wt_plot", height=-1, width=-1):
+                                    dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast, outside=True)
+                                    dpg.add_plot_axis(dpg.mvXAxis, label="", tag="wt_x_axis")
+                                    with dpg.plot_axis(dpg.mvYAxis, label="", tag="wt_y_axis"):
+                                        dpg.add_line_series([], [], label=t("panel.series_proxy"), tag="wt_proxy_series")
+                                        dpg.add_line_series([], [], label=t("panel.series_base"), tag="wt_base_series")
+                                dpg.bind_item_theme("wt_proxy_series", get_plot_series_theme(primary=True))
+                                dpg.bind_item_theme("wt_base_series", get_plot_series_theme(primary=False))
+                                dpg.set_axis_limits("wt_x_axis", 0.0, 20.0)
+                                dpg.set_axis_limits("wt_y_axis", 0.0, 9.0)
+                        else:
+                            with dpg.child_window(tag="log_container", height=-1, border=False):
+                                dpg.bind_item_theme("log_container", get_compact_log_theme())
+                                dpg.add_text(t("panel.log"), tag="log_title", color=get_tokens()["accent"])
+                                dpg.add_text(state.last_log, tag="log_text", wrap=360)
+
+                    for _idx, _name in enumerate(SECTION_ORDER):
+                        _h = section_heights.get(_name, -1)
+                        with dpg.child_window(tag=f"{_name}_section", height=_h, border=True):
+                            with dpg.group(tag=f"{_name}_header_slot"):
+                                pass
+                            _section_body(_name)
+                        if _idx < len(SECTION_ORDER) - 1:
+                            _make_splitter(_idx)
 
     def _select_layer(l_idx: int) -> None:
         if l_idx == -10:  # toggle MTP heads
@@ -323,6 +370,13 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         _refresh_ledger_only()
 
     def _refresh_all() -> None:
+        _hdr_w = 380
+        try:
+            _rp_w = int(dpg.get_item_rect_size("right_panel")[0])
+            if _rp_w > 120:
+                _hdr_w = _rp_w - 10
+        except Exception:
+            _hdr_w = 380
         if dpg.does_item_exist("menu_presets"):
             dpg.configure_item("menu_presets", label=t("menu.presets"))
         if dpg.does_item_exist("menu_edit"):
@@ -342,14 +396,21 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if dpg.does_item_exist("wt_base_series"):
             dpg.configure_item("wt_base_series", label=t("panel.series_base"))
             dpg.bind_item_theme("wt_base_series", get_plot_series_theme(primary=False))
-        if dpg.does_item_exist("wt_header_slot"):
-            dpg.delete_item("wt_header_slot", children_only=True)
+        if dpg.does_item_exist("plot_header_slot"):
+            dpg.delete_item("plot_header_slot", children_only=True)
             if get_active_theme() == "amber":
                 draw_inverted_header(
-                    "wt_header_slot",
+                    "plot_header_slot",
                     "[03]",
                     "WIND TUNNEL" if is_en() else "风洞实验",
                     "LIVE" if state.bench_proc is not None else "IDLE",
+                    width=_hdr_w,
+                )
+            else:
+                dpg.add_text(
+                    t("panel.plot"),
+                    parent="plot_header_slot",
+                    color=tok["accent"],
                 )
         if dpg.does_item_exist("log_header_slot"):
             dpg.delete_item("log_header_slot", children_only=True)
@@ -358,6 +419,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     "log_header_slot",
                     "[04]",
                     "SYSTEM LOG" if is_en() else "系统日志",
+                    width=_hdr_w,
                 )
         if dpg.does_item_exist("log_title"):
             dpg.configure_item("log_title", show=(get_active_theme() != "amber"))
@@ -451,8 +513,41 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if state.show_tutorial:
             render_tutorial_banner("tutorial_container", state, _goto_tutorial_step, _toggle_tutorial)
         _render_active_view()
-        render_inspector_panel("inspector_container", state, _refresh_ledger_and_view)
-        render_ledger_panel("ledger_container", state)
+        bp_name = state.blueprint.meta.name
+        if dpg.does_item_exist("inspector_header_slot"):
+            dpg.delete_item("inspector_header_slot", children_only=True)
+            if get_active_theme() == "amber":
+                draw_inverted_header(
+                    "inspector_header_slot",
+                    "[01]",
+                    "模型核心参数" if not is_en() else "MODEL PARAMETERS",
+                    bp_name,
+                    width=_hdr_w,
+                )
+            else:
+                dpg.add_text(
+                    f"{'Blueprint' if is_en() else '当前蓝图'}: {bp_name}",
+                    parent="inspector_header_slot",
+                    color=(180, 220, 255),
+                )
+        if dpg.does_item_exist("ledger_header_slot"):
+            dpg.delete_item("ledger_header_slot", children_only=True)
+            if get_active_theme() == "amber":
+                draw_inverted_header(
+                    "ledger_header_slot",
+                    "[02]",
+                    "RESOURCE TELEMETRY" if is_en() else "资源遥测",
+                    "STATIC EST.",
+                    width=_hdr_w,
+                )
+            else:
+                dpg.add_text(
+                    t("panel.ledger"),
+                    parent="ledger_header_slot",
+                    color=(130, 200, 255),
+                )
+        render_inspector_panel("inspector_container", state, _refresh_ledger_and_view, show_header=False)
+        render_ledger_panel("ledger_container", state, show_header=False)
 
     def _apply_zoom(new_zoom: float) -> None:
         zoom_state["value"] = max(0.5, min(2.0, new_zoom))
@@ -483,8 +578,33 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         except Exception:
             return
 
+    def _splitter_under_mouse() -> int | None:
+        for _i in range(len(SECTION_ORDER) - 1):
+            _tag = f"splitter_{_i}"
+            try:
+                if dpg.does_item_exist(_tag) and dpg.is_item_hovered(_tag):
+                    return _i
+            except Exception:
+                continue
+        return None
+
+    def _on_mouse_down(sender: int | str, app_data) -> None:
+        zoom_state["split"] = _splitter_under_mouse()
+
+    def _on_mouse_release(sender: int | str, app_data) -> None:
+        zoom_state["split"] = None
+
+    def _on_splitter_drag(sender: int | str, app_data) -> None:
+        _idx = zoom_state.get("split")
+        if _idx is None:
+            return
+        _resize_sections(SECTION_ORDER[_idx], SECTION_ORDER[_idx + 1], app_data)
+
     with dpg.handler_registry():
         dpg.add_mouse_wheel_handler(callback=_on_mouse_wheel)
+        dpg.add_mouse_down_handler(button=0, callback=_on_mouse_down)
+        dpg.add_mouse_release_handler(button=0, callback=_on_mouse_release)
+        dpg.add_mouse_drag_handler(button=0, threshold=0.0, callback=_on_splitter_drag)
         dpg.add_key_press_handler(dpg.mvKey_U, callback=lambda: _dive_up())
         dpg.add_key_press_handler(dpg.mvKey_Back, callback=lambda: _dive_up())
         dpg.add_key_press_handler(dpg.mvKey_Delete, callback=lambda: _delete_selected())
@@ -575,7 +695,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         _refresh_all()
 
     def _refresh_ledger_only() -> None:
-        render_ledger_panel("ledger_container", state)
+        render_ledger_panel("ledger_container", state, show_header=False)
         dpg.set_value("log_text", state.last_log)
 
     def _refresh_ledger_and_view() -> None:
@@ -750,6 +870,9 @@ def run_ui_tour(out_dir: Path) -> None:
 
     def _snap(filename: str) -> None:
         refresh_all()  # type: ignore[operator]
+        _pump(4)
+        # Second pass: once layout is solved the header bars can stretch to the panel width.
+        refresh_all()  # type: ignore[operator]
         _pump(8)
         dpg.output_frame_buffer(str(out_dir / filename))
         _pump(3)
@@ -904,7 +1027,7 @@ def launch_app() -> None:
         cur_sel = get_selected_node_ids()
         if cur_sel != last_sel:
             last_sel = list(cur_sel)
-            render_inspector_panel("inspector_container", state, lambda: render_ledger_panel("ledger_container", state))
+            render_inspector_panel("inspector_container", state, lambda: render_ledger_panel("ledger_container", state, show_header=False), show_header=False)
         if zoom_state["refresh_all"]:  # type: ignore[index]
             zoom_state["refresh_all"] = False  # type: ignore[index]
             zoom_state["dirty"] = False  # type: ignore[index]

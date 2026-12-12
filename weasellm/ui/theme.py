@@ -419,6 +419,23 @@ def get_node_theme(node_type: str, shared_weight: bool = False) -> int | str:
     return tag
 
 
+def get_splitter_theme() -> int | str:
+    """Nearly invisible 7px bar used as a draggable divider between right-panel sections."""
+    tok = get_tokens()
+    tag = f"theme_splitter_{_ACTIVE_THEME}"
+    if dpg.does_item_exist(tag):
+        return tag
+    with dpg.theme(tag=tag):
+        with dpg.theme_component(dpg.mvButton):
+            dpg.add_theme_color(dpg.mvThemeCol_Button, tok["bg_panel"], category=dpg.mvThemeCat_Core)
+            dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, tok["border_l1_ctrl"], category=dpg.mvThemeCat_Core)
+            dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, tok["accent"], category=dpg.mvThemeCat_Core)
+            dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, 0, category=dpg.mvThemeCat_Core)
+            dpg.add_theme_style(dpg.mvStyleVar_FramePadding, 0, 0, category=dpg.mvThemeCat_Core)
+            dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, 0, category=dpg.mvThemeCat_Core)
+    return tag
+
+
 def draw_inverted_header(
     parent_tag: int | str,
     code: str,

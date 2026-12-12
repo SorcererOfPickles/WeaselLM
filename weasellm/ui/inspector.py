@@ -46,6 +46,7 @@ def render_inspector_panel(
     parent_tag: int | str,
     state: AppState,
     on_change: Callable[[], None],
+    show_header: bool = True,
 ) -> None:
     dpg.delete_item(parent_tag, children_only=True)
     gc = state.blueprint.global_config
@@ -53,14 +54,14 @@ def render_inspector_panel(
 
     raw_name = state.blueprint.meta.name
     bp_name = _PLAIN_BLUEPRINT_NAMES.get(raw_name, raw_name) if (state.plain_mode and not is_en()) else raw_name
-    if get_active_theme() == "amber":
+    if show_header and get_active_theme() == "amber":
         draw_inverted_header(
             parent_tag,
             "[01]",
             "模型核心参数" if not is_en() else "MODEL PARAMETERS",
             bp_name,
         )
-    else:
+    elif show_header:
         dpg.add_text(f"{'Blueprint' if is_en() else '当前蓝图'}: {bp_name}", parent=parent_tag, color=(180, 220, 255))
         dpg.add_separator(parent=parent_tag)
         dpg.add_text(t("panel.inspector") if (state.plain_mode or is_en()) else "Global Config ($vars)", parent=parent_tag)

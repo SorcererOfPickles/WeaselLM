@@ -11,18 +11,19 @@ from weasellm.ui.theme import draw_inverted_header, get_active_theme, get_tokens
 from weasellm.ui.tutorial import compute_theoretical_delta
 
 
-def _render_amber_telemetry(parent_tag: int | str, state: AppState) -> None:
+def _render_amber_telemetry(parent_tag: int | str, state: AppState, show_header: bool = True) -> None:
     """Render Soyuz/BRT-inspired Scientific Telemetry Instrument Panel in amber mode."""
     assert state.inf_full is not None
     lf = state.inf_full.ledger
     tok = get_tokens()
 
-    draw_inverted_header(
-        parent_tag,
-        "[02]",
-        "RESOURCE TELEMETRY" if is_en() else "资源遥测",
-        "STATIC EST.",
-    )
+    if show_header:
+        draw_inverted_header(
+            parent_tag,
+            "[02]",
+            "RESOURCE TELEMETRY" if is_en() else "资源遥测",
+            "STATIC EST.",
+        )
 
     dl = dpg.add_drawlist(width=380, height=150, parent=parent_tag)
     dpg.draw_rectangle(
@@ -160,7 +161,7 @@ def _render_amber_telemetry(parent_tag: int | str, state: AppState) -> None:
     dpg.draw_text((322, 132), val_right, color=val_col, size=13, parent=dl)
 
 
-def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
+def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: bool = True) -> None:
     dpg.delete_item(parent_tag, children_only=True)
     if state.inf_full is None or state.inf_proxy is None or state.baseline is None:
         return
@@ -170,7 +171,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
     b = state.baseline
 
     if get_active_theme() == "amber":
-        _render_amber_telemetry(parent_tag, state)
+        _render_amber_telemetry(parent_tag, state, show_header=show_header)
         deltas = compute_theoretical_delta(state)
         if deltas:
             with dpg.group(horizontal=True, parent=parent_tag):
@@ -180,7 +181,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
                 )
                 dpg.add_button(
                     label="Pin baseline" if is_en() else "锁定基准",
-                    callback=lambda: (state.pin_current_as_baseline(), render_ledger_panel(parent_tag, state)),
+                    callback=lambda: (state.pin_current_as_baseline(), render_ledger_panel(parent_tag, state, show_header=show_header)),
                 )
             for txt, col in deltas:
                 dpg.add_text(f"  {txt}", parent=parent_tag, wrap=355, color=col)
@@ -203,7 +204,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
                 dpg.add_text("Capability & cost delta:", color=(125, 195, 255))
                 dpg.add_button(
                     label="Pin as baseline",
-                    callback=lambda: (state.pin_current_as_baseline(), render_ledger_panel(parent_tag, state)),
+                    callback=lambda: (state.pin_current_as_baseline(), render_ledger_panel(parent_tag, state, show_header=show_header)),
                 )
             for txt, col in deltas:
                 dpg.add_text(f"  {txt}", parent=parent_tag, wrap=355, color=col)
@@ -240,7 +241,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
                 dpg.add_text("理论能力与代价变化:", color=(125, 195, 255))
                 dpg.add_button(
                     label="锁定当前为基准",
-                    callback=lambda: (state.pin_current_as_baseline(), render_ledger_panel(parent_tag, state)),
+                    callback=lambda: (state.pin_current_as_baseline(), render_ledger_panel(parent_tag, state, show_header=show_header)),
                 )
             for txt, col in deltas:
                 dpg.add_text(f"  {txt}", parent=parent_tag, wrap=355, color=col)
