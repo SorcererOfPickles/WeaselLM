@@ -89,6 +89,10 @@ THEME_TOKENS: dict[str, dict[str, Any]] = {
         "bg_window": (8, 9, 7, 255),
         "bg_card": (18, 19, 15, 255),
         "border": (245, 184, 46, 200),
+        "border_l0_grid": (48, 41, 26, 255),
+        "border_l1_ctrl": (120, 96, 43, 255),
+        "border_l2_panel": (217, 164, 49, 255),
+        "border_l3_active": (255, 209, 102, 255),
         "border_structural": (130, 98, 28, 255),
         "grid_line": (130, 98, 28, 80),
         "text_secondary": (196, 154, 66, 255),
@@ -238,8 +242,8 @@ def apply_global_theme() -> None:
                 dpg.add_theme_color(dpg.mvThemeCol_ChildBg, tok["bg_panel"])
                 dpg.add_theme_color(dpg.mvThemeCol_PopupBg, tok["bg_panel"])
                 dpg.add_theme_color(dpg.mvThemeCol_MenuBarBg, tok["bg_panel"])
-                dpg.add_theme_color(dpg.mvThemeCol_Border, tok["border"])
-                dpg.add_theme_color(dpg.mvThemeCol_Separator, tok["border"])
+                dpg.add_theme_color(dpg.mvThemeCol_Border, tok.get("border_l1_ctrl", tok["border"]))
+                dpg.add_theme_color(dpg.mvThemeCol_Separator, tok.get("border_l1_ctrl", tok["border"]))
                 dpg.add_theme_color(dpg.mvThemeCol_Text, tok["text_primary"])
                 dpg.add_theme_color(dpg.mvThemeCol_TextDisabled, tok["text_secondary"])
                 dpg.add_theme_color(dpg.mvThemeCol_FrameBg, tok["frame_bg"])
@@ -261,7 +265,9 @@ def apply_global_theme() -> None:
                 dpg.add_theme_color(dpg.mvNodeCol_NodeBackground, tok["bg_card"], category=dpg.mvThemeCat_Nodes)
                 dpg.add_theme_color(dpg.mvNodeCol_NodeBackgroundHovered, tok["node_bg_hovered"], category=dpg.mvThemeCat_Nodes)
                 dpg.add_theme_color(dpg.mvNodeCol_NodeBackgroundSelected, tok["node_bg_selected"], category=dpg.mvThemeCat_Nodes)
-                dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok["border"], category=dpg.mvThemeCat_Nodes)
+                dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok.get("border_l2_panel", tok["border"]), category=dpg.mvThemeCat_Nodes)
+                if hasattr(dpg, "mvNodeCol_NodeOutlineSelected"):
+                    dpg.add_theme_color(dpg.mvNodeCol_NodeOutlineSelected, tok.get("border_l3_active", tok["accent"]), category=dpg.mvThemeCat_Nodes)
                 dpg.add_theme_color(dpg.mvNodeCol_Pin, tok["pin_color"], category=dpg.mvThemeCat_Nodes)
                 dpg.add_theme_style(dpg.mvNodeStyleVar_NodeCornerRounding, tok["node_rounding"], category=dpg.mvThemeCat_Nodes)
                 dpg.add_theme_style(dpg.mvNodeStyleVar_NodePadding, *tok["node_padding"], category=dpg.mvThemeCat_Nodes)
@@ -310,7 +316,7 @@ def get_primary_button_theme() -> int | str:
             dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, tok["primary_btn_hover"])
             dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, tok["primary_btn_active"])
             dpg.add_theme_color(dpg.mvThemeCol_Text, tok["primary_btn_text"])
-            dpg.add_theme_color(dpg.mvThemeCol_Border, tok["success"])
+            dpg.add_theme_color(dpg.mvThemeCol_Border, tok.get("border_l3_active", tok["success"]))
             dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, tok["rounding"])
             dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, tok["border_size"])
     return tag
@@ -403,7 +409,9 @@ def get_node_theme(node_type: str, shared_weight: bool = False) -> int | str:
             )
             dpg.add_theme_style(dpg.mvNodeStyleVar_NodeCornerRounding, tok["node_rounding"], category=dpg.mvThemeCat_Nodes)
             if _ACTIVE_THEME == "amber" and not shared_weight:
-                dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok["border"], category=dpg.mvThemeCat_Nodes)
+                dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok.get("border_l2_panel", tok["border"]), category=dpg.mvThemeCat_Nodes)
+                if hasattr(dpg, "mvNodeCol_NodeOutlineSelected"):
+                    dpg.add_theme_color(dpg.mvNodeCol_NodeOutlineSelected, tok.get("border_l3_active", tok["accent"]), category=dpg.mvThemeCat_Nodes)
                 dpg.add_theme_style(dpg.mvNodeStyleVar_NodeBorderThickness, 2.0, category=dpg.mvThemeCat_Nodes)
             if shared_weight:
                 dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok["success"], category=dpg.mvThemeCat_Nodes)
@@ -464,3 +472,69 @@ def get_plot_series_theme(primary: bool = True) -> int | str:
             dpg.add_theme_color(dpg.mvPlotCol_Line, color, category=dpg.mvThemeCat_Plots)
             dpg.add_theme_style(dpg.mvPlotStyleVar_LineWeight, 2.0, category=dpg.mvThemeCat_Plots)
     return tag
+
+
+def draw_ermine_emblem(dl_id: int | str, cx: float, cy: float, r: float) -> None:
+    """Draw a crisp, low-poly flat vector emblem of the winter ermine gripping a crowned basilisk."""
+    def p(nx: float, ny: float) -> tuple[float, float]:
+        return (cx + nx * r, cy + ny * r)
+
+    frame_col = (48, 41, 26, 255)       # #30291A
+    bg_col = (14, 16, 11, 255)          # #0E100B
+    bas_dark = (120, 96, 43, 255)       # #78602B
+    bas_mid = (152, 128, 71, 255)       # #988047
+    erm_light = (255, 242, 198, 255)    # #FFF2C6
+    erm_shade = (255, 215, 122, 255)    # #FFD77A
+    tail_black = (8, 9, 7, 255)         # #080907
+
+    # Subtle circular frame
+    dpg.draw_circle((cx, cy), r, color=frame_col, fill=bg_col, thickness=1.5, parent=dl_id)
+
+    # Coiled crowned basilisk (lower-right / center-bottom)
+    basilisk_coil = [
+        p(-0.55, 0.52), p(-0.20, 0.68), p(0.32, 0.65),
+        p(0.62, 0.35), p(0.45, 0.08), p(0.05, 0.25),
+        p(-0.32, 0.28),
+    ]
+    dpg.draw_polygon(basilisk_coil, color=bas_dark, fill=bas_dark, parent=dl_id)
+
+    basilisk_neck = [
+        p(-0.10, 0.22), p(0.22, -0.05), p(0.48, -0.18),
+        p(0.62, -0.02), p(0.38, 0.22), p(0.08, 0.38),
+    ]
+    dpg.draw_polygon(basilisk_neck, color=bas_mid, fill=bas_mid, parent=dl_id)
+
+    # Basilisk head + 3-point crown
+    basilisk_head = [
+        p(0.35, -0.15), p(0.55, -0.32), p(0.75, -0.18),
+        p(0.60, -0.02),
+    ]
+    dpg.draw_polygon(basilisk_head, color=bas_mid, fill=bas_mid, parent=dl_id)
+    dpg.draw_triangle(p(0.45, -0.25), p(0.50, -0.44), p(0.56, -0.28), color=bas_dark, fill=bas_dark, parent=dl_id)
+    dpg.draw_triangle(p(0.56, -0.28), p(0.63, -0.42), p(0.66, -0.24), color=bas_dark, fill=bas_dark, parent=dl_id)
+
+    # Winter ermine arched over and gripping the basilisk's neck
+    ermine_body = [
+        p(-0.68, 0.10), p(-0.42, -0.35), p(-0.05, -0.58),
+        p(0.28, -0.45), p(0.38, -0.20), p(0.15, -0.12),
+        p(-0.10, -0.28), p(-0.38, -0.05),
+    ]
+    dpg.draw_polygon(ermine_body, color=erm_light, fill=erm_light, parent=dl_id)
+
+    # Ermine lower-belly facet & forelimb gripping neck
+    dpg.draw_triangle(p(-0.10, -0.28), p(0.15, -0.12), p(0.05, 0.06), color=erm_shade, fill=erm_shade, parent=dl_id)
+    dpg.draw_triangle(p(0.15, -0.12), p(0.38, -0.20), p(0.26, 0.04), color=erm_shade, fill=erm_shade, parent=dl_id)
+
+    # Ermine head & ear
+    dpg.draw_polygon(
+        [p(0.18, -0.46), p(0.38, -0.52), p(0.48, -0.32), p(0.30, -0.22)],
+        color=erm_light, fill=erm_light, parent=dl_id,
+    )
+    dpg.draw_triangle(p(0.16, -0.46), p(0.22, -0.64), p(0.30, -0.48), color=erm_shade, fill=erm_shade, parent=dl_id)
+
+    # Black-tipped ermine tail
+    dpg.draw_polygon(
+        [p(-0.68, 0.10), p(-0.38, -0.05), p(-0.56, 0.36), p(-0.75, 0.28)],
+        color=tail_black, fill=tail_black, parent=dl_id,
+    )
+    dpg.draw_polyline([p(-0.42, -0.35), p(-0.05, -0.58), p(0.28, -0.45)], color=erm_shade, thickness=1.2, parent=dl_id)

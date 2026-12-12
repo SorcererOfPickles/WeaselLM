@@ -21,38 +21,38 @@ def _render_amber_telemetry(parent_tag: int | str, state: AppState) -> None:
         parent_tag,
         "[02]",
         "RESOURCE TELEMETRY" if is_en() else "资源遥测",
-        f"{lf.weights_q4_mb:.0f}MB Q4",
+        "STATIC EST.",
     )
 
-    dl = dpg.add_drawlist(width=380, height=130, parent=parent_tag)
+    dl = dpg.add_drawlist(width=380, height=150, parent=parent_tag)
     dpg.draw_rectangle(
         (0, 0),
-        (380, 130),
+        (380, 150),
         color=tok["border_structural"],
         fill=(12, 13, 10, 255),
         parent=dl,
     )
 
-    # Row 1: Primary parameter readout + FP16 / KV cache
+    # Row 1: Primary parameter readout + FP16 MiB readout (both size=24)
     dpg.draw_text(
-        (8, 6),
+        (8, 5),
         format_params(lf.total_params),
         color=tok["text_primary"],
         size=24,
         parent=dl,
     )
     dpg.draw_text(
-        (178, 8),
-        f"FP16: {lf.weights_fp16_mb:.1f} MB",
+        (160, 5),
+        f"{lf.weights_fp16_mb:.1f} MiB",
         color=tok["accent"],
-        size=15,
+        size=24,
         parent=dl,
     )
     dpg.draw_text(
-        (178, 25),
-        f"KV 128K: {lf.kv_cache_128k_gb:.2f} GB",
+        (160, 28),
+        f"Q4: {lf.weights_q4_mb:.0f} MiB  |  KV 128K: {lf.kv_cache_128k_gb:.2f} GB",
         color=tok["text_secondary"],
-        size=13,
+        size=12,
         parent=dl,
     )
 
@@ -149,6 +149,15 @@ def _render_amber_telemetry(parent_tag: int | str, state: AppState) -> None:
         size=13,
         parent=dl,
     )
+
+    # Row 5: Graph validation status line
+    err_count = len(state.inf_full.errors) if state.inf_full and hasattr(state.inf_full, "errors") else 0
+    val_col = tok["success"] if err_count == 0 else tok["error"]
+    val_left = "GRAPH VALIDATED" if err_count == 0 else "GRAPH ERROR"
+    val_right = f"ERR {err_count:02d}"
+    dpg.draw_line((8, 129), (372, 129), color=tok["border_structural"], thickness=1, parent=dl)
+    dpg.draw_text((8, 132), val_left, color=val_col, size=13, parent=dl)
+    dpg.draw_text((322, 132), val_right, color=val_col, size=13, parent=dl)
 
 
 def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:

@@ -17,6 +17,7 @@ from weasellm.ui.ledger import render_ledger_panel
 from weasellm.ui.state import AppState
 from weasellm.ui.theme import (
     apply_global_theme,
+    draw_ermine_emblem,
     draw_inverted_header,
     get_accent_button_theme,
     get_active_theme,
@@ -99,6 +100,23 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.add_table_column(init_width_or_weight=420, width_stretch=True)
             with dpg.table_row():
                 with dpg.child_window(tag="left_panel", width=-1, height=-1, border=False):
+                    if get_active_theme() == "amber":
+                        brand_w = 896
+                        brand_h = 46
+                        brand_dl = dpg.add_drawlist(width=brand_w, height=brand_h, tag="brand_status_bar")
+                        dpg.draw_rectangle(
+                            (0, 0),
+                            (brand_w, brand_h),
+                            color=(120, 96, 43, 255),
+                            fill=(14, 16, 11, 255),
+                            parent=brand_dl,
+                        )
+                        draw_ermine_emblem(brand_dl, 24.0, 23.0, 16.0)
+                        dpg.draw_text((48, 7), "WEASELLM", color=(245, 184, 46, 255), size=18, parent=brand_dl)
+                        dpg.draw_text((48, 26), "NEURAL ARCHITECTURE LABORATORY", color=(152, 128, 71, 255), size=12, parent=brand_dl)
+                        dpg.draw_rectangle((670, 15), (678, 23), color=(164, 181, 121, 255), fill=(164, 181, 121, 255), parent=brand_dl)
+                        dpg.draw_text((686, 11), "SYSTEM READY", color=(164, 181, 121, 255), size=13, parent=brand_dl)
+                        dpg.draw_text((788, 11), "ALPHA / SYS.01", color=(152, 128, 71, 255), size=13, parent=brand_dl)
                     with dpg.group(horizontal=True, tag="graph_tabs_bar"):
                         pass
                     with dpg.child_window(tag="tutorial_container", width=-1, height=190, border=True, show=state.show_tutorial):
@@ -155,7 +173,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                                 callback=lambda _s, a: setattr(state, "wt_seeds", str(a)),
                             )
                         with dpg.plot(label=t("panel.plot"), tag="wt_plot", height=-1, width=-1):
-                            dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast)
+                            dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast, outside=True)
                             dpg.add_plot_axis(dpg.mvXAxis, label="", tag="wt_x_axis")
                             with dpg.plot_axis(dpg.mvYAxis, label="", tag="wt_y_axis"):
                                 dpg.add_line_series([], [], label=t("panel.series_proxy"), tag="wt_proxy_series")
@@ -370,8 +388,14 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             else:
                 disp_lbl = "L3 张量图" if lvl == "L3" else lbl
             if idx == last_crumb:
-                # Current page: plain label, so it does not read as clickable.
-                dpg.add_text(disp_lbl, parent="graph_tabs_bar", color=tok["text_primary"])
+                # Current page: solid #F5B82E pill with #080907 text in amber mode.
+                if get_active_theme() == "amber":
+                    est_w = int(sum(14 if ord(ch) > 127 else 8.2 for ch in disp_lbl) + 16)
+                    pill_dl = dpg.add_drawlist(width=max(76, est_w), height=22, parent="graph_tabs_bar")
+                    dpg.draw_rectangle((0, 0), (max(76, est_w), 22), color=tok["accent"], fill=tok["accent"], parent=pill_dl)
+                    dpg.draw_text((8, 3), disp_lbl, color=tok["text_black"], size=14, parent=pill_dl)
+                else:
+                    dpg.add_text(disp_lbl, parent="graph_tabs_bar", color=tok["text_primary"])
             else:
                 crumb_btn = dpg.add_button(label=disp_lbl, parent="graph_tabs_bar", user_data=idx, callback=lambda s, a, u: _jump_crumb(u))
                 dpg.bind_item_theme(crumb_btn, get_accent_button_theme())
