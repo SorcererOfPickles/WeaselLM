@@ -6,10 +6,16 @@ import dearpygui.dearpygui as dpg
 
 from weasellm.compiler.weight_binding import resolve_weight_bindings
 from weasellm.formatting import format_params
+from weasellm.ui.diagram import MOD_COMMENT_EN, MOD_COMMENT_ZH
 from weasellm.ui.i18n import is_en
 from weasellm.ui.state import AppState
 from weasellm.ui.theme import draw_inverted_header, get_active_theme, get_tokens
 from weasellm.ui.tutorial import compute_theoretical_delta
+
+
+def _measured_activation_rate(state: AppState) -> float | None:
+    """Measured MoD activation rate; only available after a real wind-tunnel run."""
+    return getattr(state, "mod_actual_rate", None)
 
 
 def _render_amber_telemetry(parent_tag: int | str, state: AppState, show_header: bool = True) -> None:
@@ -122,19 +128,37 @@ def _render_amber_telemetry(parent_tag: int | str, state: AppState, show_header:
     )
 
     mod_active = mod_val is not None
-    mod_txt = f"MoD CAP: {int(round(mod_val * 100))}%" if mod_active else "MoD CAP: N/A"
+    # Two distinct numbers: the capacity we *schedule* (target) and what the model
+    # actually routed (measured). The latter is N/A until a wind-tunnel run reports it.
+    measured = _measured_activation_rate(state)
+    mod_txt = f"MoD TARGET {int(round(mod_val * 100))}%" if mod_active else "MoD TARGET N/A"
     dpg.draw_rectangle(
         (8, 106),
-        (186, 124),
+        (150, 124),
         color=tok["accent"] if mod_active else tok["border_structural"],
         fill=(28, 26, 16, 255) if mod_active else (16, 17, 13, 255),
         parent=dl,
     )
     dpg.draw_text(
-        (14, 108),
+        (13, 108),
         mod_txt,
         color=tok["accent"] if mod_active else tok["text_secondary"],
-        size=13,
+        size=12,
+        parent=dl,
+    )
+    act_txt = f"ACTUAL {int(round(measured * 100))}%" if measured is not None else "ACTUAL N/A"
+    dpg.draw_rectangle(
+        (154, 106),
+        (252, 124),
+        color=tok["success"] if measured is not None else tok["border_structural"],
+        fill=(24, 28, 18, 255) if measured is not None else (16, 17, 13, 255),
+        parent=dl,
+    )
+    dpg.draw_text(
+        (159, 108),
+        act_txt,
+        color=tok["success"] if measured is not None else tok["text_secondary"],
+        size=12,
         parent=dl,
     )
 
@@ -148,17 +172,17 @@ def _render_amber_telemetry(parent_tag: int | str, state: AppState, show_header:
         loop_active = False
         loop_txt = "LOOP SHARE: N/A"
     dpg.draw_rectangle(
-        (194, 106),
+        (256, 106),
         (372, 124),
         color=tok["success"] if loop_active else tok["border_structural"],
         fill=(24, 28, 18, 255) if loop_active else (16, 17, 13, 255),
         parent=dl,
     )
     dpg.draw_text(
-        (200, 108),
+        (261, 109),
         loop_txt,
         color=tok["success"] if loop_active else tok["text_secondary"],
-        size=13,
+        size=11,
         parent=dl,
     )
 
@@ -181,8 +205,33 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
     lp = state.inf_proxy.ledger
     b = state.baseline
 
+    # Capacity (target) is a schedule knob; only a wind-tunnel run measures the real rate.
+    mod_cap: float | None = None
+    for node in state.blueprint.graph.nodes:
+        if node.type == "Repeat":
+            cap = float(node.params.get("mod_capacity", 1.0))
+            if cap < 1.0:
+                mod_cap = cap if mod_cap is None else min(mod_cap, cap)
+    measured_rate = _measured_activation_rate(state)
+
     if get_active_theme() == "amber":
         _render_amber_telemetry(parent_tag, state, show_header=show_header)
+        if mod_cap is not None:
+            dpg.add_text(
+                MOD_COMMENT_EN if is_en() else MOD_COMMENT_ZH,
+                parent=parent_tag,
+                wrap=355,
+                color=get_tokens()["accent"],
+            )
+            dpg.add_text(
+                (
+                    f"  TARGET RATE = {int(round(mod_cap * 100))}% (capacity)  |  "
+                    f"ACTUAL RATE = {f'{int(round(measured_rate * 100))}%' if measured_rate is not None else 'N/A (not measured)'}"
+                ),
+                parent=parent_tag,
+                wrap=355,
+                color=get_tokens()["text_secondary"],
+            )
         deltas = compute_theoretical_delta(state)
         if deltas:
             with dpg.group(horizontal=True, parent=parent_tag):
@@ -225,6 +274,15 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
         is_sw = any(n.type == "Attention" and n.params.get("mask_type") == "sliding_window" for sg in state.blueprint.subgraphs.values() for n in sg.nodes)
         dpg.add_separator(parent=parent_tag)
         dpg.add_text("Notes:", parent=parent_tag, color=(255, 215, 130))
+        if mod_cap is not None:
+            dpg.add_text(f"• {MOD_COMMENT_EN}", parent=parent_tag, wrap=330, color=(180, 235, 180))
+            dpg.add_text(
+                f"  TARGET RATE {int(round(mod_cap * 100))}% (capacity) / "
+                f"ACTUAL RATE {f'{int(round(measured_rate * 100))}%' if measured_rate is not None else 'N/A'}",
+                parent=parent_tag,
+                wrap=330,
+                color=(255, 220, 130),
+            )
         if is_moe:
             dpg.add_text("• MoE enabled: large total capacity, only top-k experts run per token.", parent=parent_tag, wrap=330, color=(180, 235, 180))
         if is_looped:
@@ -263,6 +321,15 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
         is_sw = any(n.type == "Attention" and n.params.get("mask_type") == "sliding_window" for sg in state.blueprint.subgraphs.values() for n in sg.nodes)
         dpg.add_separator(parent=parent_tag)
         dpg.add_text("架构点评:", parent=parent_tag, color=(255, 215, 130))
+        if mod_cap is not None:
+            dpg.add_text(f"• {MOD_COMMENT_ZH}", parent=parent_tag, wrap=330, color=(180, 235, 180))
+            dpg.add_text(
+                f"  目标激活率 {int(round(mod_cap * 100))}%（容量）/ "
+                f"实测激活率 {f'{int(round(measured_rate * 100))}%' if measured_rate is not None else 'N/A（未实测）'}",
+                parent=parent_tag,
+                wrap=330,
+                color=(255, 220, 130),
+            )
         if is_moe:
             dpg.add_text("• 已启用多专家分工：总参数大但每次只激活部分专家，推理更快。", parent=parent_tag, wrap=330, color=(180, 235, 180))
         if is_looped:

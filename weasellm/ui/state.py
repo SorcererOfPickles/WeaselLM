@@ -23,6 +23,7 @@ from weasellm.presets import (
 from weasellm.registry.nodes import NODE_REGISTRY
 from weasellm.schema import ArchBlueprint, EdgeDef, NodeDef, NodeType
 from weasellm.ui.history import UndoRedoStack
+from weasellm.ui.viewport import Viewport
 
 
 class AppState:
@@ -61,11 +62,46 @@ class AppState:
         self.last_dry_run_ok: bool = False
         self.project_path: Path | None = None
         self.dirty: bool = False
+        # --- Viewport state (graph space is never mutated by these) ---
+        # screen = (graph_pos + pan) * graph_zoom, see weasellm.ui.viewport
+        self.graph_zoom: float = 1.0
+        self.pan_x: float = 0.0
+        self.pan_y: float = 0.0
+        self.wheel_zoom_mode: bool = False
+        #: Measured MoD activation rate from a wind-tunnel run (None = never measured).
+        self.mod_actual_rate: float | None = None
         self.proxy_steps: list[float] = []
         self.proxy_losses: list[float] = []
         self.base_steps: list[float] = []
         self.base_losses: list[float] = []
         self.recompute()
+
+    # ------------------------------------------------------------------
+    # Viewport (graph <-> viewport space); never touches blueprint positions.
+    # ------------------------------------------------------------------
+    def viewport(self) -> Viewport:
+        return Viewport(self.graph_zoom, self.pan_x, self.pan_y)
+
+    def set_viewport(self, viewport: Viewport) -> None:
+        self.graph_zoom = viewport.zoom
+        self.pan_x = viewport.pan_x
+        self.pan_y = viewport.pan_y
+
+    def reset_view(self) -> None:
+        """Reset both zoom and pan back to the 1:1 overview."""
+        self.graph_zoom = 1.0
+        self.pan_x = 0.0
+        self.pan_y = 0.0
+
+    def reset_pan(self) -> None:
+        self.pan_x = 0.0
+        self.pan_y = 0.0
+
+    def zoom_at(self, factor: float, anchor: tuple[float, float]) -> None:
+        self.set_viewport(self.viewport().zoom_by(factor, anchor))
+
+    def pan_by(self, dx: float, dy: float) -> None:
+        self.set_viewport(self.viewport().panned_by(dx, dy))
 
     def load_preset(self, name: str) -> None:
         presets = {
@@ -82,6 +118,7 @@ class AppState:
             self.blueprint = presets[name]()
             self.active_graph = "diagram"
             self.nav_stack = [("L0", "模型总览")]
+            self.reset_view()
             self.recompute()
             self.last_log = f"Loaded preset: {name}"
 
@@ -309,6 +346,7 @@ class AppState:
         self.active_graph = "root"
         self.nav_stack = [("L0", "模型总览")]
         self.l0_edit_mode = True
+        self.reset_view()
         self.recompute()
         self.last_log = "Created blank model (L0 Graph Edit Mode)"
 
@@ -509,6 +547,7 @@ class AppState:
         self.dirty = False
         self.active_graph = "diagram"
         self.nav_stack = [("L0", "模型总览")]
+        self.reset_view()
         self.recompute()
         self.last_log = f"已打开工程: {path.name}"
 

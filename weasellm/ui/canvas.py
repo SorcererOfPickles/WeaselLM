@@ -1,7 +1,13 @@
-"""Interactive DearPyGui node_editor canvas with Plain/Geek mode, soft grid, and left-to-right flow."""
+"""Interactive DearPyGui node_editor canvas with Plain/Geek mode, soft grid, and left-to-right flow.
+
+Zoom/pan is applied in *viewport space* (``screen = padding + (graph + pan) * zoom``):
+node positions stored in the blueprint are never scaled, and the canvas grows with the
+graph bounds so a zoomed drawing is no longer clipped by the node editor container.
+"""
 
 from __future__ import annotations
 
+import time
 from typing import Callable
 
 import dearpygui.dearpygui as dpg
@@ -17,31 +23,116 @@ from weasellm.ui.theme import (
     get_soft_grid_theme,
     get_tokens,
 )
+from weasellm.ui.viewport import (
+    Bounds,
+    CanvasPlacement,
+    Rect,
+    Viewport,
+    bounds_from_rects,
+    graph_content_bounds,
+    selection_bounds,
+)
 
 _LIVE_EDITOR_ID: int | str | None = None
 _LIVE_NODE_TAGS: dict[str, tuple[int | str, float]] = {}
 _LIVE_TAG_TO_NODE_ID: dict[int | str, str] = {}
 _LIVE_GRAPH_KEY: str | None = None
+_LIVE_PORT_TAGS: dict[str, int | str] = {}
+_LIVE_NODE_SIZES: dict[tuple[str, str], tuple[float, float]] = {}
+_LIVE_PLACEMENT: CanvasPlacement | None = None
+_LIVE_CANVAS_SIZE: tuple[float, float] = (0.0, 0.0)
+_LIVE_VIEW_SIZE: tuple[float, float] = (0.0, 0.0)
+_LIVE_DIVE_TARGETS: dict[str, str] = {}
+_LIVE_JUMP: Callable[[str], None] | None = None
+
+#: A second click on the same already-selected node within this window dives in.
+DIVE_DOUBLE_CLICK_WINDOW = 0.45
+_CLICK_STATE: dict[str, object] = {"node_id": None, "time": 0.0}
+
+_PORT_SIZES = {"__in__": (196.0, 116.0), "__out__": (168.0, 96.0)}
+
+
+def _graph_nodes(blueprint: ArchBlueprint, graph_key: str):
+    if graph_key == "root":
+        return blueprint.graph.nodes, blueprint.graph.edges
+    try:
+        if graph_key.startswith("L3:"):
+            sg = blueprint.l3_graphs[graph_key[3:]]
+        else:
+            sg = blueprint.subgraphs[graph_key]
+    except KeyError:
+        return [], []
+    return sg.nodes, sg.edges
+
+
+def _live_size(graph_key: str, key: str) -> tuple[float, float] | None:
+    return _LIVE_NODE_SIZES.get((graph_key, key))
+
+
+def _capture_live_sizes() -> None:
+    """Remember real widget sizes (in graph units) before the canvas is rebuilt.
+
+    Sizes are only trusted when the node sat fully inside the canvas: DearPyGui
+    reports clipped rects for items that were scrolled out of view, and a clipped
+    width would make Fit All compute a canvas that is too small.
+    """
+    if _LIVE_GRAPH_KEY is None:
+        return
+    canvas_w, canvas_h = _LIVE_CANVAS_SIZE
+    view_w, view_h = _LIVE_VIEW_SIZE
+
+    def _visible_rect(tag: int | str, zoom: float) -> tuple[float, float, float, float] | None:
+        """Node rect in graph units, but only when it was fully visible on screen."""
+        if not dpg.does_item_exist(tag) or zoom <= 0:
+            return None
+        try:
+            pos = dpg.get_item_pos(tag)
+        except Exception:  # noqa: BLE001 - layout not ready yet
+            return None
+        size = dpg.get_item_rect_size(tag)
+        if not pos or not size or size[0] <= 4 or size[1] <= 4:
+            return None
+        if pos[0] < 0 or pos[1] < 0:
+            return None
+        x0, y0 = float(pos[0]), float(pos[1])
+        x1, y1 = x0 + float(size[0]), y0 + float(size[1])
+        # DearPyGui reports clipped rects for nodes outside the scrolled view; a clipped
+        # width would make Fit All compute a canvas that is too small, so reject it.
+        if view_w > 0 and view_h > 0 and (x1 > view_w or y1 > view_h):
+            return None
+        if canvas_w > 0 and canvas_h > 0 and (x1 > canvas_w or y1 > canvas_h):
+            return None
+        return (x0 / zoom, y0 / zoom, x1 / zoom, y1 / zoom)
+
+    for nid, (tag, zoom) in list(_LIVE_NODE_TAGS.items()):
+        rect = _visible_rect(tag, zoom)
+        if rect is not None:
+            width = rect[2] - rect[0]
+            height = rect[3] - rect[1]
+            if width > 0 and height > 0:
+                _LIVE_NODE_SIZES[(_LIVE_GRAPH_KEY, nid)] = (width, height)
+    port_zoom = _LIVE_PLACEMENT.viewport.zoom if _LIVE_PLACEMENT is not None else 1.0
+    for key, tag in list(_LIVE_PORT_TAGS.items()):
+        rect = _visible_rect(tag, port_zoom)
+        if rect is not None:
+            width = rect[2] - rect[0]
+            height = rect[3] - rect[1]
+            if width > 0 and height > 0:
+                _LIVE_NODE_SIZES[(_LIVE_GRAPH_KEY, key)] = (width, height)
 
 
 def sync_node_positions(blueprint: ArchBlueprint) -> None:
-    """Persist dragged node positions back into blueprint before re-rendering/zooming."""
-    if _LIVE_GRAPH_KEY is None or not _LIVE_NODE_TAGS:
+    """Persist dragged node positions back into the blueprint (inverse viewport transform)."""
+    if _LIVE_GRAPH_KEY is None or not _LIVE_NODE_TAGS or _LIVE_PLACEMENT is None:
         return
-    if _LIVE_GRAPH_KEY == "root":
-        nodes = blueprint.graph.nodes
-    elif _LIVE_GRAPH_KEY.startswith("L3:"):
-        sg = blueprint.l3_graphs.get(_LIVE_GRAPH_KEY[3:])
-        nodes = sg.nodes if sg else []
-    else:
-        sg = blueprint.subgraphs.get(_LIVE_GRAPH_KEY)
-        nodes = sg.nodes if sg else []
+    nodes, _edges = _graph_nodes(blueprint, _LIVE_GRAPH_KEY)
     node_map = {n.id: n for n in nodes}
-    for nid, (tag, z) in list(_LIVE_NODE_TAGS.items()):
+    for nid, (tag, _zoom) in list(_LIVE_NODE_TAGS.items()):
         if nid in node_map and dpg.does_item_exist(tag):
             pos = dpg.get_item_pos(tag)
-            if pos and z > 0:
-                node_map[nid].position = (round(pos[0] / z, 1), round(pos[1] / z, 1))
+            if pos:
+                graph_x, graph_y = _LIVE_PLACEMENT.unplace(pos)
+                node_map[nid].position = (round(graph_x, 1), round(graph_y, 1))
 
 
 def get_selected_node_ids() -> list[str]:
@@ -50,6 +141,140 @@ def get_selected_node_ids() -> list[str]:
         return []
     selected = dpg.get_selected_nodes(_LIVE_EDITOR_ID) or []
     return [_LIVE_TAG_TO_NODE_ID[t] for t in selected if t in _LIVE_TAG_TO_NODE_ID]
+
+
+def get_canvas_viewport() -> Viewport:
+    """The viewport (zoom/pan) used for the last rendered node canvas."""
+    return _LIVE_PLACEMENT.viewport if _LIVE_PLACEMENT is not None else Viewport()
+
+
+def get_canvas_size() -> tuple[float, float]:
+    return _LIVE_CANVAS_SIZE
+
+
+def get_canvas_placement() -> CanvasPlacement | None:
+    """Placement (viewport + content bounds) of the last rendered node canvas."""
+    return _LIVE_PLACEMENT
+
+
+def get_canvas_origin() -> tuple[float, float] | None:
+    """Window-space origin of the node editor (the canvas-local ``(0, 0)``).
+
+    DearPyGui 2.3 does not expose ``rect_min`` for child windows, and a node editor
+    reports ``(0, 0)`` for its own state, so the origin is calibrated from a live
+    node: ``origin = node.rect_min - node.pos``.
+    """
+    for _nid, (tag, _zoom) in list(_LIVE_NODE_TAGS.items()):
+        if not dpg.does_item_exist(tag):
+            continue
+        try:
+            state = dpg.get_item_state(tag)
+            pos = dpg.get_item_pos(tag)
+        except Exception:  # noqa: BLE001 - layout not ready yet
+            continue
+        rmin = state.get("rect_min") if isinstance(state, dict) else None
+        if not rmin or not pos:
+            continue
+        return float(rmin[0]) - float(pos[0]), float(rmin[1]) - float(pos[1])
+    return None
+
+
+def _pseudo_rects(graph_key: str, in_pos, out_pos) -> list[Rect]:
+    inside = _live_size(graph_key, "__in__") or _PORT_SIZES["__in__"]
+    outside = _live_size(graph_key, "__out__") or _PORT_SIZES["__out__"]
+    return [
+        Rect(float(in_pos[0]), float(in_pos[1]), float(inside[0]), float(inside[1])),
+        Rect(float(out_pos[0]), float(out_pos[1]), float(outside[0]), float(outside[1])),
+    ]
+
+
+def _canvas_geometry(
+    blueprint: ArchBlueprint,
+    graph_key: str,
+    positions: dict[str, tuple[float, float]],
+    in_pos: tuple[float, float],
+    out_pos: tuple[float, float],
+) -> tuple[dict[str, tuple[float, float]], Bounds]:
+    sizes = {
+        nid: _live_size(graph_key, nid)
+        for nid in positions
+        if _live_size(graph_key, nid) is not None
+    }
+    extras = _pseudo_rects(graph_key, in_pos, out_pos)
+    bounds = graph_content_bounds(
+        blueprint,
+        graph_key,
+        node_sizes={k: v for k, v in sizes.items() if v is not None},
+        node_positions=positions,
+        extra_rects=extras,
+    )
+    if bounds is None:
+        bounds = bounds_from_rects(extras) or Bounds(0.0, 0.0, 640.0, 420.0)
+    return {k: v for k, v in sizes.items() if v is not None}, bounds
+
+
+def graph_layout_positions(blueprint: ArchBlueprint, graph_key: str) -> dict[str, tuple[float, float]]:
+    """Graph-space position used to render each node (macro root graphs use a tidy row)."""
+    nodes, _edges = _graph_nodes(blueprint, graph_key)
+    positions: dict[str, tuple[float, float]] = {}
+    for idx, node in enumerate(nodes):
+        if graph_key == "root" and len(nodes) <= 5:
+            positions[node.id] = (float(200 + idx * 210), 180.0)
+        else:
+            positions[node.id] = (float(node.position[0]), float(node.position[1]))
+    return positions
+
+
+def graph_port_positions(
+    blueprint: ArchBlueprint,
+    graph_key: str,
+    positions: dict[str, tuple[float, float]],
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Graph-space positions of the synthetic input/output port nodes."""
+    in_y = 200.0 if graph_key.startswith("L3:") else 185.0
+    in_pos = (12.0, in_y)
+    nodes, _edges = _graph_nodes(blueprint, graph_key)
+    max_x = max((p[0] for p in positions.values()), default=550.0)
+    if graph_key == "root" and len(nodes) <= 5:
+        out_x = 200 + len(nodes) * 210
+    elif graph_key.startswith("L3:"):
+        out_x = int(max_x + 150)
+    else:
+        out_x = int(max_x + 125)
+    out_pos = (float(out_x), in_y)
+    return in_pos, out_pos
+
+
+def get_canvas_content_bounds(blueprint: ArchBlueprint, graph_key: str) -> Bounds | None:
+    """Full graph bounds (nodes + Repeat containers + lateral channels + labels)."""
+    positions = graph_layout_positions(blueprint, graph_key)
+    in_pos, out_pos = graph_port_positions(blueprint, graph_key, positions)
+    _sizes, bounds = _canvas_geometry(blueprint, graph_key, positions, in_pos, out_pos)
+    return bounds
+
+
+def get_canvas_selection_bounds(
+    blueprint: ArchBlueprint,
+    graph_key: str,
+    node_ids: list[str],
+) -> Bounds | None:
+    """Bounds of the selected nodes, including their containers and caption strips."""
+    if not node_ids:
+        return None
+    positions = graph_layout_positions(blueprint, graph_key)
+    sizes = {
+        nid: _live_size(graph_key, nid)
+        for nid in positions
+        if _live_size(graph_key, nid) is not None
+    }
+    return selection_bounds(
+        blueprint,
+        graph_key,
+        node_ids,
+        node_sizes={k: v for k, v in sizes.items() if v is not None},
+        node_positions=positions,
+    )
+
 
 _PLAIN_PORT_NAMES: dict[str, str] = {
     "x": "输入",
@@ -133,37 +358,40 @@ def render_node_canvas(
     on_graph_change: Callable[[], None] | None = None,
     on_jump_subgraph: Callable[[str], None] | None = None,
     zoom: float = 1.0,
+    pan: tuple[float, float] = (0.0, 0.0),
+    view_size: tuple[float, float] | None = None,
     on_add_node: Callable[[NodeType], None] | None = None,
     on_delete_selected: Callable[[], None] | None = None,
     on_undo: Callable[[], None] | None = None,
     on_redo: Callable[[], None] | None = None,
+    on_fit_all: Callable[[], None] | None = None,
+    on_frame_selected: Callable[[], None] | None = None,
+    on_reset_view: Callable[[], None] | None = None,
 ) -> None:
     """Populate a dpg.node_editor with left-to-right flow, soft grid, and Plain/Geek mode."""
-    global _LIVE_EDITOR_ID, _LIVE_GRAPH_KEY
+    global _LIVE_EDITOR_ID, _LIVE_GRAPH_KEY, _LIVE_PLACEMENT, _LIVE_CANVAS_SIZE, _LIVE_VIEW_SIZE, _LIVE_JUMP
     sync_node_positions(blueprint)
+    _capture_live_sizes()
     _LIVE_NODE_TAGS.clear()
     _LIVE_TAG_TO_NODE_ID.clear()
+    _LIVE_PORT_TAGS.clear()
+    _LIVE_DIVE_TARGETS.clear()
     _LIVE_EDITOR_ID = None
     _LIVE_GRAPH_KEY = graph_key
+    _LIVE_JUMP = on_jump_subgraph
 
     dpg.delete_item(parent_tag, children_only=True)
     plain_mode = state.plain_mode if state is not None else True
 
+    nodes, edges = _graph_nodes(blueprint, graph_key)
     if graph_key == "root":
-        nodes = blueprint.graph.nodes
-        edges = blueprint.graph.edges
         in_ports = blueprint.graph.inputs
         out_ports = blueprint.graph.outputs
-    elif graph_key.startswith("L3:"):
-        sg = blueprint.l3_graphs[graph_key[3:]]
-        nodes = sg.nodes
-        edges = sg.edges
-        in_ports = sg.inputs
-        out_ports = sg.outputs
     else:
-        sg = blueprint.subgraphs[graph_key]
-        nodes = sg.nodes
-        edges = sg.edges
+        if graph_key.startswith("L3:"):
+            sg = blueprint.l3_graphs[graph_key[3:]]
+        else:
+            sg = blueprint.subgraphs[graph_key]
         in_ports = sg.inputs
         out_ports = sg.outputs
 
@@ -199,18 +427,51 @@ def render_node_canvas(
     tok = get_tokens()
     is_amber = get_active_theme() == "amber"
 
+    # ---- viewport placement (graph space -> canvas space) -------------------
+    positions = graph_layout_positions(blueprint, graph_key)
+    in_pos, out_pos = graph_port_positions(blueprint, graph_key, positions)
+    _sizes, content_bounds = _canvas_geometry(blueprint, graph_key, positions, in_pos, out_pos)
+    viewport = Viewport(zoom, pan[0], pan[1])
+    placement = CanvasPlacement(viewport, content_bounds)
+    _LIVE_PLACEMENT = placement
+    if view_size is None:
+        view_size = (880.0, 620.0)
+    _LIVE_VIEW_SIZE = (float(view_size[0]), float(view_size[1]))
+    canvas_w, canvas_h = placement.canvas_size(float(view_size[0]), float(view_size[1]))
+    _LIVE_CANVAS_SIZE = (canvas_w, canvas_h)
+
+    def _screen(pos: tuple[float, float]) -> list[int]:
+        sx, sy = placement.place(pos)
+        return [int(round(sx)), int(round(sy))]
+
+    try:
+        # The canvas follows the graph bounds, so the node editor can fill 100% of it
+        # without cropping zoomed-in nodes on the right.
+        dpg.configure_item(parent_tag, width=int(canvas_w), height=int(canvas_h))
+    except Exception:  # noqa: BLE001 - not every host item supports explicit sizing
+        pass
+
     if graph_key != "root":
-        dpg.add_text(
-            "拖拽端口连线 · 滚轮缩放 · 右键打开菜单 · 按 U 返回上一级",
-            parent=parent_tag,
-            color=tok["text_secondary"],
+        hint = (
+            "拖拽端口连线 · Ctrl+滚轮 缩放 · Alt+中键 平移 · 双击已选节点钻入 · U 返回上一级"
+            if not is_en()
+            else "Drag ports to link · Ctrl+Wheel zoom · Alt+Middle pan · Double-click a selected node to dive · U to go up"
         )
+    else:
+        hint = (
+            "Ctrl+滚轮 缩放 · Alt+中键 平移 · 普通滚轮 滚动 · Fit All 适配全图"
+            if not is_en()
+            else "Ctrl+Wheel zoom · Alt+Middle pan · plain wheel scrolls · Fit All fits the graph"
+        )
+    dpg.add_text(hint, parent=parent_tag, color=tok["text_secondary"])
 
     # The built-in minimap overlays the bottom-right of the canvas and covers
     # real node ports on these compact graphs, so it is intentionally omitted.
     with dpg.node_editor(
         parent=parent_tag,
         minimap=False,
+        width=-1,
+        height=-1,
         callback=_on_link,
         delink_callback=_on_delink,
     ) as editor_id:
@@ -225,9 +486,8 @@ def render_node_canvas(
                 in_label = "本层输入"
         else:
             in_label = "输入 (INPUT)"
-        in_x = 12
-        in_y = 200 if graph_key.startswith("L3:") else 185
-        with dpg.node(label=in_label, pos=[int(in_x * zoom), int(in_y * zoom)]):
+        with dpg.node(label=in_label, pos=_screen(in_pos)) as in_tag:
+            _LIVE_PORT_TAGS["__in__"] = in_tag
             for p in in_ports:
                 shp = "" if plain_mode else out_shape_by_port.get(f"in:{p}", "")
                 p_disp = _plain_port(p, plain_mode)
@@ -240,11 +500,7 @@ def render_node_canvas(
         n_layers_val = blueprint.global_config.n_layers
         for idx, node in enumerate(nodes):
             in_p, out_p = resolve_node_ports(node, blueprint.subgraphs)
-            # Clean left-to-right layout for root, or 2D for subgraphs/photon
-            if graph_key == "root" and len(nodes) <= 5:
-                nx, ny = 200 + idx * 210, 180
-            else:
-                nx, ny = node.position
+            nx, ny = positions[node.id]
 
             plain = _PLAIN_NAMES.get(node.type, node.type) if not is_en() else node.type
             if node.type == "Repeat":
@@ -278,21 +534,21 @@ def render_node_canvas(
             wb = node.params.get("weight_binding")
             is_shared_weight = isinstance(wb, dict) and wb.get("mode", "unique") != "unique"
 
-            with dpg.node(label=label, pos=[int(nx * zoom), int(ny * zoom)]) as nid_tag:
-                _LIVE_NODE_TAGS[node.id] = (nid_tag, zoom)
+            with dpg.node(label=label, pos=_screen((nx, ny))) as nid_tag:
+                _LIVE_NODE_TAGS[node.id] = (nid_tag, viewport.zoom)
                 _LIVE_TAG_TO_NODE_ID[nid_tag] = node.id
                 dpg.bind_item_theme(nid_tag, get_node_theme(node.type, shared_weight=is_shared_weight))
+
+                # Dive-in target: a Repeat opens its subgraph, a module opens L2/L3.
+                # DearPyGui item click handlers are unreliable on node items, so the
+                # second click is detected by the global canvas click handler instead.
                 if on_jump_subgraph is not None:
                     if node.type == "Repeat":
                         sg_target = str(node.params.get("subgraph", ""))
                         if sg_target in blueprint.subgraphs:
-                            with dpg.item_handler_registry() as ihr:
-                                dpg.add_item_double_clicked_handler(user_data=sg_target, callback=lambda s, a, u: on_jump_subgraph(u))
-                            dpg.bind_item_handler_registry(nid_tag, ihr)
+                            _LIVE_DIVE_TARGETS[node.id] = sg_target
                     elif node.type in ("Attention", "MoE", "SwiGLU") and not graph_key.startswith("L3:"):
-                        with dpg.item_handler_registry() as ihr:
-                            dpg.add_item_double_clicked_handler(user_data=node.id, callback=lambda s, a, u: on_jump_subgraph(u))
-                        dpg.bind_item_handler_registry(nid_tag, ihr)
+                        _LIVE_DIVE_TARGETS[node.id] = node.id
 
                 if plain_mode:
                     desc = _PLAIN_DESCS.get(node.type, "")
@@ -315,7 +571,7 @@ def render_node_canvas(
                     tech_badges.append((f"SHARED ({wb_mode})", (164, 181, 121, 255)))
                 if float(node.params.get("mod_capacity", 1.0)) < 1.0:
                     cap_val = float(node.params.get("mod_capacity", 1.0))
-                    tech_badges.append((f"MoD CAP {cap_val:.2f}", tok["accent"]))
+                    tech_badges.append((f"MoD TARGET {cap_val:.2f}", tok["accent"]))
                 for b_txt, b_col in tech_badges:
                     with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Static):
                         dpg.add_text(b_txt, color=b_col)
@@ -344,15 +600,12 @@ def render_node_canvas(
                             )
                             dpg.bind_item_theme(btn_dive, get_accent_button_theme())
                             with dpg.tooltip(btn_dive):
-                                dpg.add_text("点击或双击节点进入内部" if plain_mode else "Click or double-click to Dive Inside")
+                                dpg.add_text(
+                                    "双击已选中的节点也可进入内部"
+                                    if plain_mode
+                                    else "Double-click an already selected node to dive inside"
+                                )
 
-        max_x = max((n.position[0] for n in nodes), default=550.0)
-        if graph_key == "root" and len(nodes) <= 5:
-            out_x = 200 + len(nodes) * 210
-        elif graph_key.startswith("L3:"):
-            out_x = int(max_x + 150)
-        else:
-            out_x = int(max_x + 125)
         if plain_mode:
             if graph_key == "root":
                 out_label = "预测输出"
@@ -362,8 +615,8 @@ def render_node_canvas(
                 out_label = "本层输出"
         else:
             out_label = "输出 (OUTPUT)"
-        out_y = 200 if graph_key.startswith("L3:") else 185
-        with dpg.node(label=out_label, pos=[int(out_x * zoom), int(out_y * zoom)]):
+        with dpg.node(label=out_label, pos=_screen(out_pos)) as out_tag:
+            _LIVE_PORT_TAGS["__out__"] = out_tag
             for p in out_ports:
                 txt = '预测: "蓝色的"' if (plain_mode and graph_key == "root") else _plain_port(p, plain_mode)
                 with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Input) as aid:
@@ -403,6 +656,23 @@ def render_node_canvas(
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_delete_selected()),
             )
         dpg.add_separator()
+        if on_fit_all is not None:
+            dpg.add_menu_item(
+                label="适配全图 (Fit All)" if plain_mode else "Fit All",
+                callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_fit_all()),
+            )
+        if on_frame_selected is not None:
+            dpg.add_menu_item(
+                label="聚焦选中 (Frame Selected)" if plain_mode else "Frame Selected",
+                callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_frame_selected()),
+            )
+        if on_reset_view is not None:
+            dpg.add_menu_item(
+                label="重置视图 (Reset View)" if plain_mode else "Reset View",
+                callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_reset_view()),
+            )
+        if on_undo is not None or on_redo is not None:
+            dpg.add_separator()
         if on_undo is not None:
             dpg.add_menu_item(
                 label="撤销" if plain_mode else "Undo",
@@ -424,3 +694,77 @@ def render_node_canvas(
         dpg.delete_item(ctx_hr)
     with dpg.handler_registry(tag=ctx_hr):
         dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right, callback=lambda: _open_ctx())
+
+
+def hit_test_node(window_pos: tuple[float, float]) -> str | None:
+    """Node id under a window-space point, using the live node rectangles."""
+    x, y = float(window_pos[0]), float(window_pos[1])
+    for node_id, (tag, _zoom) in list(_LIVE_NODE_TAGS.items()):
+        if not dpg.does_item_exist(tag):
+            continue
+        try:
+            state = dpg.get_item_state(tag)
+        except Exception:  # noqa: BLE001 - layout not ready yet
+            continue
+        rmin = state.get("rect_min") if isinstance(state, dict) else None
+        rsize = state.get("rect_size") if isinstance(state, dict) else None
+        if not rmin or not rsize:
+            continue
+        if rmin[0] <= x <= rmin[0] + rsize[0] and rmin[1] <= y <= rmin[1] + rsize[1]:
+            return node_id
+    return None
+
+
+def handle_canvas_click(window_pos: tuple[float, float]) -> bool:
+    """Dive in only on a *second* click on an already-selected node.
+
+    The first click is a plain selection (the node editor paints the ``#FFD166``
+    L3-active outline); a second click on that same selected node opens its
+    subgraph/module.  Returns ``True`` when a dive was triggered.
+    """
+    if _LIVE_JUMP is None:
+        return False
+    node_id = hit_test_node(window_pos)
+    if node_id is None:
+        _CLICK_STATE["node_id"] = None
+        _CLICK_STATE["time"] = 0.0
+        return False
+    now = time.monotonic()
+    previous = _CLICK_STATE.get("node_id")
+    elapsed = now - float(_CLICK_STATE.get("time", 0.0))
+    _CLICK_STATE["node_id"] = node_id
+    _CLICK_STATE["time"] = now
+    if previous != node_id or elapsed > DIVE_DOUBLE_CLICK_WINDOW:
+        return False  # first click: select + highlight only
+    if node_id not in set(get_selected_node_ids()):
+        return False  # not the currently selected node
+    target = _LIVE_DIVE_TARGETS.get(node_id)
+    if target is None:
+        return False
+    _CLICK_STATE["node_id"] = None  # consume so a triple click cannot dive twice
+    _LIVE_JUMP(target)
+    return True
+
+
+def reset_click_state() -> None:
+    """Forget the last node click (called when the graph/level changes)."""
+    _CLICK_STATE["node_id"] = None
+    _CLICK_STATE["time"] = 0.0
+
+
+__all__ = [
+    "render_node_canvas",
+    "sync_node_positions",
+    "get_selected_node_ids",
+    "get_canvas_viewport",
+    "get_canvas_size",
+    "get_canvas_placement",
+    "get_canvas_origin",
+    "get_canvas_content_bounds",
+    "get_canvas_selection_bounds",
+    "graph_layout_positions",
+    "graph_port_positions",
+    "hit_test_node",
+    "handle_canvas_click",
+    "reset_click_state",
+]

@@ -15,6 +15,25 @@ from weasellm.ui.theme import (
     get_active_theme,
     get_tokens,
 )
+from weasellm.ui.viewport import Bounds
+
+#: Content bounds of the last drawn tower (zoom=1 units) so the app can Fit All it.
+_LAST_DIAGRAM_BOUNDS: Bounds | None = None
+
+#: Exact technical wording for FFN-only MoD (never "skips the whole block").
+MOD_COMMENT_ZH = (
+    "MoD：部分 token 跳过 FFN 计算，Attention 保持完整执行；"
+    "整体 FLOPs 降幅取决于 FFN 占比与实际激活率。"
+)
+MOD_COMMENT_EN = (
+    "MoD: some tokens skip the FFN only - attention still runs in full; "
+    "the overall FLOPs saving depends on the FFN share and the measured activation rate."
+)
+
+
+def get_last_diagram_bounds() -> Bounds | None:
+    """Layout bounds of the most recently rendered L0 tower (used by Fit All)."""
+    return _LAST_DIAGRAM_BOUNDS
 
 _AMBER_HEX = (245, 184, 46, 255)   # #F5B82E
 _SAGE_HEX = (164, 181, 121, 255)   # #A4B579
@@ -282,6 +301,7 @@ def _render_topological_flow(
     on_select_layer: Callable[[int], None] | None,
 ) -> None:
     """Render data-driven L0 topological flow walking state.dag_full.root_order."""
+    global _LAST_DIAGRAM_BOUNDS
     bp = state.blueprint
     gc = bp.global_config
     dag = getattr(state, "dag_full", None) or getattr(state, "dag", None)
@@ -483,6 +503,22 @@ def _render_topological_flow(
                 dpg.draw_text((rx + int(10 * zoom), y + int(6 * zoom)), hdr, size=fs_sm, color=cont_border)
 
                 if expand_loops:
+                    # Capacity (target) is a schedule parameter; the measured activation rate
+                    # only exists after a wind-tunnel run, so it is explicitly N/A here.
+                    if mod_cap < 1.0:
+                        rate_note = (
+                            f"MoD TARGET {int(round(mod_cap * 100))}% · ACTUAL N/A"
+                            if en
+                            else f"MoD 目标 {int(round(mod_cap * 100))}% · 实测 N/A"
+                        )
+                        dpg.draw_text(
+                            (rx + cur_rep_w - int(196 * zoom), y + int(7 * zoom)),
+                            rate_note,
+                            size=max(8, fs_sm - 2),
+                            color=accent_color,
+                        )
+
+                if expand_loops:
                     # Expanded PASS 01..0N execution instances
                     passes = _expanded_pass_list(times)
                     scope = n.id.upper()
@@ -581,6 +617,55 @@ def _render_topological_flow(
                         f_name = "MoE" if (ffn_node is not None and ffn_node.type == "MoE") else "FFN"
                         f_id = f"{scope}.{f_name}_01" if ffn_shared else f"{scope}.{f_name}_{p:02d}"
                         _draw_centered_box(ffn_x, iy, ffn_w, row_h, f"{f_name} ({f_id})", f_fill, f_col, fs_sm)
+                        if has_mod:
+                            # Real MoD bypass: the skipped tokens route ATTN -> Add point,
+                            # around the FFN box, instead of being implied by a badge.
+                            add_x = min(ffn_x + ffn_w + int(4 * zoom), bus_x - int(10 * zoom))
+                            by_y = iy + row_h + int(5 * zoom)
+                            _draw_dashed_line(
+                                (attn_x + attn_w - 2, iy + row_h - 2),
+                                (attn_x + attn_w - 2, by_y),
+                                accent_color,
+                                thickness=1.2,
+                                dash=4.0,
+                                gap=3.0,
+                            )
+                            _draw_dashed_line(
+                                (attn_x + attn_w - 2, by_y),
+                                (add_x, by_y),
+                                accent_color,
+                                thickness=1.2,
+                                dash=4.0,
+                                gap=3.0,
+                            )
+                            _draw_dashed_line(
+                                (add_x, by_y),
+                                (add_x, iy + row_h - int(1 * zoom)),
+                                accent_color,
+                                thickness=1.2,
+                                dash=4.0,
+                                gap=3.0,
+                            )
+                            # Residual "add" bar that both paths feed into.
+                            dpg.draw_line(
+                                (add_x, iy + int(row_h * 0.22)),
+                                (add_x, iy + int(row_h * 0.86)),
+                                color=accent_color,
+                                thickness=2.4,
+                            )
+                            dpg.draw_line(
+                                (add_x - int(4 * zoom), iy + row_h // 2),
+                                (add_x + int(4 * zoom), iy + row_h // 2),
+                                color=accent_color,
+                                thickness=2.4,
+                            )
+                            if passes and p == passes[0]:
+                                dpg.draw_text(
+                                    (attn_x + attn_w + int(2 * zoom), by_y - int(11 * zoom)),
+                                    "BYPASS" if en else "旁路",
+                                    size=max(8, fs_sm - 3),
+                                    color=accent_color,
+                                )
                         if ffn_shared:
                             mid_y = iy + row_h // 2
                             ffn_bus_ys.append(mid_y)
@@ -622,7 +707,13 @@ def _render_topological_flow(
                         d_ry = int(15 * zoom)
                         d_cy = iy + d_ry
                         d_rx = max(int(68 * zoom), min(int(86 * zoom), cur_rep_w // 2 - int(22 * zoom)))
-                        _draw_diamond(cx, d_cy, d_rx, d_ry, (48, 32, 18, 255), accent_color, f"MoD {int(round(mod_cap * 100))}%", fs_sm)
+                        _draw_diamond(cx, d_cy, d_rx, d_ry, (48, 32, 18, 255), accent_color, f"MoD TARGET {int(round(mod_cap * 100))}%", fs_sm)
+                        dpg.draw_text(
+                            (rx + int(10 * zoom), y + rh - int(15 * zoom)),
+                            f"TARGET {int(round(mod_cap * 100))}% · ACTUAL N/A" if en else f"目标 {int(round(mod_cap * 100))}% · 实测 N/A",
+                            size=max(8, fs_sm - 3),
+                            color=accent_color,
+                        )
                         # Dashed BYPASS line on right inside container
                         bx_line = rx + cur_rep_w - int(18 * zoom)
                         bypass_bot = min(y + rh - int(8 * zoom), d_cy + d_ry + inner_arrow_gap + inner_h // 2)
@@ -748,7 +839,11 @@ def _render_topological_flow(
             cap = float(rep_node.params.get("mod_capacity", 1.0))
             on = cap < 1.0
             on_off = ("开" if on else "关") if not is_en() else ("ON" if on else "OFF")
-            lbl_mod = f"MoD capacity {int(cap * 100)}%  [{on_off}]" if is_en() else f"MoD 深度混合容量 {int(cap * 100)}%  [{on_off}]"
+            lbl_mod = (
+                f"MoD TARGET {int(cap * 100)}% / ACTUAL N/A  [{on_off}]"
+                if is_en()
+                else f"MoD 目标 {int(cap * 100)}% / 实测 N/A  [{on_off}]"
+            )
             chips.append((lbl_mod, on, -11))
         if chips:
             chip_gap = int(16 * zoom)
@@ -760,6 +855,8 @@ def _render_topological_flow(
                 _draw_centered_box(bx, ty, chip_w, chip_h, lbl, c_fill, c_bord, fs_sm)
                 clickable_rects.append((bx, ty, bx + chip_w, ty + chip_h, handler_id))
                 bx += chip_w + chip_gap
+
+        _LAST_DIAGRAM_BOUNDS = Bounds(0.0, 0.0, float(canvas_w) / max(0.01, zoom), float(canvas_h) / max(0.01, zoom))
 
     if on_select_layer is not None:
         def _on_click(sender: int | str, app_data: int) -> None:
@@ -788,6 +885,7 @@ def render_2d_diagram(
     on_select_layer: Callable[[int], None] | None = None,
 ) -> None:
     """Render a centered single-tower vertical diagram with one expanded layer cross-section."""
+    global _LAST_DIAGRAM_BOUNDS
     dpg.delete_item(parent_tag, children_only=True)
 
     wb_plan = resolve_weight_bindings(state.blueprint)
@@ -1094,7 +1192,11 @@ def render_2d_diagram(
             cap = float(rep_node.params.get("mod_capacity", 1.0))
             on = cap < 1.0
             on_off = ("开" if on else "关") if not is_en() else ("ON" if on else "OFF")
-            lbl_mod = f"MoD capacity {int(cap * 100)}%  [{on_off}]" if is_en() else f"MoD 深度混合容量 {int(cap * 100)}%  [{on_off}]"
+            lbl_mod = (
+                f"MoD TARGET {int(cap * 100)}% / ACTUAL N/A  [{on_off}]"
+                if is_en()
+                else f"MoD 目标 {int(cap * 100)}% / 实测 N/A  [{on_off}]"
+            )
             chips.append((lbl_mod, on, -11))
         if chips:
             chip_gap = int(16 * zoom)
@@ -1110,6 +1212,8 @@ def render_2d_diagram(
                 _draw_centered_box(bx, ty, chip_w, chip_h, lbl, c_fill, c_bord, fs_sm)
                 clickable_rects.append((bx, ty, bx + chip_w, ty + chip_h, handler_id))
                 bx += chip_w + chip_gap
+
+        _LAST_DIAGRAM_BOUNDS = Bounds(0.0, 0.0, float(canvas_w) / max(0.01, zoom), float(canvas_h) / max(0.01, zoom))
 
     if on_select_layer is not None:
         def _on_click(sender: int | str, app_data: int) -> None:

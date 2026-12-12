@@ -149,6 +149,8 @@ THEME_TOKENS: dict[str, dict[str, Any]] = {
         "bg_card": BG_CARD,
         "border": BORDER_SUBTLE,
         "border_structural": BORDER_SUBTLE,
+        # Same #FFD166 L3-active outline as Amber: selected nodes must read identically.
+        "border_l3_active": (255, 209, 102, 255),
         "grid_line": GRID_LINE,
         "text_secondary": TEXT_MUTED,
         "text_primary": TEXT_PRIMARY,
@@ -410,9 +412,14 @@ def get_node_theme(node_type: str, shared_weight: bool = False) -> int | str:
             dpg.add_theme_style(dpg.mvNodeStyleVar_NodeCornerRounding, tok["node_rounding"], category=dpg.mvThemeCat_Nodes)
             if _ACTIVE_THEME == "amber" and not shared_weight:
                 dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok.get("border_l2_panel", tok["border"]), category=dpg.mvThemeCat_Nodes)
-                if hasattr(dpg, "mvNodeCol_NodeOutlineSelected"):
-                    dpg.add_theme_color(dpg.mvNodeCol_NodeOutlineSelected, tok.get("border_l3_active", tok["accent"]), category=dpg.mvThemeCat_Nodes)
                 dpg.add_theme_style(dpg.mvNodeStyleVar_NodeBorderThickness, 2.0, category=dpg.mvThemeCat_Nodes)
+            if not shared_weight and hasattr(dpg, "mvNodeCol_NodeOutlineSelected"):
+                # #FFD166 L3-active outline: the first click selects/highlights (dive = 2nd click).
+                dpg.add_theme_color(
+                    dpg.mvNodeCol_NodeOutlineSelected,
+                    tok.get("border_l3_active", tok["accent"]),
+                    category=dpg.mvThemeCat_Nodes,
+                )
             if shared_weight:
                 dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok["success"], category=dpg.mvThemeCat_Nodes)
                 dpg.add_theme_style(dpg.mvNodeStyleVar_NodeBorderThickness, 2.0, category=dpg.mvThemeCat_Nodes)

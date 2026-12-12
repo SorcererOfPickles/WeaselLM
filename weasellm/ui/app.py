@@ -9,12 +9,23 @@ import dearpygui.dearpygui as dpg
 
 from weasellm.registry.nodes import NODE_REGISTRY
 from weasellm.schema import NodeType
-from weasellm.ui.canvas import get_selected_node_ids, render_node_canvas, sync_node_positions
-from weasellm.ui.diagram import render_2d_diagram, render_module_internals
+from weasellm.ui.canvas import (
+    get_canvas_content_bounds,
+    get_canvas_origin,
+    get_canvas_placement,
+    get_canvas_selection_bounds,
+    get_selected_node_ids,
+    handle_canvas_click,
+    render_node_canvas,
+    reset_click_state,
+    sync_node_positions,
+)
+from weasellm.ui.diagram import get_last_diagram_bounds, render_2d_diagram, render_module_internals
 from weasellm.ui.i18n import is_en, set_lang, t
 from weasellm.ui.inspector import render_inspector_panel
 from weasellm.ui.ledger import render_ledger_panel
 from weasellm.ui.state import AppState
+from weasellm.ui.viewport import CANVAS_PADDING, ZOOM_STEP, Viewport, wheel_should_zoom
 from weasellm.ui.theme import (
     apply_global_theme,
     draw_ermine_emblem,
@@ -68,7 +79,13 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     apply_global_theme()
 
     tags: dict[str, int | str] = {}
-    zoom_state = {"value": 1.0, "dirty": False, "refresh_all": False}
+    zoom_state = {
+        "value": state.graph_zoom,
+        "dirty": False,
+        "refresh_all": False,
+        "view_size": (880.0, 620.0),
+        "split": None,
+    }
     section_heights = dict(DEFAULT_SECTION_HEIGHTS)
 
     def _resize_sections(
@@ -127,6 +144,16 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 dpg.add_menu_item(label=t("edit.copy_json"), callback=lambda: _copy_blueprint_json())
                 with dpg.menu(label=t("menu.add_node"), tag="add_node_menu"):
                     pass
+            with dpg.menu(label="视图" if not is_en() else "View", tag="menu_view"):
+                dpg.add_menu_item(label="适配全图 (Fit All)  [Home]" if not is_en() else "Fit All  [Home]", callback=lambda: _fit_all())
+                dpg.add_menu_item(label="聚焦选中 (Frame Selected)" if not is_en() else "Frame Selected", callback=lambda: _frame_selected())
+                dpg.add_menu_item(label="重置视图 (Reset View)" if not is_en() else "Reset View", callback=lambda: _reset_view())
+                dpg.add_separator()
+                dpg.add_menu_item(
+                    label="滚轮缩放模式 (Ctrl+滚轮 始终缩放)" if not is_en() else "Wheel zoom mode (Ctrl+Wheel always zooms)",
+                    check=state.wheel_zoom_mode,
+                    callback=lambda: _toggle_wheel_zoom_mode(),
+                )
             with dpg.menu(label=t("menu.actions"), tag="menu_actions"):
                 dpg.add_menu_item(label=t("action.dry_run"), callback=lambda: _run_dry_run())
                 dpg.add_menu_item(label=t("action.wind_tunnel"), callback=lambda: _toggle_wind_tunnel())
@@ -146,8 +173,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         # Left column has a fixed width (so the canvas is never squeezed) and the right
         # column stretches; the border between them stays draggable.
         with dpg.table(header_row=False, resizable=True, policy=dpg.mvTable_SizingFixedFit, borders_innerV=True, pad_outerX=False):
-            dpg.add_table_column(init_width_or_weight=912, width_fixed=True)
-            dpg.add_table_column(init_width_or_weight=420, width_stretch=True)
+            # The canvas column takes all remaining width so zooming never squeezes the
+            # graph into a fixed 912 px strip; the instrument column keeps a stable 420 px.
+            dpg.add_table_column(init_width_or_weight=912, width_stretch=True)
+            dpg.add_table_column(init_width_or_weight=420, width_fixed=True)
             with dpg.table_row():
                 with dpg.child_window(tag="left_panel", width=-1, height=-1, border=False):
                     with dpg.group(tag="brand_bar_slot"):
@@ -254,19 +283,29 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         state.selected_layer = l_idx
         sg_target = state.subgraph_for_layer(l_idx)
         state.dive_into("L1", sg_target)
+        _enter_graph_view()
         zoom_state["refresh_all"] = True
+
+    def _enter_graph_view() -> None:
+        """A new graph keeps the zoom level but starts centred (no stale pan)."""
+        state.reset_pan()
+        reset_click_state()
+        zoom_state["dirty"] = True
 
     def _dive_into_l1(sg_id: str) -> None:
         if sg_id in state.blueprint.subgraphs:
             state.dive_into("L1", sg_id)
+            _enter_graph_view()
             zoom_state["refresh_all"] = True
 
     def _dive_into_module(mod_id: str) -> None:
         state.dive_into("L2", mod_id)
+        _enter_graph_view()
         zoom_state["refresh_all"] = True
 
     def _dive_into_l3(mod_id: str) -> None:
         state.dive_into("L3", mod_id)
+        _enter_graph_view()
         zoom_state["refresh_all"] = True
 
     def _check_wrangle_syntax(init_code: str, fwd_code: str) -> tuple[bool, str]:
@@ -280,7 +319,170 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 return False, f"语法错误 ({label} L{exc.lineno}): {exc.msg}"
         return True, "语法有效"
 
+    # ------------------------------------------------------------------
+    # Viewport helpers (graph space is never mutated here)
+    # ------------------------------------------------------------------
+    def _ctrl_down() -> bool:
+        return bool(dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl))
+
+    def _alt_down() -> bool:
+        return bool(dpg.is_key_down(dpg.mvKey_LAlt) or dpg.is_key_down(dpg.mvKey_RAlt))
+
+    def _canvas_view_size() -> tuple[float, float]:
+        """Visible canvas area: viewport width minus the instrument column and origin."""
+        try:
+            client_w = float(dpg.get_viewport_client_width())
+            client_h = float(dpg.get_viewport_client_height())
+        except Exception:
+            client_w = client_h = 0.0
+        right_w = 420.0
+        try:
+            measured = float(dpg.get_item_rect_size("right_panel")[0])
+            if measured > 200.0:
+                right_w = measured
+        except Exception:
+            pass
+        origin = get_canvas_origin()
+        if client_w > 320.0 and client_h > 240.0 and origin is not None:
+            size = (
+                max(360.0, client_w - right_w - origin[0] - 12.0),
+                max(240.0, client_h - origin[1] - 12.0),
+            )
+            zoom_state["view_size"] = size
+            return size
+        cached = zoom_state.get("view_size") or (880.0, 620.0)
+        return float(cached[0]), float(cached[1])
+
+    def _canvas_rect_min() -> tuple[float, float] | None:
+        # Child windows have no rect_min state in DPG 2.3; the canvas origin is
+        # calibrated from the live nodes (rect_min - pos) by weasellm.ui.canvas.
+        origin = get_canvas_origin()
+        if origin is not None:
+            return origin
+        try:
+            rmin = dpg.get_item_rect_min("canvas_container")
+        except Exception:
+            return None
+        if not rmin:
+            return None
+        return float(rmin[0]), float(rmin[1])
+
+    def _mouse_over_canvas() -> bool:
+        """True when the cursor is over the left-hand graph column (canvas area)."""
+        pos = dpg.get_mouse_pos(local=False)
+        if not pos:
+            return False
+        x, y = float(pos[0]), float(pos[1])
+        right_w = 420.0
+        try:
+            measured = float(dpg.get_item_rect_size("right_panel")[0])
+            if measured > 200.0:
+                right_w = measured
+        except Exception:
+            pass
+        try:
+            client_w = float(dpg.get_viewport_client_width())
+        except Exception:
+            return False
+        # Above this line live the menu bar, brand bar and the graph toolbar.
+        if y < 96.0 or x < 0.0 or x > client_w - right_w - 4.0:
+            return False
+        origin = _canvas_rect_min()
+        if origin is not None:
+            w, h = _canvas_view_size()
+            if 0.0 <= x - origin[0] <= w and 0.0 <= y - origin[1] <= h:
+                return True
+            # The drawing can be larger than the visible area (scrolled), so fall
+            # back to the column test instead of rejecting the event.
+        return True
+
+    def _canvas_anchor() -> tuple[float, float]:
+        """Mouse position in canvas-local viewport space (falls back to the canvas centre)."""
+        w, h = _canvas_view_size()
+        pos = dpg.get_mouse_pos(local=False)
+        rmin = _canvas_rect_min()
+        if pos and rmin is not None:
+            x, y = float(pos[0]) - rmin[0], float(pos[1]) - rmin[1]
+            if -6.0 <= x <= w + 64.0 and -6.0 <= y <= h + 64.0:
+                return x, y
+        return w / 2.0, h / 2.0
+
+    def _current_graph_key() -> str | None:
+        top_lvl, top_id = state.nav_stack[-1]
+        if top_lvl == "L0":
+            return "root" if state.l0_edit_mode else None
+        if top_lvl == "L3":
+            return f"L3:{top_id}"
+        if top_lvl == "L1":
+            return top_id
+        return None
+
+    def _apply_zoom(new_zoom: float, anchor: tuple[float, float] | None = None) -> None:
+        """Zoom around ``anchor`` so the graph point under the cursor stays fixed."""
+        point = anchor if anchor is not None else _canvas_anchor()
+        placement = get_canvas_placement() if get_canvas_origin() is not None else None
+        if placement is not None:
+            viewport = placement.zoom_at_canvas_point(point, new_zoom).viewport
+        else:
+            # Diagram/L2 views have no node canvas: zoom around the visible centre.
+            viewport = state.viewport().zoomed_at((point[0] - CANVAS_PADDING, point[1] - CANVAS_PADDING), new_zoom)
+        state.set_viewport(viewport)
+        zoom_state["value"] = viewport.zoom
+        zoom_state["dirty"] = True
+
+    def _pan_by(dx: float, dy: float) -> None:
+        state.set_viewport(state.viewport().panned_by(dx, dy))
+        zoom_state["dirty"] = True
+
+    def _fit_all() -> None:
+        """Fit every node, container, channel and label into the visible canvas."""
+        w, h = _canvas_view_size()
+        key = _current_graph_key()
+        if key is None:
+            bounds = get_last_diagram_bounds()
+            if bounds is None:
+                return
+            fitted = Viewport().fit(bounds, w, h)
+            state.set_viewport(Viewport(fitted.zoom, 0.0, 0.0))
+        else:
+            bounds = get_canvas_content_bounds(state.blueprint, key)
+            if bounds is None:
+                return
+            # A small extra margin absorbs the one-pixel rounding of node rects.
+            state.set_viewport(
+                Viewport().fit(bounds.expanded(4.0), w, h, padding=CANVAS_PADDING + 8.0)
+            )
+        zoom_state["value"] = state.graph_zoom
+        zoom_state["dirty"] = True
+        state.last_log = "视图已适配全图 (Fit All)" if not is_en() else "View fitted to the whole graph (Fit All)"
+
+    def _frame_selected() -> None:
+        """Centre the view on the selected nodes (falls back to Fit All)."""
+        w, h = _canvas_view_size()
+        key = _current_graph_key()
+        selected = get_selected_node_ids()
+        bounds = get_canvas_selection_bounds(state.blueprint, key, selected) if key and selected else None
+        if bounds is None:
+            _fit_all()
+            return
+        state.set_viewport(Viewport(state.graph_zoom).fit(bounds, w, h, padding=56.0, max_zoom=1.5))
+        zoom_state["value"] = state.graph_zoom
+        zoom_state["dirty"] = True
+        state.last_log = f"已聚焦选中节点 ({len(selected)} 个)" if not is_en() else f"Framed {len(selected)} selected node(s)"
+
+    def _reset_view() -> None:
+        state.reset_view()
+        zoom_state["value"] = state.graph_zoom
+        zoom_state["dirty"] = True
+        state.last_log = "视图已重置 (100%)" if not is_en() else "View reset to 100%"
+
+    def _toggle_wheel_zoom_mode() -> None:
+        state.wheel_zoom_mode = not state.wheel_zoom_mode
+        _refresh_all()
+
     def _render_active_view() -> None:
+        viewport = state.viewport()
+        view_size = _canvas_view_size()
         top_lvl, top_id = state.nav_stack[-1]
         if top_lvl == "L0":
             if state.l0_edit_mode:
@@ -291,14 +493,20 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     state=state,
                     on_graph_change=_refresh_ledger_only,
                     on_jump_subgraph=_dive_into_l1,
-                    zoom=zoom_state["value"],
+                    zoom=viewport.zoom,
+                    pan=(viewport.pan_x, viewport.pan_y),
+                    view_size=view_size,
                     on_add_node=_add_node,
                     on_delete_selected=_delete_selected,
                     on_undo=_undo,
                     on_redo=_redo,
+                    on_fit_all=_fit_all,
+                    on_frame_selected=_frame_selected,
+                    on_reset_view=_reset_view,
                 )
             else:
-                render_2d_diagram("canvas_container", state, zoom=zoom_state["value"], on_select_layer=_select_layer)
+                dpg.configure_item("canvas_container", width=-1, height=-1)
+                render_2d_diagram("canvas_container", state, zoom=viewport.zoom, on_select_layer=_select_layer)
         elif top_lvl == "L1":
             render_node_canvas(
                 "canvas_container",
@@ -307,18 +515,25 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 state=state,
                 on_graph_change=_refresh_ledger_only,
                 on_jump_subgraph=_dive_into_module,
-                zoom=zoom_state["value"],
+                zoom=viewport.zoom,
+                pan=(viewport.pan_x, viewport.pan_y),
+                view_size=view_size,
                 on_add_node=_add_node,
                 on_delete_selected=_delete_selected,
                 on_undo=_undo,
                 on_redo=_redo,
+                on_fit_all=_fit_all,
+                on_frame_selected=_frame_selected,
+                on_reset_view=_reset_view,
             )
         elif top_lvl == "L2":
+            dpg.configure_item("canvas_container", width=-1, height=-1)
             render_module_internals("canvas_container", state, top_id, _refresh_ledger_and_view, on_dive_l3=_dive_into_l3)
         else:
             sync_node_positions(state.blueprint)
             dpg.delete_item("canvas_container", children_only=True)
-            with dpg.child_window(parent="canvas_container", tag="l3_editor_wrap", height=-170, border=False):
+            dpg.configure_item("canvas_container", width=-1, height=-1)
+            with dpg.child_window(parent="canvas_container", tag="l3_editor_wrap", border=False):
                 pass
             render_node_canvas(
                 "l3_editor_wrap",
@@ -326,11 +541,16 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 f"L3:{top_id}",
                 state=state,
                 on_graph_change=_refresh_ledger_only,
-                zoom=zoom_state["value"],
+                zoom=viewport.zoom,
+                pan=(viewport.pan_x, viewport.pan_y),
+                view_size=view_size,
                 on_add_node=_add_node,
                 on_delete_selected=_delete_selected,
                 on_undo=_undo,
                 on_redo=_redo,
+                on_fit_all=_fit_all,
+                on_frame_selected=_frame_selected,
+                on_reset_view=_reset_view,
             )
             # Inline TensorWrangle code editor if a Wrangle node exists in this L3 graph
             l3_sg = state.blueprint.l3_graphs.get(top_id)
@@ -628,12 +848,46 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         tut_btn = dpg.add_button(label=t("tutorial.title"), parent="graph_tabs_bar", callback=lambda: _toggle_tutorial())
         with dpg.tooltip(tut_btn):
             dpg.add_text("展开或收起教程面板" if not is_en() else "Show / hide the tutorial panel")
-        zoom_out_btn = dpg.add_button(label="-", parent="graph_tabs_bar", callback=lambda: _apply_zoom(zoom_state["value"] * 0.9))
+        zoom_out_btn = dpg.add_button(label="-", parent="graph_tabs_bar", callback=lambda: _apply_zoom(state.graph_zoom / 1.1))
         with dpg.tooltip(zoom_out_btn):
-            dpg.add_text("缩小画布" if state.plain_mode else "Zoom out")
-        zoom_in_btn = dpg.add_button(label="+", parent="graph_tabs_bar", callback=lambda: _apply_zoom(zoom_state["value"] * 1.1))
+            dpg.add_text(
+                "缩小画布 (Ctrl+滚轮 也可以缩放)"
+                if state.plain_mode
+                else "Zoom out (Ctrl+Wheel also zooms)"
+            )
+        zoom_in_btn = dpg.add_button(label="+", parent="graph_tabs_bar", callback=lambda: _apply_zoom(state.graph_zoom * 1.1))
         with dpg.tooltip(zoom_in_btn):
-            dpg.add_text("放大画布" if state.plain_mode else "Zoom in")
+            dpg.add_text(
+                "放大画布 (Ctrl+滚轮 以鼠标位置为中心缩放)"
+                if state.plain_mode
+                else "Zoom in (Ctrl+Wheel zooms around the cursor)"
+            )
+        fit_btn = dpg.add_button(label="Fit All", parent="graph_tabs_bar", callback=lambda: _fit_all())
+        with dpg.tooltip(fit_btn):
+            dpg.add_text(
+                "适配全图：包含 Repeat 容器、残差旁路与文字标注"
+                if state.plain_mode
+                else "Fit All: includes Repeat containers, residual skip arcs and labels"
+            )
+        frame_btn = dpg.add_button(label="聚焦选中" if not is_en() else "Frame Sel.", parent="graph_tabs_bar", callback=lambda: _frame_selected())
+        with dpg.tooltip(frame_btn):
+            dpg.add_text("聚焦选中节点" if state.plain_mode else "Frame the selected nodes")
+        reset_view_btn = dpg.add_button(label="重置视图" if not is_en() else "Reset View", parent="graph_tabs_bar", callback=lambda: _reset_view())
+        with dpg.tooltip(reset_view_btn):
+            dpg.add_text("一键恢复 100% 缩放与居中视图" if state.plain_mode else "Reset zoom to 100% and re-centre the view")
+        wheel_mode_btn = dpg.add_button(
+            label=("滚轮: 缩放" if state.wheel_zoom_mode else "滚轮: 滚动") if not is_en() else ("Wheel: Zoom" if state.wheel_zoom_mode else "Wheel: Scroll"),
+            parent="graph_tabs_bar",
+            callback=lambda: _toggle_wheel_zoom_mode(),
+        )
+        if state.wheel_zoom_mode:
+            dpg.bind_item_theme(wheel_mode_btn, get_accent_button_theme())
+        with dpg.tooltip(wheel_mode_btn):
+            dpg.add_text(
+                "Ctrl+滚轮 = 缩放；普通滚轮 = 滚动画布（点击后滚轮直接缩放）"
+                if not is_en()
+                else "Ctrl+Wheel = zoom; plain wheel = scroll the canvas (click to make the wheel zoom)"
+            )
         dpg.configure_item("tutorial_container", show=state.show_tutorial)
         if state.show_tutorial:
             render_tutorial_banner("tutorial_container", state, _goto_tutorial_step, _toggle_tutorial)
@@ -643,31 +897,55 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if dpg.does_item_exist("log_text"):
             dpg.set_value("log_text", state.last_log)
 
-    def _apply_zoom(new_zoom: float) -> None:
-        zoom_state["value"] = max(0.5, min(2.0, new_zoom))
-        zoom_state["dirty"] = True
-
     def _on_mouse_wheel(sender: int | str, app_data: float) -> None:
-        # Use viewport & right_panel width instead of get_item_rect_min (which raises KeyError on child_window in DPG 2.3.1).
+        """Ctrl+Wheel zooms at the cursor; a plain wheel is left to the canvas scroll."""
         try:
-            if dpg.is_item_hovered("tutorial_container") or dpg.is_item_hovered("right_panel"):
-                return
-            pos = dpg.get_mouse_pos(local=False)
-            if not pos:
-                return
-            vp_w = dpg.get_viewport_client_width()
-            rp_w = 420
-            try:
-                _rw = int(dpg.get_item_rect_size("right_panel")[0])
-                if _rw > 100:
-                    rp_w = _rw
-            except Exception:
-                pass
-            if 0 <= pos[0] <= (vp_w - rp_w - 8) and pos[1] >= 100:
-                factor = 1.1 if app_data > 0 else 0.9
-                _apply_zoom(zoom_state["value"] * factor)
+            over_canvas = _mouse_over_canvas()
+            if not wheel_should_zoom(
+                ctrl_down=_ctrl_down(),
+                wheel_zoom_mode=bool(state.wheel_zoom_mode),
+                over_canvas=over_canvas,
+            ):
+                return  # plain wheel: let the child window scroll normally
+            anchor = _canvas_anchor()
+            factor = ZOOM_STEP if float(app_data) > 0 else 1.0 / ZOOM_STEP
+            _apply_zoom(state.graph_zoom * factor, anchor)
         except Exception:
             return
+
+    def _on_middle_drag(sender: int | str, app_data) -> None:
+        """Houdini-style Alt+Middle-drag pan for every node-editor level (L0/L1/L3)."""
+        if not _alt_down() or not _mouse_over_canvas():
+            return
+        # DearPyGui reports drag data as [button, dx, dy] where dx/dy are cumulative
+        # since the drag started, so only the delta since the previous event is applied.
+        try:
+            values = [float(v) for v in app_data]
+        except (TypeError, ValueError):
+            return
+        if len(values) >= 3:
+            dx, dy = values[1], values[2]
+        elif len(values) == 2:
+            dx, dy = values[0], values[1]
+        else:
+            return
+        last = zoom_state.get("pan_drag")
+        if last is None:
+            last = (0.0, 0.0)
+        step_x, step_y = dx - last[0], dy - last[1]
+        zoom_state["pan_drag"] = (dx, dy)
+        if abs(step_x) < 1e-6 and abs(step_y) < 1e-6:
+            return
+        if _current_graph_key() is None:
+            return  # the L0 overview tower is a fixed drawlist, nothing to pan
+        _pan_by(step_x, step_y)
+
+    def _on_middle_click(sender: int | str, app_data) -> None:
+        """Middle press starts a fresh drag sequence (Alt decides whether it pans)."""
+        zoom_state["pan_drag"] = (0.0, 0.0)
+
+    def _on_middle_release(sender: int | str, app_data) -> None:
+        zoom_state["pan_drag"] = None
 
     def _splitter_under_mouse() -> int | None:
         for _i in range(len(SECTION_ORDER) - 1):
@@ -680,6 +958,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         return None
 
     def _on_mouse_click(sender: int | str, app_data) -> None:
+        # Second click on an already-selected node dives into its subgraph/module.
+        pos = dpg.get_mouse_pos(local=False)
+        if pos and _current_graph_key() is not None and _mouse_over_canvas():
+            handle_canvas_click((float(pos[0]), float(pos[1])))
         _i = _splitter_under_mouse()
         if _i is None:
             zoom_state["split"] = None
@@ -701,8 +983,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     with dpg.handler_registry():
         dpg.add_mouse_wheel_handler(callback=_on_mouse_wheel)
         dpg.add_mouse_click_handler(button=0, callback=_on_mouse_click)
+        dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Middle, callback=_on_middle_click)
         dpg.add_mouse_release_handler(button=0, callback=_on_mouse_release)
+        dpg.add_mouse_release_handler(button=dpg.mvMouseButton_Middle, callback=_on_middle_release)
         dpg.add_mouse_drag_handler(button=0, threshold=0.0, callback=_on_splitter_drag)
+        dpg.add_mouse_drag_handler(button=dpg.mvMouseButton_Middle, threshold=0.0, callback=_on_middle_drag)
         dpg.add_key_press_handler(dpg.mvKey_U, callback=lambda: _dive_up())
         dpg.add_key_press_handler(dpg.mvKey_Back, callback=lambda: _dive_up())
         dpg.add_key_press_handler(dpg.mvKey_Delete, callback=lambda: _delete_selected())
@@ -711,9 +996,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.add_key_press_handler(dpg.mvKey_S, callback=lambda: _hotkey_save())
         dpg.add_key_press_handler(dpg.mvKey_L, callback=lambda: _auto_layout())
         dpg.add_key_press_handler(dpg.mvKey_Tab, callback=lambda: _open_tab_search())
-
-    def _ctrl_down() -> bool:
-        return bool(dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl))
+        dpg.add_key_press_handler(dpg.mvKey_Home, callback=lambda: _fit_all())
 
     def _hotkey_undo() -> None:
         if _ctrl_down():
@@ -796,10 +1079,12 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _dive_up() -> None:
         if state.dive_up():
+            _enter_graph_view()
             _refresh_all()
 
     def _jump_crumb(idx: int) -> None:
         state.jump_to_crumb(idx)
+        _enter_graph_view()
         _refresh_all()
 
     def _make_unique(sg_id: str) -> None:
@@ -829,6 +1114,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _toggle_l0_edit_mode() -> None:
         state.l0_edit_mode = not state.l0_edit_mode
         state.active_graph = "root" if state.l0_edit_mode else "diagram"
+        _enter_graph_view()
         _refresh_all()
 
     def _set_lang(code: str) -> None:
@@ -859,6 +1145,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             state.dive_into("L1", "llama_block")
             state.dive_into("L2", step.target_nav[1])
             state.dive_into("L3", step.target_nav[1])
+        _enter_graph_view()
         zoom_state["refresh_all"] = True
 
     def _undo() -> None:
@@ -902,11 +1189,13 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _switch_preset(name: str) -> None:
         state.load_preset(name)
+        reset_click_state()
         _refresh_all()
         dpg.set_value("log_text", state.last_log)
 
     def _new_blank() -> None:
         state.reset_blank()
+        reset_click_state()
         _refresh_all()
         dpg.set_value("log_text", state.last_log)
 
@@ -940,6 +1229,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["render_view"] = _render_active_view  # type: ignore[assignment]
     tags["refresh_all"] = _refresh_all  # type: ignore[assignment]
     tags["refresh_right_headers"] = _refresh_right_headers  # type: ignore[assignment]
+    tags["fit_all"] = _fit_all  # type: ignore[assignment]
+    tags["frame_selected"] = _frame_selected  # type: ignore[assignment]
+    tags["reset_view"] = _reset_view  # type: ignore[assignment]
+    tags["apply_zoom"] = _apply_zoom  # type: ignore[assignment]
+    tags["pan_by"] = _pan_by  # type: ignore[assignment]
     return tags
 
 

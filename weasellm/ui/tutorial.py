@@ -366,7 +366,7 @@ def compute_theoretical_delta(state: AppState) -> list[tuple[str, tuple[int, int
         if any(n.type == "MTP" and float(n.params.get("weight", 0.0)) > 0 for n in state.blueprint.graph.nodes):
             lines.append(("• MTP: multi-token supervision on (no extra params)", TEXT_ACCENT))
         if any(n.type == "Repeat" and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in state.blueprint.graph.nodes):
-            lines.append(("• MoD: tokens skip whole layers by capacity", TEXT_ACCENT))
+            lines.append(("• MoD: some tokens skip the FFN only; attention always runs in full", TEXT_ACCENT))
         if any(n.type == "Repeat" and bool(n.params.get("share_weights", False)) for n in state.blueprint.graph.nodes):
             lines.append(("• Looped: shared weights, ~one block of params", TEXT_ACCENT))
         if state.blueprint.l3_graphs:
@@ -394,7 +394,7 @@ def compute_theoretical_delta(state: AppState) -> list[tuple[str, tuple[int, int
     if any(n.type == "MTP" and float(n.params.get("weight", 0.0)) > 0 for n in state.blueprint.graph.nodes):
         lines.append(("• MTP: 已开启多词元预测监督（参数不增加）", TEXT_ACCENT))
     if any(n.type == "Repeat" and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in state.blueprint.graph.nodes):
-        lines.append(("• MoD: 部分 token 跳过整层，算力按容量比例下降", TEXT_ACCENT))
+        lines.append(("• MoD: 部分 token 仅跳过 FFN，Attention 始终完整执行", TEXT_ACCENT))
     if any(n.type == "Repeat" and bool(n.params.get("share_weights", False)) for n in state.blueprint.graph.nodes):
         lines.append(("• Looped: 权重共享，参数量约等于 1 层", TEXT_ACCENT))
     if state.blueprint.l3_graphs:

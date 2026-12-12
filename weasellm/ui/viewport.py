@@ -1,0 +1,456 @@
+"""Graph / viewport / window space decomposition for the WeaselLM canvas.
+
+Three coordinate spaces are kept strictly separate:
+
+``graph space``
+    The author's node coordinates stored in ``ArchBlueprint`` (``NodeDef.position``).
+    Zooming and panning never write back into it; only an explicit node drag does.
+``viewport space``
+    Canvas-local pixels: ``screen = padding + (graph + pan) * zoom``.  ``pan`` is
+    expressed in graph units so the same offset survives any zoom level, which is
+    what makes "zoom around the mouse" exact.
+``window space``
+    Viewport-space pixels plus whatever the hosting child window scrolls by.
+
+Everything in this module is DearPyGui-free on purpose so the viewport maths can be
+unit-tested head-, window- and GPU-lessly.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Iterable, Mapping, Sequence
+
+MIN_ZOOM = 0.1
+MAX_ZOOM = 2.0
+ZOOM_STEP = 1.1
+CANVAS_PADDING = 24.0
+
+# Labels, Repeat containers and cross-layer/parameter channels all live outside the
+# plain node rectangle; Fit All has to include them or the drawing gets cropped.
+LABEL_STRIP_H = 18.0
+CONTAINER_MARGIN = 12.0
+ROUTING_CHANNEL_W = 42.0
+DEFAULT_NODE_W = 188.0
+DEFAULT_NODE_H = 92.0
+REPEAT_NODE_W = 232.0
+REPEAT_NODE_H = 118.0
+
+#: Edges whose source/target are further apart than this reserve a lateral channel.
+SKIP_EDGE_MIN_GAP = 1
+#: Target node types that are fed by cross-layer residuals in the macro graphs.
+SKIP_TARGET_TYPES = ("Add", "MTP")
+
+
+def clamp_zoom(zoom: float, min_zoom: float = MIN_ZOOM, max_zoom: float = MAX_ZOOM) -> float:
+    """Clamp a zoom factor into the supported range (never returns a bad value)."""
+    try:
+        value = float(zoom)
+    except (TypeError, ValueError):
+        return 1.0
+    if value != value or value <= 0.0:  # NaN / non-positive
+        return 1.0
+    return max(min_zoom, min(max_zoom, value))
+
+
+@dataclass(frozen=True)
+class Rect:
+    """Axis-aligned rectangle in graph space (``w``/``h`` are non-negative)."""
+
+    x: float
+    y: float
+    w: float
+    h: float
+
+    def __post_init__(self) -> None:
+        if self.w < 0.0 or self.h < 0.0:
+            raise ValueError("Rect width/height must be non-negative")
+
+    @property
+    def right(self) -> float:
+        return self.x + self.w
+
+    @property
+    def bottom(self) -> float:
+        return self.y + self.h
+
+    @property
+    def cx(self) -> float:
+        return self.x + self.w / 2.0
+
+    @property
+    def cy(self) -> float:
+        return self.y + self.h / 2.0
+
+    def union(self, other: "Rect") -> "Rect":
+        x0 = min(self.x, other.x)
+        y0 = min(self.y, other.y)
+        x1 = max(self.right, other.right)
+        y1 = max(self.bottom, other.bottom)
+        return Rect(x0, y0, x1 - x0, y1 - y0)
+
+    def expand(self, dx: float, dy: float | None = None) -> "Rect":
+        dy = dx if dy is None else dy
+        return Rect(self.x - dx, self.y - dy, self.w + 2.0 * dx, self.h + 2.0 * dy)
+
+    def translated(self, dx: float, dy: float) -> "Rect":
+        return Rect(self.x + dx, self.y + dy, self.w, self.h)
+
+    def contains_point(self, point: Sequence[float]) -> bool:
+        return self.x <= point[0] <= self.right and self.y <= point[1] <= self.bottom
+
+
+@dataclass(frozen=True)
+class Bounds:
+    """Inclusive graph-space bounding box."""
+
+    min_x: float
+    min_y: float
+    max_x: float
+    max_y: float
+
+    @property
+    def width(self) -> float:
+        return max(0.0, self.max_x - self.min_x)
+
+    @property
+    def height(self) -> float:
+        return max(0.0, self.max_y - self.min_y)
+
+    @property
+    def cx(self) -> float:
+        return (self.min_x + self.max_x) / 2.0
+
+    @property
+    def cy(self) -> float:
+        return (self.min_y + self.max_y) / 2.0
+
+    @property
+    def rect(self) -> Rect:
+        return Rect(self.min_x, self.min_y, self.width, self.height)
+
+    def union(self, other: "Bounds | Rect") -> "Bounds":
+        if isinstance(other, Rect):
+            other = Bounds(other.x, other.y, other.right, other.bottom)
+        return Bounds(
+            min(self.min_x, other.min_x),
+            min(self.min_y, other.min_y),
+            max(self.max_x, other.max_x),
+            max(self.max_y, other.max_y),
+        )
+
+    def expanded(self, dx: float, dy: float | None = None) -> "Bounds":
+        dy = dx if dy is None else dy
+        return Bounds(self.min_x - dx, self.min_y - dy, self.max_x + dx, self.max_y + dy)
+
+    def contains_rect(self, rect: Rect, eps: float = 1e-6) -> bool:
+        return (
+            rect.x >= self.min_x - eps
+            and rect.y >= self.min_y - eps
+            and rect.right <= self.max_x + eps
+            and rect.bottom <= self.max_y + eps
+        )
+
+
+def bounds_from_rects(rects: Iterable[Rect]) -> Bounds | None:
+    """Union of rectangles, or ``None`` when nothing was supplied."""
+    bounds: Bounds | None = None
+    for rect in rects:
+        piece = Bounds(rect.x, rect.y, rect.right, rect.bottom)
+        bounds = piece if bounds is None else bounds.union(piece)
+    return bounds
+
+
+@dataclass(frozen=True)
+class Viewport:
+    """Pure pan/zoom state: ``screen = (graph + pan) * zoom`` (plus canvas padding)."""
+
+    zoom: float = 1.0
+    pan_x: float = 0.0
+    pan_y: float = 0.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "zoom", clamp_zoom(self.zoom))
+        object.__setattr__(self, "pan_x", float(self.pan_x))
+        object.__setattr__(self, "pan_y", float(self.pan_y))
+
+    # -- space conversion -------------------------------------------------
+    def graph_to_screen(self, pos: Sequence[float]) -> tuple[float, float]:
+        return ((self.pan_x + float(pos[0])) * self.zoom, (self.pan_y + float(pos[1])) * self.zoom)
+
+    def screen_to_graph(self, point: Sequence[float]) -> tuple[float, float]:
+        return (float(point[0]) / self.zoom - self.pan_x, float(point[1]) / self.zoom - self.pan_y)
+
+    # -- mutations (return new frozen instances) --------------------------
+    def with_zoom(self, zoom: float) -> "Viewport":
+        return Viewport(zoom, self.pan_x, self.pan_y)
+
+    def zoomed_at(self, anchor: Sequence[float], new_zoom: float) -> "Viewport":
+        """Change zoom while keeping the graph point under ``anchor`` fixed on screen."""
+        zoom = clamp_zoom(new_zoom)
+        gx, gy = self.screen_to_graph(anchor)
+        return Viewport(zoom, float(anchor[0]) / zoom - gx, float(anchor[1]) / zoom - gy)
+
+    def zoom_by(self, factor: float, anchor: Sequence[float]) -> "Viewport":
+        return self.zoomed_at(anchor, self.zoom * float(factor))
+
+    def panned_by(self, dx: float, dy: float) -> "Viewport":
+        """Pan by a *screen-space* drag delta (content follows the cursor)."""
+        return Viewport(self.zoom, self.pan_x + float(dx) / self.zoom, self.pan_y + float(dy) / self.zoom)
+
+    def panned_to(self, pan_x: float, pan_y: float) -> "Viewport":
+        return Viewport(self.zoom, pan_x, pan_y)
+
+    def centered_on(self, graph_point: Sequence[float], view_w: float, view_h: float, padding: float = CANVAS_PADDING) -> "Viewport":
+        pan_x = (float(view_w) / 2.0 - padding) / self.zoom - float(graph_point[0])
+        pan_y = (float(view_h) / 2.0 - padding) / self.zoom - float(graph_point[1])
+        return Viewport(self.zoom, pan_x, pan_y)
+
+    def fit(
+        self,
+        bounds: Bounds,
+        view_w: float,
+        view_h: float,
+        padding: float = CANVAS_PADDING,
+        min_zoom: float = MIN_ZOOM,
+        max_zoom: float = MAX_ZOOM,
+    ) -> "Viewport":
+        """Zoom+pan so ``bounds`` is centred and fully visible in a ``view_w`` x ``view_h`` area."""
+        width = max(bounds.width, 1.0)
+        height = max(bounds.height, 1.0)
+        avail_w = max(1.0, float(view_w) - 2.0 * padding)
+        avail_h = max(1.0, float(view_h) - 2.0 * padding)
+        zoom = clamp_zoom(min(avail_w / width, avail_h / height), min_zoom, max_zoom)
+        pan_x = (float(view_w) / 2.0) / zoom - padding / zoom - bounds.cx
+        pan_y = (float(view_h) / 2.0) / zoom - padding / zoom - bounds.cy
+        return Viewport(zoom, pan_x, pan_y)
+
+
+@dataclass(frozen=True)
+class CanvasPlacement:
+    """Maps graph space onto the node-editor canvas for one rendered graph.
+
+    ``canvas = padding + (graph + pan) * zoom``.  The canvas grows with the graph
+    instead of cropping it, so a zoomed-in drawing extends to the right/bottom and
+    the hosting child window scrolls, rather than the node editor cutting nodes in
+    half.  Panning is free: content pushed to the top-left is simply out of view and
+    can be panned back (nothing is ever destroyed).
+    """
+
+    viewport: Viewport
+    content: Bounds
+    padding: float = CANVAS_PADDING
+
+    @property
+    def translate(self) -> tuple[float, float]:
+        """Kept for callers that reason about the canvas origin (always fixed)."""
+        return 0.0, 0.0
+
+    @property
+    def origin(self) -> tuple[float, float]:
+        """Canvas-space position of graph point ``(0, 0)`` at ``pan == 0``."""
+        return self.padding, self.padding
+
+    def place(self, pos: Sequence[float]) -> tuple[float, float]:
+        z = self.viewport.zoom
+        return (
+            self.padding + (float(pos[0]) + self.viewport.pan_x) * z,
+            self.padding + (float(pos[1]) + self.viewport.pan_y) * z,
+        )
+
+    def unplace(self, point: Sequence[float]) -> tuple[float, float]:
+        z = self.viewport.zoom
+        return (
+            (float(point[0]) - self.padding) / z - self.viewport.pan_x,
+            (float(point[1]) - self.padding) / z - self.viewport.pan_y,
+        )
+
+    def zoom_at_canvas_point(self, canvas_anchor: Sequence[float], new_zoom: float) -> "CanvasPlacement":
+        """Zoom while keeping the graph point under a *canvas-space* cursor fixed."""
+        viewport_anchor = (float(canvas_anchor[0]) - self.padding, float(canvas_anchor[1]) - self.padding)
+        return CanvasPlacement(self.viewport.zoomed_at(viewport_anchor, new_zoom), self.content, self.padding)
+
+    def canvas_size(self, view_w: float, view_h: float) -> tuple[float, float]:
+        z = self.viewport.zoom
+        right = self.padding + (self.content.max_x + self.viewport.pan_x) * z + self.padding
+        bottom = self.padding + (self.content.max_y + self.viewport.pan_y) * z + self.padding
+        return (max(float(view_w), right), max(float(view_h), bottom))
+
+
+# ---------------------------------------------------------------------------
+# Graph content geometry (nodes, Repeat containers, lateral channels, labels)
+# ---------------------------------------------------------------------------
+def _graph_nodes(blueprint, graph_key: str):
+    if graph_key == "root":
+        return blueprint.graph.nodes, blueprint.graph.edges
+    try:
+        if graph_key.startswith("L3:"):
+            sg = blueprint.l3_graphs[graph_key[3:]]
+        else:
+            sg = blueprint.subgraphs[graph_key]
+    except KeyError:
+        return [], []
+    return sg.nodes, sg.edges
+
+
+def estimate_node_size(node) -> tuple[float, float]:
+    """Fallback node size in graph units, used before DearPyGui reports a real rect."""
+    node_type = str(getattr(node, "type", ""))
+    if node_type == "Repeat":
+        return REPEAT_NODE_W, REPEAT_NODE_H
+    label = str(getattr(node, "id", ""))
+    width = DEFAULT_NODE_W + min(60.0, max(0.0, (len(label) - 8) * 4.0))
+    return width, DEFAULT_NODE_H
+
+
+def node_rects(
+    blueprint,
+    graph_key: str = "root",
+    node_sizes: Mapping[str, Sequence[float]] | None = None,
+    node_positions: Mapping[str, Sequence[float]] | None = None,
+) -> dict[str, Rect]:
+    """Graph-space rectangle per node of ``graph_key``."""
+    nodes, _edges = _graph_nodes(blueprint, graph_key)
+    sizes = node_sizes or {}
+    positions = node_positions or {}
+    rects: dict[str, Rect] = {}
+    for node in nodes:
+        size = sizes.get(node.id) or estimate_node_size(node)
+        width = max(1.0, float(size[0]))
+        height = max(1.0, float(size[1]))
+        pos = positions.get(node.id) or getattr(node, "position", (0.0, 0.0))
+        rects[node.id] = Rect(float(pos[0]), float(pos[1]), width, height)
+    return rects
+
+
+def repeat_container_rect(rect: Rect) -> Rect:
+    """Repeat containers reserve room for the loop-back arrow and the bypass channel."""
+    pad = CONTAINER_MARGIN
+    return Rect(rect.x - pad, rect.y - pad, rect.w + 2.0 * pad + ROUTING_CHANNEL_W, rect.h + 2.0 * pad)
+
+
+def label_rect(rect: Rect) -> Rect:
+    """Caption/annotation band that sits above a node title."""
+    width = max(rect.w, 120.0)
+    return Rect(rect.x - 2.0, rect.y - LABEL_STRIP_H, width, LABEL_STRIP_H)
+
+
+def lateral_channel_rects(
+    blueprint,
+    graph_key: str,
+    rects: Mapping[str, Rect],
+    edges: Sequence | None = None,
+) -> list[Rect]:
+    """Reserved channels for cross-layer residual / parameter-binding wires."""
+    if edges is None:
+        _nodes, edges = _graph_nodes(blueprint, graph_key)
+    order = {nid: idx for idx, nid in enumerate(rects.keys())}
+    node_types = {}
+    for node in _graph_nodes(blueprint, graph_key)[0]:
+        node_types[node.id] = str(getattr(node, "type", ""))
+    channels: list[Rect] = []
+    seen: set[tuple[str, str]] = set()
+    for edge in edges or []:
+        src_id = str(edge.source).split(":", 1)[0]
+        dst_id = str(edge.target).split(":", 1)[0]
+        if src_id not in rects or dst_id not in rects or src_id == dst_id:
+            continue
+        gap = abs(order.get(dst_id, 0) - order.get(src_id, 0))
+        if gap <= SKIP_EDGE_MIN_GAP and node_types.get(dst_id, "") not in SKIP_TARGET_TYPES:
+            continue
+        key = (src_id, dst_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        src = rects[src_id]
+        dst = rects[dst_id]
+        top = min(src.cy, dst.cy)
+        height = max(24.0, abs(src.cy - dst.cy))
+        x = max(src.right, dst.right) + 6.0
+        channels.append(Rect(x, top, ROUTING_CHANNEL_W, height))
+    return channels
+
+
+def graph_content_rects(
+    blueprint,
+    graph_key: str = "root",
+    node_sizes: Mapping[str, Sequence[float]] | None = None,
+    node_positions: Mapping[str, Sequence[float]] | None = None,
+    extra_rects: Iterable[Rect] = (),
+) -> list[Rect]:
+    """Every rectangle Fit All must cover: nodes, labels, containers and channels."""
+    rects = node_rects(blueprint, graph_key, node_sizes=node_sizes, node_positions=node_positions)
+    content: list[Rect] = []
+    for node in _graph_nodes(blueprint, graph_key)[0]:
+        rect = rects[node.id]
+        content.append(rect)
+        content.append(label_rect(rect))
+        if str(getattr(node, "type", "")) == "Repeat":
+            content.append(repeat_container_rect(rect))
+    content.extend(lateral_channel_rects(blueprint, graph_key, rects))
+    content.extend(extra_rects)
+    return content
+
+
+def graph_content_bounds(
+    blueprint,
+    graph_key: str = "root",
+    node_sizes: Mapping[str, Sequence[float]] | None = None,
+    node_positions: Mapping[str, Sequence[float]] | None = None,
+    extra_rects: Iterable[Rect] = (),
+) -> Bounds | None:
+    return bounds_from_rects(
+        graph_content_rects(
+            blueprint,
+            graph_key,
+            node_sizes=node_sizes,
+            node_positions=node_positions,
+            extra_rects=extra_rects,
+        )
+    )
+
+
+def selection_bounds(
+    blueprint,
+    graph_key: str,
+    node_ids: Iterable[str],
+    node_sizes: Mapping[str, Sequence[float]] | None = None,
+    node_positions: Mapping[str, Sequence[float]] | None = None,
+) -> Bounds | None:
+    """Bounding box of just the selected nodes (containers included), or ``None``."""
+    wanted = set(node_ids)
+    rects = node_rects(blueprint, graph_key, node_sizes=node_sizes, node_positions=node_positions)
+    content: list[Rect] = []
+    for node in _graph_nodes(blueprint, graph_key)[0]:
+        if node.id not in wanted or node.id not in rects:
+            continue
+        rect = rects[node.id]
+        content.append(rect)
+        content.append(label_rect(rect))
+        if str(getattr(node, "type", "")) == "Repeat":
+            content.append(repeat_container_rect(rect))
+    return bounds_from_rects(content)
+
+
+# ---------------------------------------------------------------------------
+# Wheel dispatch (Ctrl+Wheel zooms, plain wheel scrolls)
+# ---------------------------------------------------------------------------
+def wheel_should_zoom(*, ctrl_down: bool, wheel_zoom_mode: bool, over_canvas: bool) -> bool:
+    """Ctrl+Wheel (or an explicitly enabled wheel-zoom mode) zooms; a plain wheel scrolls."""
+    return bool(over_canvas and (ctrl_down or wheel_zoom_mode))
+
+
+def handle_wheel(
+    viewport: Viewport,
+    *,
+    delta: float,
+    ctrl_down: bool,
+    wheel_zoom_mode: bool,
+    over_canvas: bool,
+    anchor: Sequence[float],
+) -> Viewport:
+    """Return the viewport after a wheel event (unchanged when the canvas should scroll)."""
+    if not wheel_should_zoom(ctrl_down=ctrl_down, wheel_zoom_mode=wheel_zoom_mode, over_canvas=over_canvas):
+        return viewport
+    factor = ZOOM_STEP if float(delta) > 0 else 1.0 / ZOOM_STEP
+    return viewport.zoom_by(factor, anchor)
