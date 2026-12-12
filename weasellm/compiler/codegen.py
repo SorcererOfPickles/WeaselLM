@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
+from weasellm.compiler.dag import CompiledDAG
 from weasellm.compiler.dag import CompiledDAG, _kahn_sort
+from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.hardware import resolve_profile
 from weasellm.schema import ArchBlueprint, EdgeDef, NodeDef
 
@@ -1240,6 +1242,112 @@ def _emit_wrangle_classes(blueprint: ArchBlueprint) -> list[str]:
     return classes
 
 
+def _emit_param_tie_stmts(dst_expr: str, src_expr: str, node_type: str, indent: str = "        ") -> list[str]:
+    if node_type == "SwiGLU":
+        return [
+            f"{indent}{dst_expr}.gate_proj.weight = {src_expr}.gate_proj.weight",
+            f"{indent}{dst_expr}.up_proj.weight = {src_expr}.up_proj.weight",
+            f"{indent}{dst_expr}.down_proj.weight = {src_expr}.down_proj.weight",
+        ]
+    if node_type == "Linear":
+        return [
+            f"{indent}{dst_expr}.weight = {src_expr}.weight",
+            f"{indent}if {dst_expr}.bias is not None and {src_expr}.bias is not None:",
+            f"{indent}    {dst_expr}.bias = {src_expr}.bias",
+        ]
+    if node_type == "RMSNorm":
+        return [f"{indent}{dst_expr}.weight = {src_expr}.weight"]
+    if node_type == "Attention":
+        return [
+            f"{indent}{dst_expr}.q_proj.weight = {src_expr}.q_proj.weight",
+            f"{indent}{dst_expr}.k_proj.weight = {src_expr}.k_proj.weight",
+            f"{indent}.v_proj.weight = {src_expr}.v_proj.weight".replace(f"{indent}.v_proj", f"{indent}{dst_expr}.v_proj"),
+            f"{indent}{dst_expr}.o_proj.weight = {src_expr}.o_proj.weight",
+        ]
+    return []
+
+
+def _emit_weight_binding_lines(
+    blueprint: ArchBlueprint,
+    root_order: list[str],
+    binding_plan: WeightBindingPlan,
+) -> list[str]:
+    lines: list[str] = []
+    root_nodes = {n.id: n for n in blueprint.graph.nodes}
+
+    # 1. Root-level explicit / group_shared bindings
+    for nid in root_order:
+        node = root_nodes[nid]
+        bt = binding_plan.get(None, nid)
+        if bt is None or bt.mode not in ("group_shared", "explicit") or bt.target_ref is None:
+            continue
+        tgt_sg, tgt_nid = bt.target_ref
+        if tgt_sg is None and tgt_nid != nid:
+            lines.extend(_emit_param_tie_stmts(f"self.{_safe_ident(nid)}", f"self.{_safe_ident(tgt_nid)}", node.type))
+
+    # 2. Repeat blocks with repeat_shared / group_shared / explicit nodes
+    for nid in root_order:
+        node = root_nodes[nid]
+        if node.type != "Repeat":
+            continue
+        sg_name = str(node.params.get("subgraph", ""))
+        if sg_name not in blueprint.subgraphs:
+            continue
+        sg = blueprint.subgraphs[sg_name]
+        times = int(node.params.get("times", 1))
+        sw = bool(node.params.get("share_weights", False))
+        inner_layers = max(1, int(node.params.get("inner_layers", 1))) if sw else 1
+        is_module_list = (not sw) or (inner_layers > 1)
+        if not is_module_list or (times <= 1 and inner_layers <= 1):
+            continue
+
+        rnid = _safe_ident(nid)
+        shared_nodes = []
+        for sn in sg.nodes:
+            bt = binding_plan.get(sg_name, sn.id)
+            if bt is not None and bt.mode in ("repeat_shared", "group_shared", "explicit"):
+                shared_nodes.append((sn, bt))
+
+        if not shared_nodes:
+            continue
+
+        lines.append(f"        _rep_{rnid}_0 = getattr(self.{rnid}[0], 'inner', self.{rnid}[0])")
+        lines.append(f"        for _i in range(1, len(self.{rnid})):")
+        lines.append(f"            _rep_{rnid}_i = getattr(self.{rnid}[_i], 'inner', self.{rnid}[_i])")
+        for sn, bt in shared_nodes:
+            snid = _safe_ident(sn.id)
+            if bt.mode == "repeat_shared" or (bt.target_ref is not None and bt.target_ref[0] == sg_name):
+                tgt_snid = _safe_ident(bt.target_ref[1]) if bt.target_ref else snid
+                lines.extend(
+                    _emit_param_tie_stmts(
+                        f"_rep_{rnid}_i.{snid}",
+                        f"_rep_{rnid}_0.{tgt_snid}",
+                        sn.type,
+                        indent="            ",
+                    )
+                )
+            elif bt.target_ref is not None and bt.target_ref[0] is None:
+                tgt_rnid = _safe_ident(bt.target_ref[1])
+                lines.extend(
+                    _emit_param_tie_stmts(
+                        f"_rep_{rnid}_i.{snid}",
+                        f"self.{tgt_rnid}",
+                        sn.type,
+                        indent="            ",
+                    )
+                )
+                # Also tie index 0 to root target
+                lines.extend(
+                    _emit_param_tie_stmts(
+                        f"_rep_{rnid}_0.{snid}",
+                        f"self.{tgt_rnid}",
+                        sn.type,
+                        indent="        ",
+                    )
+                )
+    return lines
+
+
 def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArtifacts:
     """Compile a resolved blueprint into zero-runtime pure PyTorch code."""
     sections: list[str] = [_PREAMBLE]
@@ -1339,6 +1447,8 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
             tie_to = str(node.params.get("tie_to", ""))
             if tie_to:
                 tie_lines.append(f"        self.{_safe_ident(nid)}.weight = self.{_safe_ident(tie_to)}.weight")
+    binding_plan = resolve_weight_bindings(blueprint)
+    tie_lines.extend(_emit_weight_binding_lines(blueprint, root_order, binding_plan))
 
     fwd_lines = _emit_forward_lines(
         blueprint.graph.nodes,

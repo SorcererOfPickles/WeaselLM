@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from weasellm.compiler.dag import CompiledDAG
+from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.registry.nodes import NODE_REGISTRY, ParamIdentity, ResourceContext, resolve_node_ports
 from weasellm.schema import (
     ArchBlueprint,
@@ -77,11 +78,15 @@ def _infer_graph(
     share_weights: bool = False,
     param_registry: dict[str, ParamIdentity] | None = None,
     seen_param_ids: set[str] | None = None,
+    binding_plan: WeightBindingPlan | None = None,
+    seen_binding_keys: set[str] | None = None,
 ) -> dict[str, TensorShape]:
     if param_registry is None:
         param_registry = {}
     if seen_param_ids is None:
         seen_param_ids = set()
+    if seen_binding_keys is None:
+        seen_binding_keys = set()
     node_map = {n.id: n for n in nodes}
     # Map target "node_id:port" -> source shape
     incoming_by_target: dict[str, tuple[EdgeDef, TensorShape]] = {}
@@ -200,14 +205,33 @@ def _infer_graph(
                 out_shapes = spec.infer_shape(eff_p, in_shapes_map, ctx)
             if spec.count_params is not None:
                 skip_count = False
-                if node.type == "Linear" and not bool(eff_p.get("tie_weights", False)):
+                bt = binding_plan.get(subgraph_id, nid) if binding_plan is not None else None
+                param_ctx = ctx
+                if bt is not None and bt.mode != "unique":
+                    if bt.canonical_key in seen_binding_keys:
+                        skip_count = True
+                    else:
+                        seen_binding_keys.add(bt.canonical_key)
+                        param_ctx = ResourceContext(
+                            d_model=ctx.d_model,
+                            vocab_size=ctx.vocab_size,
+                            seq_len=ctx.seq_len,
+                            param_mult=1,
+                            flops_mult=ctx.flops_mult,
+                            seq_scale=ctx.seq_scale,
+                            active_scale=ctx.active_scale,
+                            has_embed=ctx.has_embed,
+                            param_registry=ctx.param_registry,
+                            seen_param_ids=ctx.seen_param_ids,
+                        )
+                elif node.type == "Linear" and not bool(eff_p.get("tie_weights", False)):
                     lin_pid = f"{subgraph_id or 'root'}.{nid}.weight"
                     if lin_pid in seen_param_ids:
                         skip_count = True
                     else:
                         seen_param_ids.add(lin_pid)
                 if not skip_count:
-                    b_p, ab_p, eh_p = spec.count_params(eff_p, ctx)
+                    b_p, ab_p, eh_p = spec.count_params(eff_p, param_ctx)
                     ledger.body_params += b_p
                     ledger.active_body_params += ab_p
                     ledger.embed_head_params += eh_p
@@ -416,8 +440,15 @@ def _infer_graph(
                 child_active = active_scale * (mod_cap if (mod_cap < 1.0 and mod_scope == "block") else 1.0)
                 if mod_cap < 1.0 and mod_scope == "block":
                     dim_r = int(blueprint.global_config.d_model)
-                    ledger.body_params += dim_r * child_param_mult
-                    ledger.active_body_params += dim_r * child_param_mult
+                    bt_rep = binding_plan.get(subgraph_id, nid) if binding_plan is not None else None
+                    if bt_rep is not None and bt_rep.mode != "unique":
+                        if bt_rep.canonical_key not in seen_binding_keys:
+                            seen_binding_keys.add(bt_rep.canonical_key)
+                            ledger.body_params += dim_r
+                            ledger.active_body_params += dim_r
+                    else:
+                        ledger.body_params += dim_r * child_param_mult
+                        ledger.active_body_params += dim_r * child_param_mult
                     if any(n.type == "Attention" for n in sg.nodes):
                         diagnostics.append(
                             LintDiagnostic(
@@ -447,6 +478,8 @@ def _infer_graph(
                     share_weights=share_weights or sw,
                     param_registry=param_registry,
                     seen_param_ids=seen_param_ids,
+                    binding_plan=binding_plan,
+                    seen_binding_keys=seen_binding_keys,
                 )
                 out_shapes.update(sg_out)
 
@@ -594,6 +627,9 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
 
     param_registry: dict[str, ParamIdentity] = {}
     seen_param_ids: set[str] = set()
+    binding_plan = resolve_weight_bindings(blueprint)
+    diagnostics.extend(binding_plan.diagnostics)
+    seen_binding_keys: set[str] = set()
 
     _infer_graph(
         blueprint.graph.nodes,
@@ -607,6 +643,8 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
         ledger,
         param_registry=param_registry,
         seen_param_ids=seen_param_ids,
+        binding_plan=binding_plan,
+        seen_binding_keys=seen_binding_keys,
     )
 
     ledger.total_params = ledger.body_params + ledger.embed_head_params

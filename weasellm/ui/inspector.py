@@ -136,3 +136,45 @@ def render_inspector_panel(
                 dpg.add_combo(label=k, items=_ENUM_OPTIONS[k], default_value=v if v in _ENUM_OPTIONS[k] else _ENUM_OPTIONS[k][0], user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, str(a)))
             elif isinstance(v, str):
                 dpg.add_input_text(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, str(a)))
+
+        if sel_node.type in ("Linear", "RMSNorm", "SwiGLU", "Attention"):
+            dpg.add_separator(parent=parent_tag)
+            dpg.add_text("Weight Binding", parent=parent_tag, color=(180, 225, 255))
+            wb = sel_node.params.get("weight_binding")
+            if not isinstance(wb, dict):
+                wb = {}
+            wb_mode = str(wb.get("mode", "unique"))
+            wb_modes = ["unique", "repeat_shared", "group_shared", "explicit"]
+
+            def _set_wb(field: str, val: str) -> None:
+                state.history.push(state.blueprint)
+                cur_wb = sel_node.params.get("weight_binding")
+                new_wb = dict(cur_wb) if isinstance(cur_wb, dict) else {}
+                new_wb[field] = val
+                sel_node.params["weight_binding"] = new_wb
+                state.recompute()
+                on_change()
+
+            dpg.add_combo(
+                label="mode",
+                items=wb_modes,
+                default_value=wb_mode if wb_mode in wb_modes else "unique",
+                parent=parent_tag,
+                callback=lambda s, a: _set_wb("mode", str(a)),
+            )
+            if wb_mode == "group_shared":
+                dpg.add_input_text(
+                    label="group_id",
+                    default_value=str(wb.get("group_id", "")),
+                    parent=parent_tag,
+                    callback=lambda s, a: _set_wb("group_id", str(a)),
+                )
+            elif wb_mode == "explicit":
+                dpg.add_input_text(
+                    label="bind_to",
+                    default_value=str(wb.get("bind_to", "")),
+                    parent=parent_tag,
+                    callback=lambda s, a: _set_wb("bind_to", str(a)),
+                )
+            status_txt = f"Status: {wb_mode}" if wb_mode == "unique" else f"Status: shared ({wb_mode})"
+            dpg.add_text(status_txt, parent=parent_tag, color=(160, 230, 170) if wb_mode != "unique" else (180, 180, 180))
