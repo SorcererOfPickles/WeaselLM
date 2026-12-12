@@ -134,16 +134,28 @@ def _draw_trapezoid(
     border: tuple[int, int, int, int],
     text: str,
     font_size: int,
+    top_w: int | None = None,
+    bot_w: int | None = None,
 ) -> None:
     tok = get_tokens()
     txt_col = tok["text_primary"] if get_active_theme() == "amber" else (245, 248, 255, 255)
-    inset = max(12, int(w * 0.11))
-    if direction == "down":
-        pts = [(x, y), (x + w, y), (x + w - inset, y + h), (x + inset, y + h), (x, y)]
+    cx = x + w // 2
+    if top_w is not None and bot_w is not None:
+        pts = [
+            (cx - top_w // 2, y),
+            (cx + top_w // 2, y),
+            (cx + bot_w // 2, y + h),
+            (cx - bot_w // 2, y + h),
+            (cx - top_w // 2, y),
+        ]
     else:
-        pts = [(x + inset, y), (x + w - inset, y), (x + w, y + h), (x, y + h), (x + inset, y)]
+        inset = max(12, int(w * 0.11))
+        if direction == "down":
+            pts = [(x, y), (x + w, y), (x + w - inset, y + h), (x + inset, y + h), (x, y)]
+        else:
+            pts = [(x + inset, y), (x + w - inset, y), (x + w, y + h), (x, y + h), (x + inset, y)]
     dpg.draw_polygon(pts, fill=fill, color=border, thickness=1.5)
-    tx = x + max(10, (w - len(text) * int(font_size * 0.55)) // 2)
+    tx = cx - (len(text) * int(font_size * 0.55)) // 2
     ty = y + max(2, (h - font_size) // 2 - 1)
     dpg.draw_text((tx, ty), text, size=font_size, color=txt_col)
 
@@ -216,10 +228,13 @@ def _draw_shape_pill(
 def _needs_topological_flow(state: AppState, wb_plan: WeightBindingPlan) -> bool:
     """Data-driven check: use topological flow when root graph has structural/routing/sharing features."""
     bp = state.blueprint
+    expand_loops = bool(getattr(state, "expand_loops", False))
     for n in bp.graph.nodes:
         if n.type in ("Chunk", "Unchunk"):
             return True
         if n.type == "Repeat":
+            if expand_loops:
+                return True
             if bool(n.params.get("share_weights", False)):
                 return True
             if float(n.params.get("mod_capacity", 1.0)) < 1.0:
@@ -232,6 +247,17 @@ def _needs_topological_flow(state: AppState, wb_plan: WeightBindingPlan) -> bool
                     if bt is not None and bt.mode in ("repeat_shared", "group_shared", "explicit"):
                         return True
     return False
+
+
+def _seq_width_scale(seq_div: int) -> float:
+    """Hourglass width scale for sequence compression: S=1.0x, S/4=0.74x, S/16=0.52x."""
+    if seq_div <= 1:
+        return 1.0
+    if seq_div <= 4:
+        return 0.74
+    if seq_div <= 16:
+        return 0.52
+    return 0.42
 
 
 def _node_out_shapes(state: AppState) -> dict[str, str]:
@@ -277,26 +303,52 @@ def _render_topological_flow(
     fs_sm = max(9, int(11 * zoom))
     canvas_w = min(854, max(700, parent_w - 20))
     cx = canvas_w // 2
-    box_w = int(320 * zoom)
-    rep_w = int(380 * zoom)
+    box_w = int(340 * zoom)
+    rep_w = int(400 * zoom)
     box_h = int(28 * zoom)
     trap_h = int(32 * zoom)
     arrow_gap = int(22 * zoom)
+    inner_arrow_gap = int(14 * zoom)
+    expand_loops = bool(getattr(state, "expand_loops", False))
+    en = is_en()
+
+    def _repeat_times(n: NodeDef) -> int:
+        raw_t = n.params.get("times", gc.n_layers)
+        return max(1, gc.n_layers if raw_t == "$n_layers" else int(raw_t))
+
+    def _expanded_pass_list(times: int) -> list[int | None]:
+        if times <= 4:
+            return list(range(1, times + 1))
+        return [1, 2, 3, None, times]
 
     # Pre-calculate Repeat container heights based on actual subgraph contents
     def _repeat_height(n: NodeDef) -> int:
+        if expand_loops:
+            times = _repeat_times(n)
+            passes = _expanded_pass_list(times)
+            row_h = int(28 * zoom)
+            row_gap = int(6 * zoom)
+            ellip_h = int(16 * zoom)
+            h = int(30 * zoom)  # header
+            for p in passes:
+                h += (ellip_h if p is None else row_h) + row_gap
+            h += int(24 * zoom)  # footer summary
+            return max(int(96 * zoom), h)
         has_mod = float(n.params.get("mod_capacity", 1.0)) < 1.0
         sg = bp.subgraphs.get(str(n.params.get("subgraph", "")))
         has_attn = sg is not None and any(sn.type == "Attention" for sn in sg.nodes)
         has_ffn = sg is not None and any(sn.type in ("SwiGLU", "MoE") for sn in sg.nodes)
         h = int(28 * zoom)  # header
+        stages = int(has_attn) + int(has_mod) + int(has_ffn)
         if has_attn:
-            h += int(30 * zoom)
+            h += int(24 * zoom)
         if has_mod:
-            h += int(42 * zoom)
+            h += int(32 * zoom)
         if has_ffn:
-            h += int(34 * zoom)
-        return max(int(68 * zoom), h + int(10 * zoom))
+            h += int(24 * zoom)
+        if stages > 1:
+            h += (stages - 1) * inner_arrow_gap
+        return max(int(68 * zoom), h + int(14 * zoom))
 
     total_h = int(42 * zoom)
     for n in flow_nodes:
@@ -308,7 +360,7 @@ def _render_topological_flow(
             total_h += int(24 * zoom) + arrow_gap
         else:
             total_h += box_h + arrow_gap
-    total_h += int(56 * zoom)  # bottom chips + padding
+    total_h += int(84 * zoom)  # [B, S, V] output pill + bottom chips + padding
     canvas_h = max(int(360 * zoom), parent_h - 24, total_h)
 
     tok = get_tokens()
@@ -334,137 +386,248 @@ def _render_topological_flow(
             rounding=card_rounding,
             thickness=1,
         )
-        title = f"{bp.meta.name}  |  L0 Topology ({len(flow_nodes)} stages · click Repeat to dive)"
+        title = (
+            f"{bp.meta.name}  |  L0 Topology ({len(flow_nodes)} stages · click Repeat to dive)"
+            if en
+            else f"{bp.meta.name}  |  L0 拓扑流 ({len(flow_nodes)} 阶段 · 点击 Repeat 钻入)"
+        )
         dpg.draw_text((int(18 * zoom), int(12 * zoom)), title, size=max(11, int(15 * zoom)), color=text_primary)
 
         y = int(40 * zoom)
+        seq_div = 1
         for idx, n in enumerate(flow_nodes):
+            scale = _seq_width_scale(seq_div)
             if n.type == "Chunk":
-                k = int(n.params.get("chunk_size", 4))
-                lbl = f"CHUNK x{k}  |  S -> S/{k}"
+                k = max(1, int(n.params.get("chunk_size", 4)))
+                next_div = seq_div * k
+                top_w = max(int(140 * zoom), int(box_w * _seq_width_scale(seq_div)))
+                bot_w = max(int(140 * zoom), int(box_w * _seq_width_scale(next_div)))
+                src_s = "S" if seq_div == 1 else f"S/{seq_div}"
+                dst_s = f"S/{next_div}"
+                lbl = f"CHUNK x{k}  |  {src_s} -> {dst_s}" if en else f"分块压缩 x{k}  |  {src_s} -> {dst_s}"
                 _draw_trapezoid(
-                    cx - box_w // 2,
+                    cx - max(top_w, bot_w) // 2,
                     y,
-                    box_w,
+                    max(top_w, bot_w),
                     trap_h,
                     "down",
                     (34, 42, 24, 255) if is_amber else (48, 128, 148, 225),
                     sage_color,
                     lbl,
                     fs,
+                    top_w=top_w,
+                    bot_w=bot_w,
                 )
+                seq_div = next_div
                 y += trap_h
             elif n.type == "Unchunk":
-                k = int(n.params.get("chunk_size", 4))
-                lbl = f"UNCHUNK x{k}  |  RESTORE"
+                k = max(1, int(n.params.get("chunk_size", 4)))
+                next_div = max(1, seq_div // k)
+                top_w = max(int(140 * zoom), int(box_w * _seq_width_scale(seq_div)))
+                bot_w = max(int(140 * zoom), int(box_w * _seq_width_scale(next_div)))
+                src_s = f"S/{seq_div}" if seq_div > 1 else "S"
+                dst_s = "S" if next_div == 1 else f"S/{next_div}"
+                lbl = f"UNCHUNK x{k}  |  {src_s} -> {dst_s}" if en else f"还原展开 x{k}  |  {src_s} -> {dst_s}"
                 _draw_trapezoid(
-                    cx - box_w // 2,
+                    cx - max(top_w, bot_w) // 2,
                     y,
-                    box_w,
+                    max(top_w, bot_w),
                     trap_h,
                     "up",
                     (34, 42, 24, 255) if is_amber else (48, 128, 148, 225),
                     sage_color,
                     lbl,
                     fs,
+                    top_w=top_w,
+                    bot_w=bot_w,
                 )
+                seq_div = next_div
                 y += trap_h
             elif n.type == "Repeat":
                 rh = _repeat_height(n)
-                rx = cx - rep_w // 2
-                raw_t = n.params.get("times", gc.n_layers)
-                times = gc.n_layers if raw_t == "$n_layers" else int(raw_t)
+                times = _repeat_times(n)
                 share_w = bool(n.params.get("share_weights", False))
                 mod_cap = float(n.params.get("mod_capacity", 1.0))
                 sg_id = str(n.params.get("subgraph", ""))
                 sg = bp.subgraphs.get(sg_id)
 
-                cont_border = sage_color if share_w else accent_color
-                _draw_dashed_rect(rx, y, rep_w, rh, _CONTAINER_FILL if is_amber else (28, 34, 48, 220), cont_border)
-                hdr = f"REPEAT x{times}  [{n.id}]"
-                if share_w:
-                    hdr += "  ·  WEIGHT-SHARED"
-                dpg.draw_text((rx + int(10 * zoom), y + int(6 * zoom)), hdr, size=fs_sm, color=cont_border)
-
-                iy = y + int(24 * zoom)
-                inner_w = int(210 * zoom)
-                inner_x = cx - inner_w // 2
-                inner_h = int(24 * zoom)
-
-                # Inspect actual subgraph Attention & FFN/MoE nodes
                 attn_node = next((sn for sn in sg.nodes if sn.type == "Attention"), None) if sg else None
                 ffn_node = next((sn for sn in sg.nodes if sn.type in ("SwiGLU", "MoE")), None) if sg else None
+                abt = wb_plan.get(sg_id, attn_node.id) if attn_node is not None else None
+                fbt = wb_plan.get(sg_id, ffn_node.id) if ffn_node is not None else None
+                attn_shared = share_w or (abt is not None and abt.mode != "unique")
+                ffn_shared = share_w or (fbt is not None and fbt.mode != "unique")
 
-                if attn_node is not None:
-                    abt = wb_plan.get(sg_id, attn_node.id)
-                    attn_shared = share_w or (abt is not None and abt.mode != "unique")
-                    a_col = sage_color if attn_shared else accent_color
-                    a_fill = _SAGE_FILL if attn_shared else _AMBER_FILL
-                    a_tag = "SHARED" if attn_shared else "UNIQUE"
-                    _draw_centered_box(inner_x, iy, inner_w, inner_h, f"ATTENTION [{a_tag}]", a_fill, a_col, fs_sm)
-                    iy += inner_h + int(6 * zoom)
+                if expand_loops:
+                    cur_rep_w = max(int(480 * zoom), int(rep_w * 1.32))
+                else:
+                    cur_rep_w = max(int(208 * zoom), int(rep_w * scale))
+                rx = cx - cur_rep_w // 2
 
-                if mod_cap < 1.0:
-                    d_cy = iy + int(16 * zoom)
-                    d_rx = int(86 * zoom)
-                    d_ry = int(15 * zoom)
-                    _draw_diamond(cx, d_cy, d_rx, d_ry, (48, 32, 18, 255), accent_color, f"MoD  CAP {mod_cap:.2f}", fs_sm)
-                    # Dashed BYPASS line on right inside container
-                    bx_line = rx + rep_w - int(44 * zoom)
-                    bypass_bot = min(y + rh - int(8 * zoom), d_cy + int(40 * zoom))
-                    _draw_dashed_line((cx + d_rx, d_cy), (bx_line, d_cy), accent_color, thickness=1.2)
-                    _draw_dashed_line((bx_line, d_cy), (bx_line, bypass_bot), accent_color, thickness=1.2)
-                    _draw_dashed_line((bx_line, bypass_bot), (cx + inner_w // 2, bypass_bot), accent_color, thickness=1.2)
-                    dpg.draw_text((bx_line - int(36 * zoom), d_cy - int(14 * zoom)), "BYPASS", size=max(8, fs_sm - 2), color=accent_color)
-                    iy += int(36 * zoom)
-
-                if ffn_node is not None:
-                    fbt = wb_plan.get(sg_id, ffn_node.id)
-                    ffn_shared = share_w or (fbt is not None and fbt.mode != "unique")
-                    f_col = sage_color if ffn_shared else accent_color
-                    f_fill = _SAGE_FILL if ffn_shared else _AMBER_FILL
-                    f_name = "MoE" if ffn_node.type == "MoE" else "FFN"
-                    f_tag = "SHARED" if ffn_shared else "UNIQUE"
-                    _draw_centered_box(inner_x, iy, inner_w, inner_h, f"{f_name} [{f_tag}]", f_fill, f_col, fs_sm)
-                    if ffn_shared and not share_w:
-                        # Dashed PARAM GROUP badge on the left/right
-                        pg_w = int(76 * zoom)
-                        pg_x = rx + int(8 * zoom)
-                        _draw_dashed_rect(pg_x, iy + 2, pg_w, inner_h - 4, (24, 30, 18, 255), sage_color, thickness=1.0, dash=4.0, gap=3.0)
-                        dpg.draw_text((pg_x + 4, iy + int(5 * zoom)), "PARAM GRP", size=max(8, fs_sm - 2), color=sage_color)
-                        _draw_dashed_line((pg_x + pg_w, iy + inner_h // 2), (inner_x, iy + inner_h // 2), sage_color, thickness=1.0, dash=3.0, gap=2.0)
-
-                # Right-side NEXT PASS loop-back arrow when share_weights=True
+                cont_border = sage_color if (share_w or ffn_shared) else accent_color
+                _draw_dashed_rect(rx, y, cur_rep_w, rh, _CONTAINER_FILL if is_amber else (28, 34, 48, 220), cont_border)
                 if share_w:
-                    lx = rx + rep_w + int(28 * zoom)
-                    y_top = y + int(14 * zoom)
-                    y_bot = y + rh - int(14 * zoom)
-                    dpg.draw_line((rx + rep_w, y_bot), (lx, y_bot), color=sage_color, thickness=2)
-                    dpg.draw_line((lx, y_bot), (lx, y_top), color=sage_color, thickness=2)
-                    dpg.draw_arrow((rx + rep_w + 2, y_top), (lx, y_top), color=sage_color, thickness=2, size=6)
-                    dpg.draw_text((lx + int(8 * zoom), (y_top + y_bot) // 2 - int(8 * zoom)), f"NEXT PASS\nx{times}", size=fs_sm, color=sage_color)
+                    tie_suffix = "  ·  WEIGHT-SHARED" if en else "  ·  全权重共享"
+                elif ffn_shared or attn_shared:
+                    tie_suffix = "  ·  SELECTIVE-TIE" if en else "  ·  选择性权重共享"
+                else:
+                    tie_suffix = ""
+                hdr = f"REPEAT x{times}  [{n.id}]{tie_suffix}"
+                dpg.draw_text((rx + int(10 * zoom), y + int(6 * zoom)), hdr, size=fs_sm, color=cont_border)
 
-                clickable_rects.append((rx, y, rx + rep_w, y + rh, 1))
+                if expand_loops:
+                    # Expanded PASS 01..0N execution instances
+                    passes = _expanded_pass_list(times)
+                    iy = y + int(28 * zoom)
+                    row_h = int(26 * zoom)
+                    row_gap = int(6 * zoom)
+                    pass_lbl_w = int(64 * zoom)
+                    bus_margin = int(34 * zoom)
+                    avail_w = cur_rep_w - pass_lbl_w - bus_margin - int(22 * zoom)
+                    attn_w = int(avail_w * 0.50)
+                    ffn_w = avail_w - attn_w - int(14 * zoom)
+                    attn_x = rx + pass_lbl_w + int(8 * zoom)
+                    ffn_x = attn_x + attn_w + int(14 * zoom)
+                    bus_x = rx + cur_rep_w - int(18 * zoom)
+                    ffn_bus_ys: list[int] = []
+
+                    for p in passes:
+                        if p is None:
+                            dpg.draw_text(
+                                (cx - int(14 * zoom), iy + int(1 * zoom)),
+                                "•  •  •",
+                                size=fs_sm,
+                                color=text_secondary,
+                            )
+                            iy += int(16 * zoom) + row_gap
+                            continue
+                        dpg.draw_text(
+                            (rx + int(10 * zoom), iy + int(6 * zoom)),
+                            f"PASS {p:02d}",
+                            size=fs_sm,
+                            color=text_secondary,
+                        )
+                        a_col = sage_color if attn_shared else accent_color
+                        a_fill = _SAGE_FILL if attn_shared else _AMBER_FILL
+                        a_id = "ATTN_01" if attn_shared else f"ATTN_{p:02d}"
+                        _draw_centered_box(attn_x, iy, attn_w, row_h, f"ATTENTION ({a_id})", a_fill, a_col, fs_sm)
+                        # Arrow from ATTN to FFN
+                        dpg.draw_arrow(
+                            (ffn_x - 2, iy + row_h // 2),
+                            (attn_x + attn_w + 2, iy + row_h // 2),
+                            color=arrow_color,
+                            thickness=1.5,
+                            size=4,
+                        )
+                        f_col = sage_color if ffn_shared else accent_color
+                        f_fill = _SAGE_FILL if ffn_shared else _AMBER_FILL
+                        f_name = "MoE" if (ffn_node is not None and ffn_node.type == "MoE") else "FFN"
+                        f_id = f"{f_name}_01" if ffn_shared else f"{f_name}_{p:02d}"
+                        _draw_centered_box(ffn_x, iy, ffn_w, row_h, f"{f_name} ({f_id})", f_fill, f_col, fs_sm)
+                        if ffn_shared:
+                            mid_y = iy + row_h // 2
+                            ffn_bus_ys.append(mid_y)
+                            _draw_dashed_line((ffn_x + ffn_w, mid_y), (bus_x, mid_y), sage_color, thickness=1.3, dash=4.0, gap=3.0)
+                        iy += row_h + row_gap
+
+                    if ffn_shared and len(ffn_bus_ys) >= 2:
+                        _draw_dashed_line((bus_x, ffn_bus_ys[0]), (bus_x, ffn_bus_ys[-1]), sage_color, thickness=1.8, dash=5.0, gap=3.0)
+
+                    attn_groups = 1 if attn_shared else times
+                    ffn_groups = 1 if ffn_shared else times
+                    a_s = "S" if attn_groups != 1 else ""
+                    f_s = "S" if ffn_groups != 1 else ""
+                    footer = (
+                        f"{attn_groups} ATTENTION GROUP{a_s} / {ffn_groups} FFN GROUP{f_s}"
+                        if en
+                        else f"{attn_groups} ATTENTION GROUP{a_s} / {ffn_groups} FFN GROUP{f_s}  (共 {times} 轮)"
+                    )
+                    dpg.draw_text((rx + int(10 * zoom), y + rh - int(19 * zoom)), footer, size=fs_sm, color=sage_color if (attn_shared or ffn_shared) else accent_color)
+                else:
+                    # Folded Repeat container with internal downward arrows
+                    iy = y + int(24 * zoom)
+                    inner_w = max(int(144 * zoom), min(int(210 * zoom), cur_rep_w - int(44 * zoom)))
+                    inner_x = cx - inner_w // 2
+                    inner_h = int(24 * zoom)
+
+                    if attn_node is not None:
+                        a_col = sage_color if attn_shared else accent_color
+                        a_fill = _SAGE_FILL if attn_shared else _AMBER_FILL
+                        a_tag = ("SHARED" if attn_shared else "UNIQUE") if en else ("共享" if attn_shared else "独立")
+                        _draw_centered_box(inner_x, iy, inner_w, inner_h, f"ATTENTION [{a_tag}]", a_fill, a_col, fs_sm)
+                        iy += inner_h
+                        if mod_cap < 1.0 or ffn_node is not None:
+                            dpg.draw_arrow((cx, iy + inner_arrow_gap - 2), (cx, iy + 2), color=arrow_color, thickness=1.6, size=4)
+                            iy += inner_arrow_gap
+
+                    if mod_cap < 1.0:
+                        d_ry = int(15 * zoom)
+                        d_cy = iy + d_ry
+                        d_rx = max(int(68 * zoom), min(int(86 * zoom), cur_rep_w // 2 - int(22 * zoom)))
+                        _draw_diamond(cx, d_cy, d_rx, d_ry, (48, 32, 18, 255), accent_color, f"MoD {int(round(mod_cap * 100))}%", fs_sm)
+                        # Dashed BYPASS line on right inside container
+                        bx_line = rx + cur_rep_w - int(18 * zoom)
+                        bypass_bot = min(y + rh - int(8 * zoom), d_cy + d_ry + inner_arrow_gap + inner_h // 2)
+                        _draw_dashed_line((cx + d_rx, d_cy), (bx_line, d_cy), accent_color, thickness=1.2)
+                        _draw_dashed_line((bx_line, d_cy), (bx_line, bypass_bot), accent_color, thickness=1.2)
+                        _draw_dashed_line((bx_line, bypass_bot), (cx + inner_w // 2, bypass_bot), accent_color, thickness=1.2)
+                        dpg.draw_text(
+                            (bx_line - int(34 * zoom), d_cy - int(14 * zoom)),
+                            "BYPASS" if en else "旁路",
+                            size=max(8, fs_sm - 2),
+                            color=accent_color,
+                        )
+                        iy = d_cy + d_ry
+                        if ffn_node is not None:
+                            dpg.draw_arrow((cx, iy + inner_arrow_gap - 2), (cx, iy + 2), color=arrow_color, thickness=1.6, size=4)
+                            iy += inner_arrow_gap
+
+                    if ffn_node is not None:
+                        f_col = sage_color if ffn_shared else accent_color
+                        f_fill = _SAGE_FILL if ffn_shared else _AMBER_FILL
+                        f_name = "MoE" if ffn_node.type == "MoE" else "FFN"
+                        f_tag = ("SHARED" if ffn_shared else "UNIQUE") if en else ("共享" if ffn_shared else "独立")
+                        _draw_centered_box(inner_x, iy, inner_w, inner_h, f"{f_name} [{f_tag}]", f_fill, f_col, fs_sm)
+                        if ffn_shared and not share_w and (inner_x - rx) >= int(68 * zoom):
+                            pg_w = int(66 * zoom)
+                            pg_x = rx + int(6 * zoom)
+                            _draw_dashed_rect(pg_x, iy + 2, pg_w, inner_h - 4, (24, 30, 18, 255), sage_color, thickness=1.0, dash=4.0, gap=3.0)
+                            dpg.draw_text((pg_x + 4, iy + int(5 * zoom)), "PARAM GRP", size=max(8, fs_sm - 2), color=sage_color)
+                            _draw_dashed_line((pg_x + pg_w, iy + inner_h // 2), (inner_x, iy + inner_h // 2), sage_color, thickness=1.0, dash=3.0, gap=2.0)
+
+                    # Right-side NEXT PASS loop-back arrow when share_weights=True
+                    if share_w:
+                        lx = rx + cur_rep_w + int(24 * zoom)
+                        y_top = y + int(14 * zoom)
+                        y_bot = y + rh - int(14 * zoom)
+                        dpg.draw_line((rx + cur_rep_w, y_bot), (lx, y_bot), color=sage_color, thickness=2)
+                        dpg.draw_line((lx, y_bot), (lx, y_top), color=sage_color, thickness=2)
+                        dpg.draw_arrow((rx + cur_rep_w + 2, y_top), (lx, y_top), color=sage_color, thickness=2, size=6)
+                        loop_lbl = f"NEXT PASS\nx{times}" if en else f"循环复用\nx{times}"
+                        dpg.draw_text((lx + int(8 * zoom), (y_top + y_bot) // 2 - int(8 * zoom)), loop_lbl, size=fs_sm, color=sage_color)
+
+                clickable_rects.append((rx, y, rx + cur_rep_w, y + rh, 1))
                 y += rh
             elif n.type == "Add":
                 ah = int(24 * zoom)
-                aw = int(200 * zoom)
+                aw = max(int(130 * zoom), int(200 * zoom * scale))
                 _draw_centered_box(
                     cx - aw // 2,
                     y,
                     aw,
                     ah,
-                    f"+ FUSE ({n.id})",
+                    f"+ FUSE ({n.id})" if en else f"+ 残差融合 ({n.id})",
                     (28, 30, 18, 255) if is_amber else (58, 66, 86, 220),
                     border_subtle,
                     fs_sm,
                 )
                 y += ah
             else:
+                cur_bw = max(int(168 * zoom), int(box_w * scale))
                 lbl = f"[{idx:02d}] {n.type} ({n.id})"
                 fill_c = (26, 29, 18, 255) if is_amber else (56, 98, 148, 225)
                 bord_c = accent_color if n.type == "Linear" and idx == len(flow_nodes) - 1 else border_subtle
-                _draw_centered_box(cx - box_w // 2, y, box_w, box_h, lbl, fill_c, bord_c, fs)
+                _draw_centered_box(cx - cur_bw // 2, y, cur_bw, box_h, lbl, fill_c, bord_c, fs)
                 y += box_h
 
             # Outgoing wire + tensor shape pill
@@ -473,6 +636,11 @@ def _render_topological_flow(
                 shp = out_shapes.get(n.id, "")
                 if shp:
                     _draw_shape_pill(cx + int(12 * zoom), y + arrow_gap // 2, shp, max(9, fs_sm - 1))
+                y += arrow_gap
+            elif n.id == "lm_head" or n.type == "Linear":
+                dpg.draw_arrow((cx, y + arrow_gap - 2), (cx, y + 2), color=arrow_color, thickness=2, size=5)
+                shp = out_shapes.get(n.id, "[B, S, V]") or "[B, S, V]"
+                _draw_shape_pill(cx + int(12 * zoom), y + arrow_gap // 2, shp, max(9, fs_sm - 1))
                 y += arrow_gap
 
         # Bottom toggles: MTP head + MoD capacity

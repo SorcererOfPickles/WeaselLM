@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dearpygui.dearpygui as dpg
 
+from weasellm.compiler.weight_binding import resolve_weight_bindings
 from weasellm.formatting import format_params
 from weasellm.ui.i18n import is_en
 from weasellm.ui.state import AppState
@@ -105,20 +106,23 @@ def _render_amber_telemetry(parent_tag: int | str, state: AppState, show_header:
     )
 
     # Row 4: Real MoD / Loop Status Cells (N/A if inactive)
-    n_layers = max(1, state.blueprint.global_config.n_layers)
     mod_val: float | None = None
-    loop_times: int | None = None
+    has_full_tied = False
     for n in state.blueprint.graph.nodes:
         if n.type == "Repeat":
             cap = float(n.params.get("mod_capacity", 1.0))
             if cap < 1.0:
-                mod_val = cap
+                mod_val = cap if mod_val is None else min(mod_val, cap)
             if bool(n.params.get("share_weights", False)):
-                raw_t = n.params.get("times", n_layers)
-                loop_times = n_layers if raw_t == "$n_layers" else int(raw_t)
+                has_full_tied = True
+
+    wb_plan = resolve_weight_bindings(state.blueprint)
+    has_selective_tie = any(
+        bt.mode in ("repeat_shared", "group_shared") for bt in wb_plan.bindings.values()
+    )
 
     mod_active = mod_val is not None
-    mod_txt = f"MoD CAP: {mod_val:.2f}" if mod_active else "MoD CAP: N/A"
+    mod_txt = f"MoD CAP: {int(round(mod_val * 100))}%" if mod_active else "MoD CAP: N/A"
     dpg.draw_rectangle(
         (8, 106),
         (186, 124),
@@ -129,13 +133,20 @@ def _render_amber_telemetry(parent_tag: int | str, state: AppState, show_header:
     dpg.draw_text(
         (14, 108),
         mod_txt,
-        color=tok["text_primary"] if mod_active else tok["text_secondary"],
+        color=tok["accent"] if mod_active else tok["text_secondary"],
         size=13,
         parent=dl,
     )
 
-    loop_active = loop_times is not None
-    loop_txt = f"LOOP SHARE: {loop_times}x" if loop_active else "LOOP SHARE: N/A"
+    if has_full_tied:
+        loop_active = True
+        loop_txt = "LOOP: FULL-TIED"
+    elif has_selective_tie:
+        loop_active = True
+        loop_txt = "LOOP: SELECTIVE-TIE"
+    else:
+        loop_active = False
+        loop_txt = "LOOP SHARE: N/A"
     dpg.draw_rectangle(
         (194, 106),
         (372, 124),

@@ -531,6 +531,28 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     if not is_l3_only:
                         dpg.add_menu_item(label=nt, parent="add_node_menu", user_data=nt, callback=lambda s, a, u: _add_node(u))
 
+        # Loop fold/expand toggle in Level 0 when root graph has Repeat
+        if top_lvl == "L0" and any(n.type == "Repeat" for n in state.blueprint.graph.nodes):
+            dpg.add_text("│", parent="graph_tabs_bar", color=(88, 102, 124))
+            exp_lbl = (
+                ("Fold Loops" if state.expand_loops else "Expand Loops")
+                if is_en()
+                else ("折叠循环" if state.expand_loops else "展开循环")
+            )
+            exp_btn = dpg.add_button(
+                label=exp_lbl,
+                parent="graph_tabs_bar",
+                callback=lambda: _toggle_expand_loops(),
+            )
+            if state.expand_loops:
+                dpg.bind_item_theme(exp_btn, get_accent_button_theme())
+            with dpg.tooltip(exp_btn):
+                dpg.add_text(
+                    "Expand or fold Repeat loop execution instances"
+                    if is_en()
+                    else "展开或折叠 Repeat 循环的逐轮执行实例"
+                )
+
         # Shared vs Unique banner in Level 1
         if top_lvl == "L1":
             dpg.add_text("│", parent="graph_tabs_bar", color=(88, 102, 124))
@@ -562,6 +584,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         _render_active_view()
         render_inspector_panel("inspector_container", state, _refresh_ledger_and_view, show_header=False)
         render_ledger_panel("ledger_container", state, show_header=False)
+        if dpg.does_item_exist("log_text"):
+            dpg.set_value("log_text", state.last_log)
 
     def _apply_zoom(new_zoom: float) -> None:
         zoom_state["value"] = max(0.5, min(2.0, new_zoom))
@@ -726,6 +750,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _toggle_mode() -> None:
         state.plain_mode = not state.plain_mode
+        _refresh_all()
+
+    def _toggle_expand_loops() -> None:
+        state.expand_loops = not state.expand_loops
         _refresh_all()
 
     def _set_lang(code: str) -> None:

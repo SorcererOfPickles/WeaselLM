@@ -31,6 +31,7 @@ class AppState:
         self.active_graph: str = "diagram"
         self.nav_stack: list[tuple[str, str]] = [("L0", "模型总览")]
         self.plain_mode: bool = True
+        self.expand_loops: bool = False
         self.lang: str = "zh"
         self.show_tutorial: bool = False
         self.tutorial_step: int = 0
