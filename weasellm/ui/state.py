@@ -578,7 +578,7 @@ class AppState:
         self.bench_log_path = log_path
         self.bench_start_time = time.perf_counter()
         self.bench_total_steps = 16  # 2 seeds * (4096 // (4 * 128))
-        self.bench_eta_text = "风洞启动中，预计约 5-15 秒..."
+        self.bench_eta_text = "[Smoke Test] 风洞启动中，预计约 5-15 秒..."
         self.proxy_steps.clear()
         self.proxy_losses.clear()
         self.base_steps.clear()
@@ -638,11 +638,12 @@ class AppState:
                 elapsed = max(0.01, time.perf_counter() - self.bench_start_time)
                 rem = max(0, self.bench_total_steps - done)
                 eta = (elapsed / done) * rem
-                self.bench_eta_text = f"风洞运行中: {done}/{self.bench_total_steps} 步 | 预计剩余 {eta:.1f}s"
+                self.bench_eta_text = f"[Smoke Test] 风洞运行中: {done}/{self.bench_total_steps} 步 | 预计剩余 {eta:.1f}s"
                 self.last_log = self.bench_eta_text
         if self.bench_proc is not None and self.bench_proc.poll() is not None:
             out = self.bench_proc.stdout.read() if self.bench_proc.stdout else ""
-            self.last_log = out.strip() or f"Wind tunnel finished (code {self.bench_proc.returncode})"
+            raw_log = out.strip() or f"Wind tunnel finished (code {self.bench_proc.returncode})"
+            self.last_log = raw_log if raw_log.startswith("[Smoke Test]") else f"[Smoke Test] {raw_log}"
             self.bench_proc = None
             self.bench_eta_text = ""
             return True
