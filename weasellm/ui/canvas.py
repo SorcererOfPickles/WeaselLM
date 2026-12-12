@@ -302,6 +302,24 @@ def render_node_canvas(
                         with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Static):
                             dpg.add_text(desc, color=tok["text_secondary"])
 
+                # Concise real technical summaries (data-driven from node.params & global_config)
+                tech_badges: list[tuple[str, tuple[int, int, int, int]]] = []
+                if node.type == "Attention":
+                    raw_h = node.params.get("n_heads", blueprint.global_config.n_heads)
+                    raw_kv = node.params.get("n_kv_heads", blueprint.global_config.n_kv_heads)
+                    h_val = blueprint.global_config.n_heads if raw_h == "$n_heads" else raw_h
+                    kv_val = blueprint.global_config.n_kv_heads if raw_kv == "$n_kv_heads" else raw_kv
+                    tech_badges.append((f"HEADS {h_val}/{kv_val}", tok["accent"]))
+                if is_shared_weight and isinstance(wb, dict):
+                    wb_mode = str(wb.get("mode", "unique"))
+                    tech_badges.append((f"SHARED ({wb_mode})", (164, 181, 121, 255)))
+                if float(node.params.get("mod_capacity", 1.0)) < 1.0:
+                    cap_val = float(node.params.get("mod_capacity", 1.0))
+                    tech_badges.append((f"MoD CAP {cap_val:.2f}", tok["accent"]))
+                for b_txt, b_col in tech_badges:
+                    with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Static):
+                        dpg.add_text(b_txt, color=b_col)
+
                 for p in in_p:
                     with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Input) as aid:
                         dpg.add_text(_plain_port(p, plain_mode))
