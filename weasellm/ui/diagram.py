@@ -463,7 +463,10 @@ def _render_topological_flow(
                 ffn_shared = share_w or (fbt is not None and fbt.mode != "unique")
 
                 if expand_loops:
-                    cur_rep_w = max(int(480 * zoom), int(rep_w * 1.32))
+                    if mod_cap < 1.0:
+                        cur_rep_w = max(int(620 * zoom), int(rep_w * 1.68))
+                    else:
+                        cur_rep_w = max(int(540 * zoom), int(rep_w * 1.48))
                 else:
                     cur_rep_w = max(int(208 * zoom), int(rep_w * scale))
                 rx = cx - cur_rep_w // 2
@@ -482,16 +485,29 @@ def _render_topological_flow(
                 if expand_loops:
                     # Expanded PASS 01..0N execution instances
                     passes = _expanded_pass_list(times)
+                    scope = n.id.upper()
+                    has_mod = mod_cap < 1.0
                     iy = y + int(28 * zoom)
                     row_h = int(26 * zoom)
                     row_gap = int(12 * zoom)
                     pass_lbl_w = int(64 * zoom)
                     bus_margin = int(34 * zoom)
                     avail_w = cur_rep_w - pass_lbl_w - bus_margin - int(22 * zoom)
-                    attn_w = int(avail_w * 0.50)
-                    ffn_w = avail_w - attn_w - int(14 * zoom)
                     attn_x = rx + pass_lbl_w + int(8 * zoom)
-                    ffn_x = attn_x + attn_w + int(14 * zoom)
+                    if has_mod:
+                        mod_w = int(76 * zoom)
+                        arrow_gap = int(12 * zoom)
+                        rem_w = avail_w - mod_w - 2 * arrow_gap
+                        attn_w = int(rem_w * 0.52)
+                        ffn_w = rem_w - attn_w
+                        mod_x = attn_x + attn_w + arrow_gap
+                        ffn_x = mod_x + mod_w + arrow_gap
+                    else:
+                        mod_w = 0
+                        mod_x = 0
+                        attn_w = int(avail_w * 0.50)
+                        ffn_w = avail_w - attn_w - int(14 * zoom)
+                        ffn_x = attn_x + attn_w + int(14 * zoom)
                     bus_x = rx + cur_rep_w - int(18 * zoom)
                     ffn_bus_ys: list[int] = []
                     prev_pass_bot: int | None = None
@@ -523,20 +539,47 @@ def _render_topological_flow(
                         )
                         a_col = sage_color if attn_shared else accent_color
                         a_fill = _SAGE_FILL if attn_shared else _AMBER_FILL
-                        a_id = "ATTN_01" if attn_shared else f"ATTN_{p:02d}"
+                        a_id = f"{scope}.ATTN_01" if attn_shared else f"{scope}.ATTN_{p:02d}"
                         _draw_centered_box(attn_x, iy, attn_w, row_h, f"ATTENTION ({a_id})", a_fill, a_col, fs_sm)
-                        # Arrow from ATTN to FFN
-                        dpg.draw_arrow(
-                            (ffn_x - 2, iy + row_h // 2),
-                            (attn_x + attn_w + 2, iy + row_h // 2),
-                            color=arrow_color,
-                            thickness=1.5,
-                            size=4,
-                        )
+                        if has_mod:
+                            # Arrow ATTN -> MoD badge -> FFN
+                            dpg.draw_arrow(
+                                (mod_x - 2, iy + row_h // 2),
+                                (attn_x + attn_w + 2, iy + row_h // 2),
+                                color=arrow_color,
+                                thickness=1.5,
+                                size=4,
+                            )
+                            _draw_centered_box(
+                                mod_x,
+                                iy + int(2 * zoom),
+                                mod_w,
+                                row_h - int(4 * zoom),
+                                f"MoD {int(round(mod_cap * 100))}%",
+                                (48, 32, 18, 255),
+                                accent_color,
+                                max(9, fs_sm - 1),
+                            )
+                            dpg.draw_arrow(
+                                (ffn_x - 2, iy + row_h // 2),
+                                (mod_x + mod_w + 2, iy + row_h // 2),
+                                color=arrow_color,
+                                thickness=1.5,
+                                size=4,
+                            )
+                        else:
+                            # Arrow from ATTN to FFN
+                            dpg.draw_arrow(
+                                (ffn_x - 2, iy + row_h // 2),
+                                (attn_x + attn_w + 2, iy + row_h // 2),
+                                color=arrow_color,
+                                thickness=1.5,
+                                size=4,
+                            )
                         f_col = sage_color if ffn_shared else accent_color
                         f_fill = _SAGE_FILL if ffn_shared else _AMBER_FILL
                         f_name = "MoE" if (ffn_node is not None and ffn_node.type == "MoE") else "FFN"
-                        f_id = f"{f_name}_01" if ffn_shared else f"{f_name}_{p:02d}"
+                        f_id = f"{scope}.{f_name}_01" if ffn_shared else f"{scope}.{f_name}_{p:02d}"
                         _draw_centered_box(ffn_x, iy, ffn_w, row_h, f"{f_name} ({f_id})", f_fill, f_col, fs_sm)
                         if ffn_shared:
                             mid_y = iy + row_h // 2

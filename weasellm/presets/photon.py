@@ -32,7 +32,7 @@ def build_photon_preset() -> ArchBlueprint:
                 id="embed",
                 type="TokenEmbedding",
                 params={"vocab_size": "$vocab_size", "dim": "$d_model"},
-                position=(240.0, 60.0),
+                position=(60.0, 60.0),
             ),
             NodeDef(
                 id="chunk1",
@@ -44,7 +44,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "out_dim": "$d_model",
                     "pad_to_multiple": True,
                 },
-                position=(140.0, 180.0),
+                position=(340.0, 60.0),
             ),
             NodeDef(
                 id="enc1",
@@ -55,7 +55,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "share_weights": False,
                     "scalable": True,
                 },
-                position=(380.0, 180.0),
+                position=(620.0, 60.0),
             ),
             NodeDef(
                 id="chunk2",
@@ -67,7 +67,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "out_dim": "$d_model",
                     "pad_to_multiple": True,
                 },
-                position=(620.0, 180.0),
+                position=(900.0, 60.0),
             ),
             NodeDef(
                 id="enc2",
@@ -78,7 +78,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "share_weights": False,
                     "scalable": True,
                 },
-                position=(860.0, 180.0),
+                position=(1180.0, 60.0),
             ),
             NodeDef(
                 id="unchunk2",
@@ -91,13 +91,13 @@ def build_photon_preset() -> ArchBlueprint:
                     "intra_chunk_ar": True,
                     "source_chunk": "chunk2",
                 },
-                position=(620.0, 310.0),
+                position=(1460.0, 60.0),
             ),
             NodeDef(
                 id="lat1_fuse",
                 type="Add",
                 params={"mode": "add"},
-                position=(480.0, 310.0),
+                position=(1740.0, 60.0),
             ),
             NodeDef(
                 id="unchunk1",
@@ -110,19 +110,19 @@ def build_photon_preset() -> ArchBlueprint:
                     "intra_chunk_ar": True,
                     "source_chunk": "chunk1",
                 },
-                position=(320.0, 310.0),
+                position=(2020.0, 60.0),
             ),
             NodeDef(
                 id="unchunk1_norm",
                 type="RMSNorm",
                 params={"dim": "$d_model", "eps": 1e-6},
-                position=(180.0, 380.0),
+                position=(2300.0, 60.0),
             ),
             NodeDef(
                 id="tok_fuse",
                 type="Add",
                 params={"mode": "add"},
-                position=(240.0, 450.0),
+                position=(2580.0, 60.0),
             ),
             NodeDef(
                 id="local_dec",
@@ -133,13 +133,13 @@ def build_photon_preset() -> ArchBlueprint:
                     "share_weights": False,
                     "scalable": False,
                 },
-                position=(420.0, 450.0),
+                position=(2860.0, 60.0),
             ),
             NodeDef(
                 id="final_norm",
                 type="RMSNorm",
                 params={"dim": "$d_model", "eps": 1e-6},
-                position=(600.0, 450.0),
+                position=(3140.0, 60.0),
             ),
             NodeDef(
                 id="lm_head",
@@ -151,7 +151,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "tie_weights": True,
                     "tie_to": "embed",
                 },
-                position=(780.0, 450.0),
+                position=(3420.0, 60.0),
             ),
         ],
         edges=[

@@ -107,3 +107,36 @@ def test_l0_build_transformer_with_chunk_skip_save_export_and_train(tmp_path: Pa
     loss = logits.float().mean()
     loss.backward()
     assert any(p.grad is not None for p in model.parameters())
+
+
+def test_sugiyama_auto_layout_zero_overlap_on_all_alpha_presets() -> None:
+    alpha_presets = ("llama", "looped", "selectively_tied", "photon_mod_loop")
+    for preset_name in alpha_presets:
+        state = AppState()
+        state.load_preset(preset_name)
+        state.active_graph = "root"
+        assert state.inf_full is not None
+        assert state.dag_full is not None
+        params_before = state.inf_full.ledger.total_params
+        dag_before = list(state.dag_full.root_order)
+
+        for orientation in ("horizontal", "vertical"):
+            state.auto_layout_active_graph(orientation=orientation)
+            state.recompute()
+            assert state.inf_full is not None
+            assert state.dag_full is not None
+            assert state.inf_full.ledger.total_params == params_before
+            assert list(state.dag_full.root_order) == dag_before
+
+            nodes = state.blueprint.graph.nodes
+            for i in range(len(nodes)):
+                x1, y1 = nodes[i].position
+                for j in range(i + 1, len(nodes)):
+                    x2, y2 = nodes[j].position
+                    dx = abs(x1 - x2)
+                    dy = abs(y1 - y2)
+                    assert not (dx < 200.0 and dy < 120.0), (
+                        f"Overlap in {preset_name} ({orientation}): "
+                        f"{nodes[i].id}@{nodes[i].position} vs {nodes[j].id}@{nodes[j].position}"
+                    )
+

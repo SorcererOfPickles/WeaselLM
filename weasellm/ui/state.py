@@ -512,16 +512,86 @@ class AppState:
         self.recompute()
         self.last_log = f"已打开工程: {path.name}"
 
-    def auto_layout_active_graph(self) -> None:
-        """Topological auto-layout for the active L1/L3 graph with >=200px spacing."""
+    def auto_layout_active_graph(self, orientation: str = "horizontal") -> None:
+        """Sugiyama layered DAG auto-layout with barycenter crossing reduction."""
         g = self._active_graph_obj()
         if not g.nodes:
             return
         self.history.push(self.blueprint)
-        for idx, n in enumerate(g.nodes):
-            col = idx % 4
-            row = idx // 4
-            n.position = (140.0 + col * 210.0, 60.0 + row * 170.0)
+
+        node_ids = [n.id for n in g.nodes]
+        node_set = set(node_ids)
+        node_order = {nid: i for i, nid in enumerate(node_ids)}
+        node_map = {n.id: n for n in g.nodes}
+
+        preds: dict[str, list[str]] = {nid: [] for nid in node_ids}
+        succs: dict[str, list[str]] = {nid: [] for nid in node_ids}
+        for e in g.edges:
+            src = e.source.split(":", 1)[0]
+            dst = e.target.split(":", 1)[0]
+            if src in node_set and dst in node_set and src != dst:
+                if src not in preds[dst]:
+                    preds[dst].append(src)
+                if dst not in succs[src]:
+                    succs[src].append(dst)
+
+        # Longest-path topological rank assignment
+        in_deg = {nid: len(preds[nid]) for nid in node_ids}
+        rank: dict[str, int] = {nid: 0 for nid in node_ids}
+        queue = [nid for nid in node_ids if in_deg[nid] == 0]
+        visited: set[str] = set()
+        head = 0
+        while head < len(queue):
+            u = queue[head]
+            head += 1
+            visited.add(u)
+            for v in succs[u]:
+                if rank[v] < rank[u] + 1:
+                    rank[v] = rank[u] + 1
+                in_deg[v] -= 1
+                if in_deg[v] == 0:
+                    queue.append(v)
+
+        if len(visited) < len(node_ids):
+            max_r = max(rank.values(), default=0)
+            for nid in node_ids:
+                if nid not in visited:
+                    max_r += 1
+                    rank[nid] = max_r
+
+        # Group by rank and sort within each rank by barycenter of predecessor indices
+        layers: dict[int, list[str]] = {}
+        for nid in node_ids:
+            layers.setdefault(rank[nid], []).append(nid)
+
+        order_in_layer: dict[str, int] = {}
+        for r in sorted(layers.keys()):
+            layer = layers[r]
+            if r == 0:
+                layer.sort(key=lambda nid: node_order[nid])
+            else:
+                def _barycenter(nid: str) -> tuple[float, int]:
+                    ps = [order_in_layer[p] for p in preds[nid] if p in order_in_layer]
+                    if not ps:
+                        return (float(node_order[nid]), node_order[nid])
+                    return (sum(ps) / len(ps), node_order[nid])
+
+                layer.sort(key=_barycenter)
+            for idx, nid in enumerate(layer):
+                order_in_layer[nid] = idx
+
+        x_step = 280.0
+        y_step = 200.0
+        x0 = 60.0
+        y0 = 60.0
+        vertical = orientation == "vertical"
+        for r in sorted(layers.keys()):
+            for idx, nid in enumerate(layers[r]):
+                if vertical:
+                    node_map[nid].position = (x0 + idx * x_step, y0 + r * y_step)
+                else:
+                    node_map[nid].position = (x0 + r * x_step, y0 + idx * y_step)
+
         self.dirty = True
         self.last_log = "已自动整理当前画布排版"
 
