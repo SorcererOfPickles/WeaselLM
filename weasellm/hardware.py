@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -93,16 +94,22 @@ _ORDERED_CUDA_CAPS = [
 ]
 
 
+@functools.lru_cache(maxsize=1)
 def detect_hardware_profile() -> tuple[str, str]:
     """Detect GPU compute capability without importing torch; returns (profile_id, summary)."""
     if sys.platform == "darwin":
         return "mps_apple", "Apple Silicon (MPS)"
     try:
+        run_kwargs: dict = {
+            "capture_output": True,
+            "text": True,
+            "timeout": 3,
+        }
+        if sys.platform == "win32":
+            run_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         proc = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,compute_cap", "--format=csv,noheader"],
-            capture_output=True,
-            text=True,
-            timeout=3,
+            **run_kwargs,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             caps: list[float] = []

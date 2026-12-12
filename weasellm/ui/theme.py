@@ -502,7 +502,15 @@ def draw_ermine_emblem(dl_id: int | str, cx: float, cy: float, r: float) -> None
     erm_shade = (245, 184, 46, 255)     # #F5B82E
     tail_black = (8, 9, 7, 255)         # #080907
 
-    dpg.draw_circle((cx, cy), r, color=frame_col, fill=bg_col, thickness=1.5, parent=dl_id)
+    dpg.draw_rectangle(
+        (cx - r, cy - r),
+        (cx + r, cy + r),
+        color=frame_col,
+        fill=bg_col,
+        thickness=1.5,
+        rounding=0,
+        parent=dl_id,
+    )
 
     # Sleek arched winter ermine silhouette (head right, tail left)
     ermine_body = [

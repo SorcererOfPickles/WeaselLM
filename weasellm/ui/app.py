@@ -61,27 +61,32 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     zoom_state = {"value": 1.0, "dirty": False, "refresh_all": False}
     section_heights = dict(DEFAULT_SECTION_HEIGHTS)
 
-    def _resize_sections(upper: str, lower: str, delta) -> None:
+    def _resize_sections(
+        upper: str,
+        lower: str,
+        start_upper: float,
+        start_lower: float,
+        delta,
+    ) -> None:
         """Drag handler for the thin bars between right-panel sections."""
         dy = 0.0
-        if isinstance(delta, (list, tuple)) and len(delta) >= 2:
-            dy = float(delta[1])
-        if abs(dy) < 0.5:
-            return
-        upper_h = section_heights[upper]
+        if isinstance(delta, (list, tuple)):
+            if len(delta) >= 3:
+                dy = float(delta[2])
+            elif len(delta) >= 2:
+                dy = float(delta[1])
         if lower == "log":
-            new_h = max(90.0, min(upper_h + dy, 1200.0))
+            new_h = max(90.0, min(start_upper + dy, 1200.0))
             section_heights[upper] = new_h
             dpg.configure_item(f"{upper}_section", height=int(new_h))
             return
-        lower_h = section_heights[lower]
-        new_h = max(90.0, upper_h + dy)
-        shift = new_h - upper_h
-        if lower_h - shift < 90.0:
-            shift = lower_h - 90.0
-            new_h = upper_h + shift
+        new_h = max(90.0, start_upper + dy)
+        shift = new_h - start_upper
+        if start_lower - shift < 90.0:
+            shift = start_lower - 90.0
+            new_h = start_upper + shift
         section_heights[upper] = new_h
-        section_heights[lower] = lower_h - shift
+        section_heights[lower] = start_lower - shift
         dpg.configure_item(f"{upper}_section", height=int(new_h))
         dpg.configure_item(f"{lower}_section", height=int(section_heights[lower]))
 
@@ -369,33 +374,48 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         state.recompute()
         _refresh_ledger_only()
 
-    def _refresh_all() -> None:
+    def _refresh_right_headers() -> None:
         _hdr_w = 380
         try:
             _rp_w = int(dpg.get_item_rect_size("right_panel")[0])
             if _rp_w > 120:
-                _hdr_w = _rp_w - 10
+                _hdr_w = _rp_w - 16
         except Exception:
             _hdr_w = 380
-        if dpg.does_item_exist("menu_presets"):
-            dpg.configure_item("menu_presets", label=t("menu.presets"))
-        if dpg.does_item_exist("menu_edit"):
-            dpg.configure_item("menu_edit", label=t("menu.edit"))
-        if dpg.does_item_exist("menu_actions"):
-            dpg.configure_item("menu_actions", label=t("menu.actions"))
-        if dpg.does_item_exist("wt_plot"):
-            dpg.configure_item("wt_plot", label=t("panel.plot"))
-        if dpg.does_item_exist("wt_x_axis"):
-            dpg.configure_item("wt_x_axis", label="")
-        if dpg.does_item_exist("wt_y_axis"):
-            dpg.configure_item("wt_y_axis", label="")
         tok = get_tokens()
-        if dpg.does_item_exist("wt_proxy_series"):
-            dpg.configure_item("wt_proxy_series", label=t("panel.series_proxy"))
-            dpg.bind_item_theme("wt_proxy_series", get_plot_series_theme(primary=True))
-        if dpg.does_item_exist("wt_base_series"):
-            dpg.configure_item("wt_base_series", label=t("panel.series_base"))
-            dpg.bind_item_theme("wt_base_series", get_plot_series_theme(primary=False))
+        bp_name = state.blueprint.meta.name
+        if dpg.does_item_exist("inspector_header_slot"):
+            dpg.delete_item("inspector_header_slot", children_only=True)
+            if get_active_theme() == "amber":
+                draw_inverted_header(
+                    "inspector_header_slot",
+                    "[01]",
+                    "模型核心参数" if not is_en() else "MODEL PARAMETERS",
+                    bp_name,
+                    width=_hdr_w,
+                )
+            else:
+                dpg.add_text(
+                    f"{'Blueprint' if is_en() else '当前蓝图'}: {bp_name}",
+                    parent="inspector_header_slot",
+                    color=(180, 220, 255),
+                )
+        if dpg.does_item_exist("ledger_header_slot"):
+            dpg.delete_item("ledger_header_slot", children_only=True)
+            if get_active_theme() == "amber":
+                draw_inverted_header(
+                    "ledger_header_slot",
+                    "[02]",
+                    "RESOURCE TELEMETRY" if is_en() else "资源遥测",
+                    "STATIC EST.",
+                    width=_hdr_w,
+                )
+            else:
+                dpg.add_text(
+                    t("panel.ledger"),
+                    parent="ledger_header_slot",
+                    color=(130, 200, 255),
+                )
         if dpg.does_item_exist("plot_header_slot"):
             dpg.delete_item("plot_header_slot", children_only=True)
             if get_active_theme() == "amber":
@@ -425,6 +445,28 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.configure_item("log_title", show=(get_active_theme() != "amber"))
             dpg.set_value("log_title", t("panel.log"))
             dpg.configure_item("log_title", color=tok["accent"])
+
+    def _refresh_all() -> None:
+        if dpg.does_item_exist("menu_presets"):
+            dpg.configure_item("menu_presets", label=t("menu.presets"))
+        if dpg.does_item_exist("menu_edit"):
+            dpg.configure_item("menu_edit", label=t("menu.edit"))
+        if dpg.does_item_exist("menu_actions"):
+            dpg.configure_item("menu_actions", label=t("menu.actions"))
+        if dpg.does_item_exist("wt_plot"):
+            dpg.configure_item("wt_plot", label=t("panel.plot"))
+        if dpg.does_item_exist("wt_x_axis"):
+            dpg.configure_item("wt_x_axis", label="")
+        if dpg.does_item_exist("wt_y_axis"):
+            dpg.configure_item("wt_y_axis", label="")
+        tok = get_tokens()
+        if dpg.does_item_exist("wt_proxy_series"):
+            dpg.configure_item("wt_proxy_series", label=t("panel.series_proxy"))
+            dpg.bind_item_theme("wt_proxy_series", get_plot_series_theme(primary=True))
+        if dpg.does_item_exist("wt_base_series"):
+            dpg.configure_item("wt_base_series", label=t("panel.series_base"))
+            dpg.bind_item_theme("wt_base_series", get_plot_series_theme(primary=False))
+        _refresh_right_headers()
         if dpg.does_item_exist("btn_wind_tunnel"):
             dpg.bind_item_theme(
                 "btn_wind_tunnel",
@@ -513,39 +555,6 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if state.show_tutorial:
             render_tutorial_banner("tutorial_container", state, _goto_tutorial_step, _toggle_tutorial)
         _render_active_view()
-        bp_name = state.blueprint.meta.name
-        if dpg.does_item_exist("inspector_header_slot"):
-            dpg.delete_item("inspector_header_slot", children_only=True)
-            if get_active_theme() == "amber":
-                draw_inverted_header(
-                    "inspector_header_slot",
-                    "[01]",
-                    "模型核心参数" if not is_en() else "MODEL PARAMETERS",
-                    bp_name,
-                    width=_hdr_w,
-                )
-            else:
-                dpg.add_text(
-                    f"{'Blueprint' if is_en() else '当前蓝图'}: {bp_name}",
-                    parent="inspector_header_slot",
-                    color=(180, 220, 255),
-                )
-        if dpg.does_item_exist("ledger_header_slot"):
-            dpg.delete_item("ledger_header_slot", children_only=True)
-            if get_active_theme() == "amber":
-                draw_inverted_header(
-                    "ledger_header_slot",
-                    "[02]",
-                    "RESOURCE TELEMETRY" if is_en() else "资源遥测",
-                    "STATIC EST.",
-                    width=_hdr_w,
-                )
-            else:
-                dpg.add_text(
-                    t("panel.ledger"),
-                    parent="ledger_header_slot",
-                    color=(130, 200, 255),
-                )
         render_inspector_panel("inspector_container", state, _refresh_ledger_and_view, show_header=False)
         render_ledger_panel("ledger_container", state, show_header=False)
 
@@ -559,19 +568,24 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         try:
             if dpg.is_item_hovered("tutorial_container") or dpg.is_item_hovered("right_panel"):
                 return
-            if not dpg.does_item_exist("canvas_container"):
+            if not dpg.does_item_exist("left_panel"):
                 return
-            inside = bool(dpg.is_item_hovered("canvas_container"))
-            if not inside:
-                pos = dpg.get_mouse_pos(local=False)
+            pos = dpg.get_mouse_pos(local=False)
+            if not pos:
+                return
+            lmin = dpg.get_item_rect_min("left_panel")
+            lmax = dpg.get_item_rect_max("left_panel")
+            if not lmin or not lmax:
+                return
+            top_y = lmin[1]
+            if dpg.does_item_exist("graph_tabs_bar"):
                 try:
-                    rmin = dpg.get_item_rect_min("canvas_container")
-                    rmax = dpg.get_item_rect_max("canvas_container")
-                    inside = bool(
-                        pos and rmin and rmax and rmin[0] <= pos[0] <= rmax[0] and rmin[1] <= pos[1] <= rmax[1]
-                    )
+                    tabs_max = dpg.get_item_rect_max("graph_tabs_bar")
+                    if tabs_max and tabs_max[1] > top_y:
+                        top_y = tabs_max[1]
                 except Exception:
-                    inside = False
+                    pass
+            inside = lmin[0] <= pos[0] <= lmax[0] and top_y <= pos[1] <= lmax[1]
             if inside:
                 factor = 1.1 if app_data > 0 else 0.9
                 _apply_zoom(zoom_state["value"] * factor)
@@ -588,21 +602,28 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 continue
         return None
 
-    def _on_mouse_down(sender: int | str, app_data) -> None:
-        zoom_state["split"] = _splitter_under_mouse()
+    def _on_mouse_click(sender: int | str, app_data) -> None:
+        _i = _splitter_under_mouse()
+        if _i is None:
+            zoom_state["split"] = None
+            return
+        upper = SECTION_ORDER[_i]
+        lower = SECTION_ORDER[_i + 1]
+        zoom_state["split"] = (_i, section_heights[upper], section_heights.get(lower, 160.0))
 
     def _on_mouse_release(sender: int | str, app_data) -> None:
         zoom_state["split"] = None
 
     def _on_splitter_drag(sender: int | str, app_data) -> None:
-        _idx = zoom_state.get("split")
-        if _idx is None:
+        _split = zoom_state.get("split")
+        if _split is None:
             return
-        _resize_sections(SECTION_ORDER[_idx], SECTION_ORDER[_idx + 1], app_data)
+        _idx, _start_upper, _start_lower = _split
+        _resize_sections(SECTION_ORDER[_idx], SECTION_ORDER[_idx + 1], _start_upper, _start_lower, app_data)
 
     with dpg.handler_registry():
         dpg.add_mouse_wheel_handler(callback=_on_mouse_wheel)
-        dpg.add_mouse_down_handler(button=0, callback=_on_mouse_down)
+        dpg.add_mouse_click_handler(button=0, callback=_on_mouse_click)
         dpg.add_mouse_release_handler(button=0, callback=_on_mouse_release)
         dpg.add_mouse_drag_handler(button=0, threshold=0.0, callback=_on_splitter_drag)
         dpg.add_key_press_handler(dpg.mvKey_U, callback=lambda: _dive_up())
@@ -809,6 +830,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["zoom_state"] = zoom_state  # type: ignore[assignment]
     tags["render_view"] = _render_active_view  # type: ignore[assignment]
     tags["refresh_all"] = _refresh_all  # type: ignore[assignment]
+    tags["refresh_right_headers"] = _refresh_right_headers  # type: ignore[assignment]
     return tags
 
 
@@ -1017,13 +1039,22 @@ def launch_app() -> None:
     zoom_state = tags["zoom_state"]
     render_view = tags["render_view"]
     refresh_all = tags["refresh_all"]
+    refresh_right_headers = tags["refresh_right_headers"]
     _vp_w, _vp_h = _viewport_size(1360, 820)
     dpg.create_viewport(title="WeaselLM - Native LLM Architecture CAD", width=_vp_w, height=_vp_h)
     dpg.setup_dearpygui()
     dpg.show_viewport()
     dpg.set_primary_window("main_window", True)
     last_sel: list[str] = []
+    last_rp_w = 0
     while dpg.is_dearpygui_running():
+        try:
+            cur_rp_w = int(dpg.get_item_rect_size("right_panel")[0])
+            if cur_rp_w > 120 and abs(cur_rp_w - last_rp_w) > 4:
+                last_rp_w = cur_rp_w
+                refresh_right_headers()  # type: ignore[operator]
+        except Exception:
+            pass
         cur_sel = get_selected_node_ids()
         if cur_sel != last_sel:
             last_sel = list(cur_sel)
