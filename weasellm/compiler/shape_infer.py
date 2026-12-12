@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from weasellm.compiler.dag import CompiledDAG
-from weasellm.registry.nodes import NODE_REGISTRY, ResourceContext
+from weasellm.registry.nodes import NODE_REGISTRY, ParamIdentity, ResourceContext, resolve_node_ports
 from weasellm.schema import (
     ArchBlueprint,
     DimExpr,
@@ -75,7 +75,13 @@ def _infer_graph(
     flops_mult: float = 1.0,
     active_scale: float = 1.0,
     share_weights: bool = False,
+    param_registry: dict[str, ParamIdentity] | None = None,
+    seen_param_ids: set[str] | None = None,
 ) -> dict[str, TensorShape]:
+    if param_registry is None:
+        param_registry = {}
+    if seen_param_ids is None:
+        seen_param_ids = set()
     node_map = {n.id: n for n in nodes}
     # Map target "node_id:port" -> source shape
     incoming_by_target: dict[str, tuple[EdgeDef, TensorShape]] = {}
@@ -109,13 +115,27 @@ def _infer_graph(
         p = node.params
         out_shapes: dict[str, TensorShape] = {}
 
-        if node.type in ("Linear", "RMSNorm", "Add", "SwiGLU", "MTP"):
+        if node.type in ("Linear", "RMSNorm", "Add", "SwiGLU", "MTP", "TokenEmbedding", "Attention"):
             spec = NODE_REGISTRY[node.type]
+            eff_p = (
+                {"n_heads": blueprint.global_config.n_heads, "n_kv_heads": blueprint.global_config.n_kv_heads, **p}
+                if node.type == "Attention"
+                else p
+            )
+            in_ports, _ = resolve_node_ports(node, blueprint.subgraphs)
             in_shapes_map: dict[str, TensorShape] = {}
-            for port in spec.inputs:
+            for port in in_ports:
                 edge = incoming_by_target.get(f"{nid}:{port}")
                 if edge is not None:
                     in_shapes_map[port] = edge[1]
+
+            if node.type == "TokenEmbedding":
+                dim_e = int(eff_p.get("dim", blueprint.global_config.d_model))
+                v_size_e = int(eff_p.get("vocab_size", vocab_size))
+                param_registry["embed"] = ParamIdentity(param_id="embed", shape=(v_size_e, dim_e))
+                param_registry[nid] = ParamIdentity(param_id=nid, shape=(v_size_e, dim_e))
+                seen_param_ids.add("embed")
+                seen_param_ids.add(nid)
 
             if node.type == "Add":
                 edge_a = incoming_by_target.get(f"{nid}:a")
@@ -130,7 +150,37 @@ def _infer_graph(
                         )
                     )
 
-            s_scale = _seq_scale(incoming_by_target.get(f"{nid}:x"))
+            if node.type == "Linear" and bool(eff_p.get("tie_weights", False)):
+                tie_to = str(eff_p.get("tie_to", ""))
+                if tie_to:
+                    in_dim_l = int(eff_p.get("in_dim", blueprint.global_config.d_model))
+                    out_dim_l = int(eff_p.get("out_dim", vocab_size))
+                    target_ident = param_registry.get(tie_to)
+                    if target_ident is None:
+                        diagnostics.append(
+                            LintDiagnostic(
+                                node_id=nid,
+                                subgraph_id=subgraph_id,
+                                level="error",
+                                message=f"Linear tie_to='{tie_to}' not found in param_registry",
+                            )
+                        )
+                    elif target_ident.shape not in ((out_dim_l, in_dim_l), (in_dim_l, out_dim_l)):
+                        diagnostics.append(
+                            LintDiagnostic(
+                                node_id=nid,
+                                subgraph_id=subgraph_id,
+                                level="error",
+                                message=(
+                                    f"Linear tie_to='{tie_to}' shape mismatch: "
+                                    f"expected ({out_dim_l}, {in_dim_l}) or ({in_dim_l}, {out_dim_l}), "
+                                    f"got {target_ident.shape}"
+                                ),
+                            )
+                        )
+
+            seq_port = "q" if (node.type == "Attention" and str(eff_p.get("attn_mode", "self")) == "cross") else "x"
+            s_scale = _seq_scale(incoming_by_target.get(f"{nid}:{seq_port}"))
             ctx = ResourceContext(
                 d_model=blueprint.global_config.d_model,
                 vocab_size=vocab_size,
@@ -140,19 +190,37 @@ def _infer_graph(
                 seq_scale=s_scale,
                 active_scale=active_scale,
                 has_embed=has_embed,
+                param_registry=param_registry,
+                seen_param_ids=seen_param_ids,
             )
             if spec.validate_config is not None:
-                for diag in spec.validate_config(nid, p, subgraph_id):
+                for diag in spec.validate_config(nid, eff_p, subgraph_id):
                     diagnostics.append(LintDiagnostic(**diag))
             if spec.infer_shape is not None:
-                out_shapes = spec.infer_shape(p, in_shapes_map, ctx)
+                out_shapes = spec.infer_shape(eff_p, in_shapes_map, ctx)
             if spec.count_params is not None:
-                b_p, ab_p, eh_p = spec.count_params(p, ctx)
-                ledger.body_params += b_p
-                ledger.active_body_params += ab_p
-                ledger.embed_head_params += eh_p
+                skip_count = False
+                if node.type == "Linear" and not bool(eff_p.get("tie_weights", False)):
+                    lin_pid = f"{subgraph_id or 'root'}.{nid}.weight"
+                    if lin_pid in seen_param_ids:
+                        skip_count = True
+                    else:
+                        seen_param_ids.add(lin_pid)
+                if not skip_count:
+                    b_p, ab_p, eh_p = spec.count_params(eff_p, ctx)
+                    ledger.body_params += b_p
+                    ledger.active_body_params += ab_p
+                    ledger.embed_head_params += eh_p
             if spec.estimate_flops is not None:
-                ledger.flops_per_token += spec.estimate_flops(p, ctx)
+                ledger.flops_per_token += spec.estimate_flops(eff_p, ctx)
+            if node.type == "Attention":
+                dim_a = int(eff_p.get("dim", blueprint.global_config.d_model))
+                n_heads_a = max(1, int(eff_p.get("n_heads", blueprint.global_config.n_heads)))
+                n_kv_heads_a = int(eff_p.get("n_kv_heads", blueprint.global_config.n_kv_heads))
+                kv_dim_a = n_kv_heads_a * (dim_a // n_heads_a)
+                kv_bytes_per_tok = 2 * kv_dim_a * 2  # K and V in fp16 (2 bytes)
+                ledger.kv_cache_32k_gb += (kv_bytes_per_tok * 32768 * s_scale * param_mult) / (1024**3)
+                ledger.kv_cache_128k_gb += (kv_bytes_per_tok * 131072 * s_scale * param_mult) / (1024**3)
 
         elif node.type == "TokenEmbedding":
             dim = int(p.get("dim", blueprint.global_config.d_model))
@@ -365,6 +433,8 @@ def _infer_graph(
                     flops_mult=child_flops_mult,
                     active_scale=child_active,
                     share_weights=share_weights or sw,
+                    param_registry=param_registry,
+                    seen_param_ids=seen_param_ids,
                 )
                 out_shapes.update(sg_out)
 
@@ -510,6 +580,9 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
         for port in blueprint.graph.inputs
     }
 
+    param_registry: dict[str, ParamIdentity] = {}
+    seen_param_ids: set[str] = set()
+
     _infer_graph(
         blueprint.graph.nodes,
         blueprint.graph.edges,
@@ -520,6 +593,8 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
         edge_shapes,
         diagnostics,
         ledger,
+        param_registry=param_registry,
+        seen_param_ids=seen_param_ids,
     )
 
     ledger.total_params = ledger.body_params + ledger.embed_head_params

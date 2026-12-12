@@ -9,6 +9,16 @@ from weasellm.schema import NodeDef, NodeType, ParamValue, SubgraphDef, Symbolic
 
 
 @dataclass(frozen=True)
+class ParamIdentity:
+    """Identity and shape metadata for a registered parameter tensor."""
+
+    param_id: str
+    shape: tuple[int, ...]
+    dtype: str = "fp16"
+    tied_to: str | None = None
+
+
+@dataclass(frozen=True)
 class ResourceContext:
     """Context passed to node resource-accounting handlers."""
 
@@ -20,6 +30,8 @@ class ResourceContext:
     seq_scale: float = 1.0
     active_scale: float = 1.0
     has_embed: bool = True
+    param_registry: dict[str, ParamIdentity] = field(default_factory=dict)
+    seen_param_ids: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -172,10 +184,16 @@ def _mtp_infer_shape(
 
 
 def _mtp_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, int, int]:
-    if ctx.has_embed:
-        return (0, 0, 0)
+    tie_weights = bool(p.get("tie_weights", True))
     dim = int(p.get("dim", ctx.d_model))
     v_size = int(p.get("vocab_size", ctx.vocab_size))
+    if tie_weights:
+        embed_ident = ctx.param_registry.get("embed")
+        if embed_ident is not None:
+            if embed_ident.shape in ((v_size, dim), (dim, v_size)):
+                return (0, 0, 0)
+        elif ctx.has_embed:
+            return (0, 0, 0)
     n_extra = int(p.get("num_extra_heads", 2))
     params = n_extra * dim * v_size * ctx.param_mult
     return (0, 0, params)
@@ -188,6 +206,160 @@ def _mtp_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
     return int(round(2 * n_extra * dim * v_size * ctx.flops_mult * ctx.seq_scale * ctx.active_scale))
 
 
+# ---------------------------------------------------------------------------
+# V1.1 Node Handlers (TokenEmbedding, Attention, Repeat)
+# ---------------------------------------------------------------------------
+
+def _token_embedding_infer_shape(
+    p: dict[str, Any], in_shapes: dict[str, TensorShape], ctx: ResourceContext
+) -> dict[str, TensorShape]:
+    dim = int(p.get("dim", ctx.d_model))
+    if "ids" in in_shapes:
+        return {"out": [*in_shapes["ids"], dim]}
+    return {"out": [SymbolicDim(axis="B"), SymbolicDim(axis="S"), dim]}
+
+
+def _token_embedding_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, int, int]:
+    dim = int(p.get("dim", ctx.d_model))
+    v_size = int(p.get("vocab_size", ctx.vocab_size))
+    params = v_size * dim * ctx.param_mult
+    return (0, 0, params)
+
+
+def _token_embedding_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
+    return 0
+
+
+def _token_embedding_validate_config(
+    node_id: str, p: dict[str, Any], subgraph_id: str | None
+) -> list[dict[str, Any]]:
+    v_size = int(p.get("vocab_size", 1))
+    dim = int(p.get("dim", 1))
+    if v_size <= 0 or dim <= 0:
+        return [
+            {
+                "node_id": node_id,
+                "subgraph_id": subgraph_id,
+                "level": "error",
+                "message": "TokenEmbedding vocab_size/dim must be > 0",
+            }
+        ]
+    return []
+
+
+def _attention_infer_shape(
+    p: dict[str, Any], in_shapes: dict[str, TensorShape], ctx: ResourceContext
+) -> dict[str, TensorShape]:
+    dim = int(p.get("dim", ctx.d_model))
+    attn_mode = str(p.get("attn_mode", "self"))
+    in_port = "q" if attn_mode == "cross" else "x"
+    if in_port in in_shapes:
+        return {"out": in_shapes[in_port]}
+    return {"out": [SymbolicDim(axis="B"), SymbolicDim(axis="S"), dim]}
+
+
+def _attention_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, int, int]:
+    dim = int(p.get("dim", ctx.d_model))
+    n_heads = max(1, int(p.get("n_heads", 1)))
+    n_kv_heads = int(p.get("n_kv_heads", n_heads))
+    head_dim = dim // n_heads
+    kv_dim = n_kv_heads * head_dim
+    attn_params = (dim * dim + 2 * dim * kv_dim + dim * dim) + (
+        2 * head_dim if bool(p.get("qk_norm", False)) else 0
+    )
+    body = attn_params * ctx.param_mult
+    active_body = int(round(attn_params * ctx.param_mult * ctx.active_scale))
+    return (body, active_body, 0)
+
+
+def _attention_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
+    dim = int(p.get("dim", ctx.d_model))
+    n_heads = max(1, int(p.get("n_heads", 1)))
+    n_kv_heads = int(p.get("n_kv_heads", n_heads))
+    head_dim = dim // n_heads
+    kv_dim = n_kv_heads * head_dim
+    attn_params = (dim * dim + 2 * dim * kv_dim + dim * dim) + (
+        2 * head_dim if bool(p.get("qk_norm", False)) else 0
+    )
+    return int(
+        round(
+            (2 * attn_params + 4 * dim * ctx.seq_len * ctx.seq_scale)
+            * ctx.flops_mult
+            * ctx.seq_scale
+            * ctx.active_scale
+        )
+    )
+
+
+def _attention_validate_config(
+    node_id: str, p: dict[str, Any], subgraph_id: str | None
+) -> list[dict[str, Any]]:
+    dim = int(p.get("dim", 1))
+    n_heads = int(p.get("n_heads", 1))
+    n_kv_heads = int(p.get("n_kv_heads", n_heads))
+    if n_heads <= 0 or dim % n_heads != 0:
+        return [
+            {
+                "node_id": node_id,
+                "subgraph_id": subgraph_id,
+                "level": "error",
+                "message": f"Attention dim ({dim}) must be divisible by n_heads ({n_heads})",
+            }
+        ]
+    if n_kv_heads <= 0 or n_heads % n_kv_heads != 0:
+        return [
+            {
+                "node_id": node_id,
+                "subgraph_id": subgraph_id,
+                "level": "error",
+                "message": f"Attention n_heads ({n_heads}) must be divisible by n_kv_heads ({n_kv_heads})",
+            }
+        ]
+    return []
+
+
+def _repeat_infer_shape(
+    p: dict[str, Any], in_shapes: dict[str, TensorShape], ctx: ResourceContext
+) -> dict[str, TensorShape]:
+    if "x" in in_shapes:
+        return {"out": in_shapes["x"]}
+    return {"out": [SymbolicDim(axis="B"), SymbolicDim(axis="S"), ctx.d_model]}
+
+
+def _repeat_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, int, int]:
+    return (0, 0, 0)
+
+
+def _repeat_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
+    return 0
+
+
+def _repeat_validate_config(
+    node_id: str, p: dict[str, Any], subgraph_id: str | None
+) -> list[dict[str, Any]]:
+    sg_name = str(p.get("subgraph", ""))
+    if not sg_name:
+        return [
+            {
+                "node_id": node_id,
+                "subgraph_id": subgraph_id,
+                "level": "error",
+                "message": "Repeat subgraph must be non-empty",
+            }
+        ]
+    times = int(p.get("times", 1))
+    if times <= 0:
+        return [
+            {
+                "node_id": node_id,
+                "subgraph_id": subgraph_id,
+                "level": "error",
+                "message": f"Repeat times ({times}) must be > 0",
+            }
+        ]
+    return []
+
+
 NODE_REGISTRY: dict[NodeType, NodeSpec] = {
     "TokenEmbedding": NodeSpec(
         node_type="TokenEmbedding",
@@ -196,6 +368,10 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         outputs=("out",),
         default_params={"vocab_size": "$vocab_size", "dim": "$d_model"},
         milestone="M0",
+        infer_shape=_token_embedding_infer_shape,
+        count_params=_token_embedding_count_params,
+        estimate_flops=_token_embedding_estimate_flops,
+        validate_config=_token_embedding_validate_config,
     ),
     "RMSNorm": NodeSpec(
         node_type="RMSNorm",
@@ -224,6 +400,10 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
             "window_size": 512,
         },
         milestone="M0",
+        infer_shape=_attention_infer_shape,
+        count_params=_attention_count_params,
+        estimate_flops=_attention_estimate_flops,
+        validate_config=_attention_validate_config,
     ),
     "MLA": NodeSpec(
         node_type="MLA",
@@ -306,9 +486,15 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
             "subgraph": "",
             "times": "$n_layers",
             "share_weights": False,
+            "inner_layers": 1,
+            "param_scope": "per_layer",
             "scalable": True,
         },
         milestone="M0",
+        infer_shape=_repeat_infer_shape,
+        count_params=_repeat_count_params,
+        estimate_flops=_repeat_estimate_flops,
+        validate_config=_repeat_validate_config,
     ),
     "Chunk": NodeSpec(
         node_type="Chunk",
