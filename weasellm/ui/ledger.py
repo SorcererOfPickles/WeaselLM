@@ -7,7 +7,148 @@ import dearpygui.dearpygui as dpg
 from weasellm.formatting import format_params
 from weasellm.ui.i18n import is_en
 from weasellm.ui.state import AppState
+from weasellm.ui.theme import draw_inverted_header, get_active_theme, get_tokens
 from weasellm.ui.tutorial import compute_theoretical_delta
+
+
+def _render_amber_telemetry(parent_tag: int | str, state: AppState) -> None:
+    """Render Soyuz/BRT-inspired Scientific Telemetry Instrument Panel in amber mode."""
+    assert state.inf_full is not None
+    lf = state.inf_full.ledger
+    tok = get_tokens()
+
+    draw_inverted_header(
+        parent_tag,
+        "[02]",
+        "RESOURCE TELEMETRY" if is_en() else "资源遥测",
+        f"{lf.weights_q4_mb:.0f}MB Q4",
+    )
+
+    dl = dpg.add_drawlist(width=380, height=130, parent=parent_tag)
+    dpg.draw_rectangle(
+        (0, 0),
+        (380, 130),
+        color=tok["border_structural"],
+        fill=(12, 13, 10, 255),
+        parent=dl,
+    )
+
+    # Row 1: Primary parameter readout + FP16 / KV cache
+    dpg.draw_text(
+        (8, 6),
+        format_params(lf.total_params),
+        color=tok["text_primary"],
+        size=24,
+        parent=dl,
+    )
+    dpg.draw_text(
+        (178, 8),
+        f"FP16: {lf.weights_fp16_mb:.1f} MB",
+        color=tok["accent"],
+        size=15,
+        parent=dl,
+    )
+    dpg.draw_text(
+        (178, 25),
+        f"KV 128K: {lf.kv_cache_128k_gb:.2f} GB",
+        color=tok["text_secondary"],
+        size=13,
+        parent=dl,
+    )
+
+    # Row 2: Segmented VRAM Budget Bar (12 discrete cells, 8 GB budget)
+    dpg.draw_text((8, 46), "VRAM (8GB)", color=tok["text_secondary"], size=13, parent=dl)
+    vram_gb = lf.weights_fp16_mb / 1024.0
+    over_budget = vram_gb > 8.0
+    lit_cells = min(12, max(1, int(round((vram_gb / 8.0) * 12)))) if vram_gb > 0 else 0
+    cell_lit_col = tok["error"] if over_budget else tok["accent"]
+    for i in range(12):
+        cx = 96 + i * 22
+        is_lit = i < lit_cells
+        dpg.draw_rectangle(
+            (cx, 45),
+            (cx + 18, 60),
+            color=cell_lit_col if is_lit else tok["border_structural"],
+            fill=cell_lit_col if is_lit else (22, 23, 17, 255),
+            parent=dl,
+        )
+
+    # Row 3: Parameter Composition Bar (Body % vs Embed+Head %)
+    dpg.draw_text((8, 72), "BODY/EMB", color=tok["text_secondary"], size=13, parent=dl)
+    total_p = max(1, lf.total_params)
+    body_ratio = max(0.0, min(1.0, lf.body_params / total_p))
+    bar_x0, bar_w = 96, 260
+    body_w = int(round(bar_w * body_ratio))
+    if body_w > 0:
+        dpg.draw_rectangle(
+            (bar_x0, 72),
+            (bar_x0 + body_w, 86),
+            color=tok["accent"],
+            fill=tok["accent"],
+            parent=dl,
+        )
+    if body_w < bar_w:
+        dpg.draw_rectangle(
+            (bar_x0 + body_w, 72),
+            (bar_x0 + bar_w, 86),
+            color=(152, 128, 71, 255),
+            fill=(152, 128, 71, 255),
+            parent=dl,
+        )
+    dpg.draw_text(
+        (bar_x0, 89),
+        f"BODY {body_ratio * 100:.0f}%  |  EMB+HEAD {(1.0 - body_ratio) * 100:.0f}%",
+        color=tok["text_secondary"],
+        size=12,
+        parent=dl,
+    )
+
+    # Row 4: Real MoD / Loop Status Cells (N/A if inactive)
+    n_layers = max(1, state.blueprint.global_config.n_layers)
+    mod_val: float | None = None
+    loop_times: int | None = None
+    for n in state.blueprint.graph.nodes:
+        if n.type == "Repeat":
+            cap = float(n.params.get("mod_capacity", 1.0))
+            if cap < 1.0:
+                mod_val = cap
+            if bool(n.params.get("share_weights", False)):
+                raw_t = n.params.get("times", n_layers)
+                loop_times = n_layers if raw_t == "$n_layers" else int(raw_t)
+
+    mod_active = mod_val is not None
+    mod_txt = f"MoD CAP: {mod_val:.2f}" if mod_active else "MoD CAP: N/A"
+    dpg.draw_rectangle(
+        (8, 106),
+        (186, 124),
+        color=tok["accent"] if mod_active else tok["border_structural"],
+        fill=(28, 26, 16, 255) if mod_active else (16, 17, 13, 255),
+        parent=dl,
+    )
+    dpg.draw_text(
+        (14, 108),
+        mod_txt,
+        color=tok["text_primary"] if mod_active else tok["text_secondary"],
+        size=13,
+        parent=dl,
+    )
+
+    loop_active = loop_times is not None
+    loop_txt = f"LOOP SHARE: {loop_times}x" if loop_active else "LOOP SHARE: N/A"
+    dpg.draw_rectangle(
+        (194, 106),
+        (372, 124),
+        color=tok["success"] if loop_active else tok["border_structural"],
+        fill=(24, 28, 18, 255) if loop_active else (16, 17, 13, 255),
+        parent=dl,
+    )
+    dpg.draw_text(
+        (200, 108),
+        loop_txt,
+        color=tok["success"] if loop_active else tok["text_secondary"],
+        size=13,
+        parent=dl,
+    )
 
 
 def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
@@ -19,7 +160,22 @@ def render_ledger_panel(parent_tag: int | str, state: AppState) -> None:
     lp = state.inf_proxy.ledger
     b = state.baseline
 
-    if is_en():
+    if get_active_theme() == "amber":
+        _render_amber_telemetry(parent_tag, state)
+        deltas = compute_theoretical_delta(state)
+        if deltas:
+            with dpg.group(horizontal=True, parent=parent_tag):
+                dpg.add_text(
+                    "Capability & cost delta:" if is_en() else "理论能力与代价变化:",
+                    color=get_tokens()["accent"],
+                )
+                dpg.add_button(
+                    label="Pin baseline" if is_en() else "锁定基准",
+                    callback=lambda: (state.pin_current_as_baseline(), render_ledger_panel(parent_tag, state)),
+                )
+            for txt, col in deltas:
+                dpg.add_text(f"  {txt}", parent=parent_tag, wrap=355, color=col)
+    elif is_en():
         dpg.add_text("Model Health Report", parent=parent_tag, color=(130, 200, 255))
         dpg.add_text(f"  Total params:  {format_params(lf.total_params)} ({lf.total_params:,})", parent=parent_tag)
         dpg.add_text(f"  Model size:    {lf.weights_fp16_mb:.1f} MB (FP16)", parent=parent_tag)

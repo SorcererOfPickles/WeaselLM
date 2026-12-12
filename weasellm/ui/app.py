@@ -17,7 +17,9 @@ from weasellm.ui.ledger import render_ledger_panel
 from weasellm.ui.state import AppState
 from weasellm.ui.theme import (
     apply_global_theme,
+    draw_inverted_header,
     get_accent_button_theme,
+    get_active_theme,
     get_compact_log_theme,
     get_compact_panel_theme,
     get_danger_red_button_theme,
@@ -109,7 +111,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                         pass
                     with dpg.child_window(tag="ledger_container", height=285):
                         dpg.bind_item_theme("ledger_container", get_compact_panel_theme())
-                    with dpg.child_window(tag="plot_container", height=160):
+                    with dpg.child_window(tag="plot_container", height=180):
+                        with dpg.group(tag="wt_header_slot"):
+                            pass
                         with dpg.collapsing_header(label="Wind Tunnel Settings", tag="wt_settings_header", default_open=False):
                             dpg.add_checkbox(
                                 label="Synthetic (Smoke Test)",
@@ -162,6 +166,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                         dpg.set_axis_limits("wt_y_axis", 0.0, 9.0)
                     with dpg.child_window(tag="log_container", height=-1):
                         dpg.bind_item_theme("log_container", get_compact_log_theme())
+                        with dpg.group(tag="log_header_slot"):
+                            pass
                         dpg.add_text(t("panel.log"), tag="log_title", color=get_tokens()["accent"])
                         dpg.add_text(state.last_log, tag="log_text", wrap=360)
 
@@ -318,7 +324,25 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if dpg.does_item_exist("wt_base_series"):
             dpg.configure_item("wt_base_series", label=t("panel.series_base"))
             dpg.bind_item_theme("wt_base_series", get_plot_series_theme(primary=False))
+        if dpg.does_item_exist("wt_header_slot"):
+            dpg.delete_item("wt_header_slot", children_only=True)
+            if get_active_theme() == "amber":
+                draw_inverted_header(
+                    "wt_header_slot",
+                    "[03]",
+                    "WIND TUNNEL" if is_en() else "风洞实验",
+                    "LIVE" if state.bench_proc is not None else "IDLE",
+                )
+        if dpg.does_item_exist("log_header_slot"):
+            dpg.delete_item("log_header_slot", children_only=True)
+            if get_active_theme() == "amber":
+                draw_inverted_header(
+                    "log_header_slot",
+                    "[04]",
+                    "SYSTEM LOG" if is_en() else "系统日志",
+                )
         if dpg.does_item_exist("log_title"):
+            dpg.configure_item("log_title", show=(get_active_theme() != "amber"))
             dpg.set_value("log_title", t("panel.log"))
             dpg.configure_item("log_title", color=tok["accent"])
         if dpg.does_item_exist("btn_wind_tunnel"):

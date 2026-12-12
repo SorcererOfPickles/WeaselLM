@@ -32,7 +32,7 @@ class AppState:
         self.nav_stack: list[tuple[str, str]] = [("L0", "模型总览")]
         self.plain_mode: bool = True
         self.lang: str = "zh"
-        self.show_tutorial: bool = True
+        self.show_tutorial: bool = False
         self.tutorial_step: int = 0
         self.selected_layer: int = 1
         self.baseline_params: int = 208_978_944

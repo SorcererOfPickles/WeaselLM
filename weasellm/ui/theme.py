@@ -55,49 +55,52 @@ NODE_COLORS: dict[str, tuple[int, int, int]] = {
     "TensorWrangle": (166, 88, 198),
 }
 
-# Amber Laboratory muted olive / amber / rust instrument node headers (R, G, B)
+# Amber Laboratory high-contrast Soyuz/BRT FUI node headers (R, G, B)
+# Dark bronze / olive-amber headers paired with bright #FFD77A text and 2px #F5B82E outline.
 AMBER_NODE_COLORS: dict[str, tuple[int, int, int]] = {
-    "TokenEmbedding": (78, 72, 42),
-    "Linear": (82, 74, 44),
-    "RMSNorm": (64, 76, 52),
-    "Attention": (118, 86, 38),
-    "SwiGLU": (72, 84, 52),
-    "MoE": (112, 72, 46),
-    "Repeat": (124, 68, 44),
-    "Add": (68, 66, 46),
-    "Chunk": (66, 78, 54),
-    "Unchunk": (66, 78, 54),
-    "Split": (78, 72, 44),
-    "Concat": (78, 72, 44),
-    "Reshape": (78, 72, 44),
-    "Permute": (78, 72, 44),
-    "MathOp": (74, 82, 50),
-    "Activation": (74, 82, 50),
-    "Norm": (64, 76, 52),
-    "LearnableParam": (106, 88, 42),
-    "SDPA_Core": (126, 82, 38),
-    "Scan_Core": (126, 82, 38),
-    "TensorWrangle": (114, 68, 44),
+    "TokenEmbedding": (56, 46, 18),
+    "Linear": (62, 50, 18),
+    "RMSNorm": (44, 54, 30),
+    "Attention": (86, 62, 18),
+    "SwiGLU": (48, 60, 32),
+    "MoE": (82, 48, 24),
+    "Repeat": (92, 46, 24),
+    "Add": (46, 44, 24),
+    "Chunk": (44, 56, 34),
+    "Unchunk": (44, 56, 34),
+    "Split": (58, 48, 20),
+    "Concat": (58, 48, 20),
+    "Reshape": (58, 48, 20),
+    "Permute": (58, 48, 20),
+    "MathOp": (52, 58, 30),
+    "Activation": (52, 58, 30),
+    "Norm": (44, 54, 30),
+    "LearnableParam": (76, 60, 20),
+    "SDPA_Core": (94, 62, 18),
+    "Scan_Core": (94, 62, 18),
+    "TensorWrangle": (86, 46, 26),
 }
 
 THEME_TOKENS: dict[str, dict[str, Any]] = {
     "amber": {
         "name": "amber",
-        "bg_canvas": (12, 14, 9, 255),
-        "bg_panel": (24, 27, 17, 255),
-        "bg_window": (12, 14, 9, 255),
-        "bg_card": (24, 27, 17, 255),
-        "border": (61, 56, 37, 255),
-        "grid_line": (61, 56, 37, 90),
-        "text_secondary": (152, 128, 71, 255),
-        "text_primary": (212, 174, 85, 255),
-        "accent": (242, 193, 78, 255),
+        "bg_canvas": (8, 9, 7, 255),
+        "bg_panel": (18, 19, 15, 255),
+        "bg_window": (8, 9, 7, 255),
+        "bg_card": (18, 19, 15, 255),
+        "border": (245, 184, 46, 200),
+        "border_structural": (130, 98, 28, 255),
+        "grid_line": (130, 98, 28, 80),
+        "text_secondary": (196, 154, 66, 255),
+        "text_primary": (255, 215, 122, 255),
+        "text_black": (8, 9, 7, 255),
+        "accent": (245, 184, 46, 255),
         "success": (164, 181, 121, 255),
         "error": (211, 107, 73, 255),
-        "link_color": (212, 174, 85, 215),
-        "link_hovered": (242, 193, 78, 255),
-        "arrow_color": (212, 174, 85, 230),
-        "pin_color": (242, 193, 78, 255),
+        "link_color": (245, 184, 46, 220),
+        "link_hovered": (255, 215, 122, 255),
+        "arrow_color": (245, 184, 46, 240),
+        "pin_color": (245, 184, 46, 255),
         "rounding": 0,
         "node_rounding": 0,
         "card_rounding": 0,
@@ -105,32 +108,32 @@ THEME_TOKENS: dict[str, dict[str, Any]] = {
         "window_padding": (8, 8),
         "item_spacing": (6, 4),
         "node_padding": (8, 5),
-        "link_thickness": 2.0,
-        "button_bg": (32, 36, 23, 255),
-        "button_hover": (48, 52, 34, 255),
-        "button_active": (61, 56, 37, 255),
-        "frame_bg": (18, 21, 13, 255),
-        "frame_bg_hover": (32, 36, 23, 255),
-        "frame_bg_active": (44, 46, 28, 255),
-        "header_bg": (34, 38, 24, 255),
-        "header_hover": (52, 54, 34, 255),
-        "header_active": (66, 62, 38, 255),
-        "node_bg_hovered": (32, 36, 23, 255),
-        "node_bg_selected": (44, 46, 26, 255),
+        "link_thickness": 2.2,
+        "button_bg": (28, 30, 20, 255),
+        "button_hover": (48, 46, 26, 255),
+        "button_active": (72, 60, 28, 255),
+        "frame_bg": (14, 16, 11, 255),
+        "frame_bg_hover": (28, 30, 20, 255),
+        "frame_bg_active": (44, 42, 24, 255),
+        "header_bg": (32, 34, 22, 255),
+        "header_hover": (52, 50, 28, 255),
+        "header_active": (72, 62, 30, 255),
+        "node_bg_hovered": (26, 28, 19, 255),
+        "node_bg_selected": (38, 36, 20, 255),
         "primary_btn_bg": (58, 70, 42, 255),
         "primary_btn_hover": (76, 92, 54, 255),
         "primary_btn_active": (46, 56, 33, 255),
-        "primary_btn_text": (242, 193, 78, 255),
-        "accent_btn_bg": (30, 34, 21, 255),
-        "accent_btn_hover": (48, 50, 32, 255),
-        "accent_btn_active": (22, 25, 16, 255),
-        "accent_btn_text": (242, 193, 78, 255),
-        "accent_btn_border": (152, 128, 71, 255),
+        "primary_btn_text": (255, 215, 122, 255),
+        "accent_btn_bg": (26, 28, 18, 255),
+        "accent_btn_hover": (46, 44, 24, 255),
+        "accent_btn_active": (18, 20, 13, 255),
+        "accent_btn_text": (245, 184, 46, 255),
+        "accent_btn_border": (196, 154, 66, 255),
         "danger_btn_bg": (146, 66, 42, 255),
         "danger_btn_hover": (178, 84, 54, 255),
         "danger_btn_active": (118, 52, 32, 255),
-        "danger_btn_text": (248, 232, 192, 255),
-        "plot_line_primary": (242, 193, 78, 255),
+        "danger_btn_text": (255, 232, 180, 255),
+        "plot_line_primary": (245, 184, 46, 255),
         "plot_line_secondary": (164, 181, 121, 255),
         "node_colors": AMBER_NODE_COLORS,
     },
@@ -141,9 +144,11 @@ THEME_TOKENS: dict[str, dict[str, Any]] = {
         "bg_window": BG_WINDOW,
         "bg_card": BG_CARD,
         "border": BORDER_SUBTLE,
+        "border_structural": BORDER_SUBTLE,
         "grid_line": GRID_LINE,
         "text_secondary": TEXT_MUTED,
         "text_primary": TEXT_PRIMARY,
+        "text_black": (24, 28, 38, 255),
         "accent": TEXT_ACCENT,
         "success": TEXT_SUCCESS,
         "error": (255, 105, 105, 255),
@@ -397,10 +402,53 @@ def get_node_theme(node_type: str, shared_weight: bool = False) -> int | str:
                 category=dpg.mvThemeCat_Nodes,
             )
             dpg.add_theme_style(dpg.mvNodeStyleVar_NodeCornerRounding, tok["node_rounding"], category=dpg.mvThemeCat_Nodes)
+            if _ACTIVE_THEME == "amber" and not shared_weight:
+                dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok["border"], category=dpg.mvThemeCat_Nodes)
+                dpg.add_theme_style(dpg.mvNodeStyleVar_NodeBorderThickness, 2.0, category=dpg.mvThemeCat_Nodes)
             if shared_weight:
                 dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok["success"], category=dpg.mvThemeCat_Nodes)
                 dpg.add_theme_style(dpg.mvNodeStyleVar_NodeBorderThickness, 2.0, category=dpg.mvThemeCat_Nodes)
     return tag
+
+
+def draw_inverted_header(
+    parent_tag: int | str,
+    code: str,
+    title: str,
+    right_text: str = "",
+    width: int = 380,
+) -> int | str:
+    """Draw a compact BRT/Soyuz-style solid #F5B82E amber header bar with #080907 black text."""
+    tok = get_tokens()
+    bar_h = 24
+    dl = dpg.add_drawlist(width=width, height=bar_h, parent=parent_tag)
+    dpg.draw_rectangle(
+        (0, 0),
+        (width, bar_h),
+        color=tok["accent"],
+        fill=tok["accent"],
+        parent=dl,
+    )
+    left_label = f"{code} {title}".strip()
+    dpg.draw_text(
+        (6, 4),
+        left_label,
+        color=tok["text_black"],
+        size=15,
+        parent=dl,
+    )
+    if right_text:
+        # Approximate character width (CJK chars ~14px, ASCII ~7.5px) for right alignment
+        est_w = sum(14 if ord(ch) > 127 else 7.5 for ch in right_text)
+        rx = max(190.0, width - est_w - 8.0)
+        dpg.draw_text(
+            (rx, 5),
+            right_text,
+            color=tok["text_black"],
+            size=14,
+            parent=dl,
+        )
+    return dl
 
 
 def get_plot_series_theme(primary: bool = True) -> int | str:

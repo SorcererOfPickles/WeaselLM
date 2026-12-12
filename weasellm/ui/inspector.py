@@ -10,6 +10,7 @@ from weasellm.hardware import PROFILE_SPECS, detect_hardware_profile, resolve_pr
 from weasellm.ui.canvas import get_selected_node_ids
 from weasellm.ui.i18n import is_en, t
 from weasellm.ui.state import AppState
+from weasellm.ui.theme import draw_inverted_header, get_active_theme, get_tokens
 
 _ENUM_OPTIONS: dict[str, list[str]] = {
     "op": ["add", "sub", "mul", "div"],
@@ -52,9 +53,17 @@ def render_inspector_panel(
 
     raw_name = state.blueprint.meta.name
     bp_name = _PLAIN_BLUEPRINT_NAMES.get(raw_name, raw_name) if (state.plain_mode and not is_en()) else raw_name
-    dpg.add_text(f"{'Blueprint' if is_en() else '当前蓝图'}: {bp_name}", parent=parent_tag, color=(180, 220, 255))
-    dpg.add_separator(parent=parent_tag)
-    dpg.add_text(t("panel.inspector") if (state.plain_mode or is_en()) else "Global Config ($vars)", parent=parent_tag)
+    if get_active_theme() == "amber":
+        draw_inverted_header(
+            parent_tag,
+            "[01]",
+            "模型核心参数" if not is_en() else "MODEL PARAMETERS",
+            bp_name,
+        )
+    else:
+        dpg.add_text(f"{'Blueprint' if is_en() else '当前蓝图'}: {bp_name}", parent=parent_tag, color=(180, 220, 255))
+        dpg.add_separator(parent=parent_tag)
+        dpg.add_text(t("panel.inspector") if (state.plain_mode or is_en()) else "Global Config ($vars)", parent=parent_tag)
 
     def _update_int(field: str, val: int) -> None:
         setattr(gc, field, max(1, int(val)))
@@ -107,7 +116,8 @@ def render_inspector_panel(
         if is_en()
         else f"  本机: {hw_name} -> 推荐 {resolved.dtype} ({resolved.note_zh})"
     )
-    dpg.add_text(hw_msg, parent=parent_tag, wrap=340, color=(150, 215, 255))
+    hw_col = get_tokens()["text_secondary"] if get_active_theme() == "amber" else (150, 215, 255)
+    dpg.add_text(hw_msg, parent=parent_tag, wrap=340, color=hw_col)
     if not state.plain_mode:
         dpg.add_separator(parent=parent_tag)
         dpg.add_text(f"Proxy: vocab={ps.vocab_size}, d={ps.d_model}, ratio={ps.layer_ratio}", parent=parent_tag)
