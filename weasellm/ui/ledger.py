@@ -59,7 +59,7 @@ def _render_amber_telemetry(parent_tag: int | str, state: AppState, show_header:
     )
 
     # Row 2: Segmented VRAM Budget Bar (12 discrete cells, 8 GB budget)
-    dpg.draw_text((8, 46), "VRAM (8GB)", color=tok["text_secondary"], size=13, parent=dl)
+    dpg.draw_text((8, 46), "FP16 WT / 8GB", color=tok["text_secondary"], size=12, parent=dl)
     vram_gb = lf.weights_fp16_mb / 1024.0
     over_budget = vram_gb > 8.0
     lit_cells = min(12, max(1, int(round((vram_gb / 8.0) * 12)))) if vram_gb > 0 else 0

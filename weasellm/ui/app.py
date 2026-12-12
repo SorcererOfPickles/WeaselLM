@@ -35,6 +35,16 @@ from weasellm.ui.tutorial import TUTORIAL_STEPS, render_tutorial_banner
 # Right-hand instrument column: order matters for the draggable splitters.
 SECTION_ORDER = ["inspector", "ledger", "plot", "log"]
 DEFAULT_SECTION_HEIGHTS = {"inspector": 196, "ledger": 232, "plot": 212, "log": -1}
+_L0_MACRO_NODES: tuple[NodeType, ...] = (
+    "TokenEmbedding",
+    "Repeat",
+    "RMSNorm",
+    "Linear",
+    "Chunk",
+    "Unchunk",
+    "Add",
+    "MTP",
+)
 
 
 def _load_cjk_font_if_available() -> None:
@@ -246,6 +256,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         state.dive_into("L1", sg_target)
         zoom_state["refresh_all"] = True
 
+    def _dive_into_l1(sg_id: str) -> None:
+        if sg_id in state.blueprint.subgraphs:
+            state.dive_into("L1", sg_id)
+            zoom_state["refresh_all"] = True
+
     def _dive_into_module(mod_id: str) -> None:
         state.dive_into("L2", mod_id)
         zoom_state["refresh_all"] = True
@@ -268,7 +283,22 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _render_active_view() -> None:
         top_lvl, top_id = state.nav_stack[-1]
         if top_lvl == "L0":
-            render_2d_diagram("canvas_container", state, zoom=zoom_state["value"], on_select_layer=_select_layer)
+            if state.l0_edit_mode:
+                render_node_canvas(
+                    "canvas_container",
+                    state.blueprint,
+                    "root",
+                    state=state,
+                    on_graph_change=_refresh_ledger_only,
+                    on_jump_subgraph=_dive_into_l1,
+                    zoom=zoom_state["value"],
+                    on_add_node=_add_node,
+                    on_delete_selected=_delete_selected,
+                    on_undo=_undo,
+                    on_redo=_redo,
+                )
+            else:
+                render_2d_diagram("canvas_container", state, zoom=zoom_state["value"], on_select_layer=_select_layer)
         elif top_lvl == "L1":
             render_node_canvas(
                 "canvas_container",
@@ -515,13 +545,17 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         top_lvl, top_id = state.nav_stack[-1]
         if dpg.does_item_exist("add_node_menu"):
             dpg.delete_item("add_node_menu", children_only=True)
-            if top_lvl == "L0":
+            if top_lvl == "L0" and not state.l0_edit_mode:
                 # The overview tower has no editable node canvas; keep the entry disabled.
                 dpg.add_menu_item(
-                    label="请先钻入某一层" if not is_en() else "Dive into a layer first",
+                    label="请先切换到编图模式或钻入某一层" if not is_en() else "Switch to Graph Edit or dive into a layer",
                     parent="add_node_menu",
                     enabled=False,
                 )
+            elif top_lvl == "L0" and state.l0_edit_mode:
+                for nt in _L0_MACRO_NODES:
+                    if nt in NODE_REGISTRY:
+                        dpg.add_menu_item(label=nt, parent="add_node_menu", user_data=nt, callback=lambda s, a, u: _add_node(u))
             for nt, spec in NODE_REGISTRY.items():
                 is_l3_only = spec.category.startswith("L3_")
                 if top_lvl == "L3":
@@ -531,8 +565,30 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     if not is_l3_only:
                         dpg.add_menu_item(label=nt, parent="add_node_menu", user_data=nt, callback=lambda s, a, u: _add_node(u))
 
-        # Loop fold/expand toggle in Level 0 when root graph has Repeat
-        if top_lvl == "L0" and any(n.type == "Repeat" for n in state.blueprint.graph.nodes):
+        # L0 Overview / Graph Edit toggle
+        if top_lvl == "L0":
+            dpg.add_text("│", parent="graph_tabs_bar", color=(88, 102, 124))
+            l0_edit_lbl = (
+                ("Overview" if state.l0_edit_mode else "Graph Edit")
+                if is_en()
+                else ("总览视图" if state.l0_edit_mode else "编图模式")
+            )
+            l0_edit_btn = dpg.add_button(
+                label=l0_edit_lbl,
+                parent="graph_tabs_bar",
+                callback=lambda: _toggle_l0_edit_mode(),
+            )
+            if state.l0_edit_mode:
+                dpg.bind_item_theme(l0_edit_btn, get_accent_button_theme())
+            with dpg.tooltip(l0_edit_btn):
+                dpg.add_text(
+                    "Toggle between L0 Overview and L0 Macro Graph Editor"
+                    if is_en()
+                    else "切换 L0 架构总览与宏观节点编图模式"
+                )
+
+        # Loop fold/expand toggle in Level 0 Overview when root graph has Repeat
+        if top_lvl == "L0" and not state.l0_edit_mode and any(n.type == "Repeat" for n in state.blueprint.graph.nodes):
             dpg.add_text("│", parent="graph_tabs_bar", color=(88, 102, 124))
             exp_lbl = (
                 ("Fold Loops" if state.expand_loops else "Expand Loops")
@@ -684,7 +740,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.set_value("log_text", state.last_log)
 
     def _auto_layout() -> None:
-        if state.nav_stack[-1][0] in ("L1", "L3"):
+        top_lvl = state.nav_stack[-1][0]
+        if top_lvl in ("L1", "L3") or (top_lvl == "L0" and state.l0_edit_mode):
             state.auto_layout_active_graph()
             zoom_state["refresh_all"] = True
             dpg.set_value("log_text", state.last_log)
@@ -700,7 +757,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _open_tab_search() -> None:
         top_lvl = state.nav_stack[-1][0]
-        if top_lvl not in ("L1", "L3"):
+        if top_lvl == "L0" and not state.l0_edit_mode:
+            return
+        if top_lvl not in ("L0", "L1", "L3"):
             return
         tag = "tab_search_popup"
         if dpg.does_item_exist(tag):
@@ -709,16 +768,27 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         is_l3 = top_lvl == "L3"
         with dpg.window(tag=tag, popup=True, no_title_bar=True, autosize=True, pos=[int(pos[0]), int(pos[1])]):
             dpg.add_text("快速添加节点 (Tab)", color=(125, 195, 255))
-            for nt, spec in NODE_REGISTRY.items():
-                is_l3_only = spec.category.startswith("L3_")
-                if (is_l3 and (is_l3_only or nt == "Linear")) or (not is_l3 and not is_l3_only):
-                    dpg.add_menu_item(
-                        label=nt,
-                        user_data=nt,
-                        callback=lambda s, a, u: (dpg.delete_item(tag), _add_node(u)),
-                    )
+            if top_lvl == "L0":
+                for nt in _L0_MACRO_NODES:
+                    if nt in NODE_REGISTRY:
+                        dpg.add_menu_item(
+                            label=nt,
+                            user_data=nt,
+                            callback=lambda s, a, u: (dpg.delete_item(tag), _add_node(u)),
+                        )
+            else:
+                for nt, spec in NODE_REGISTRY.items():
+                    is_l3_only = spec.category.startswith("L3_")
+                    if (is_l3 and (is_l3_only or nt == "Linear")) or (not is_l3 and not is_l3_only):
+                        dpg.add_menu_item(
+                            label=nt,
+                            user_data=nt,
+                            callback=lambda s, a, u: (dpg.delete_item(tag), _add_node(u)),
+                        )
 
     def _delete_selected() -> None:
+        if state.nav_stack[-1][0] == "L0" and not state.l0_edit_mode:
+            return
         ids = get_selected_node_ids()
         if ids and state.delete_nodes(ids) > 0:
             zoom_state["refresh_all"] = True
@@ -754,6 +824,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _toggle_expand_loops() -> None:
         state.expand_loops = not state.expand_loops
+        _refresh_all()
+
+    def _toggle_l0_edit_mode() -> None:
+        state.l0_edit_mode = not state.l0_edit_mode
+        state.active_graph = "root" if state.l0_edit_mode else "diagram"
         _refresh_all()
 
     def _set_lang(code: str) -> None:
@@ -800,14 +875,23 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         spec = NODE_REGISTRY[node_type]
         top_lvl = state.nav_stack[-1][0]
         if top_lvl == "L0":
-            # L0 is the macro view: adding loose nodes here would break the whole tower.
-            state.last_log = (
-                "L0 is the overview — dive into a layer first, then add nodes there."
-                if is_en()
-                else "模型总览层不能直接加节点：请先点进某一层（L1）或算子图（L3）。"
-            )
-            dpg.set_value("log_text", state.last_log)
-            return
+            if not state.l0_edit_mode:
+                # L0 overview tower has no editable node canvas.
+                state.last_log = (
+                    "L0 is the overview — switch to Graph Edit or dive into a layer first."
+                    if is_en()
+                    else "模型总览层不能直接加节点：请先切换到编图模式，或点进某一层（L1）/算子图（L3）。"
+                )
+                dpg.set_value("log_text", state.last_log)
+                return
+            if node_type not in _L0_MACRO_NODES:
+                state.last_log = (
+                    f"{node_type} is not a macro L0 node; dive into L1/L3 to add it."
+                    if is_en()
+                    else f"提示: {node_type} 不是 L0 宏观节点，请钻入 L1/L3 后再添加。"
+                )
+                dpg.set_value("log_text", state.last_log)
+                return
         if spec.category.startswith("L3_") and top_lvl != "L3":
             state.last_log = f"提示: {node_type} 是 Level 3 原子积木，请先钻入 Level 3 后再添加。"
             dpg.set_value("log_text", state.last_log)

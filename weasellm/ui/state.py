@@ -32,6 +32,7 @@ class AppState:
         self.nav_stack: list[tuple[str, str]] = [("L0", "模型总览")]
         self.plain_mode: bool = True
         self.expand_loops: bool = False
+        self.l0_edit_mode: bool = False
         self.lang: str = "zh"
         self.show_tutorial: bool = False
         self.tutorial_step: int = 0
@@ -306,8 +307,13 @@ class AppState:
             graph=GraphDef(nodes=[], edges=[]),
         )
         self.active_graph = "root"
+        self.nav_stack = [("L0", "模型总览")]
+        self.l0_edit_mode = True
         self.recompute()
-        self.last_log = "Created blank model (switch to Root Graph to add nodes)"
+        self.last_log = "Created blank model (L0 Graph Edit Mode)"
+
+    def new_blank(self) -> None:
+        self.reset_blank()
 
     def toggle_bridge(self, from_layer: int, to_layer: int) -> None:
         pair = (from_layer, to_layer)

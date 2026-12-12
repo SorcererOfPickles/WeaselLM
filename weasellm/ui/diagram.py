@@ -327,7 +327,7 @@ def _render_topological_flow(
             times = _repeat_times(n)
             passes = _expanded_pass_list(times)
             row_h = int(28 * zoom)
-            row_gap = int(6 * zoom)
+            row_gap = int(12 * zoom)
             ellip_h = int(16 * zoom)
             h = int(30 * zoom)  # header
             for p in passes:
@@ -395,6 +395,8 @@ def _render_topological_flow(
 
         y = int(40 * zoom)
         seq_div = 1
+        node_anchors: dict[str, tuple[int, int]] = {}
+        node_index: dict[str, int] = {n.id: i for i, n in enumerate(flow_nodes)}
         for idx, n in enumerate(flow_nodes):
             scale = _seq_width_scale(seq_div)
             if n.type == "Chunk":
@@ -418,6 +420,7 @@ def _render_topological_flow(
                     top_w=top_w,
                     bot_w=bot_w,
                 )
+                node_anchors[n.id] = (cx + max(top_w, bot_w) // 2, y + trap_h // 2)
                 seq_div = next_div
                 y += trap_h
             elif n.type == "Unchunk":
@@ -441,6 +444,7 @@ def _render_topological_flow(
                     top_w=top_w,
                     bot_w=bot_w,
                 )
+                node_anchors[n.id] = (cx + max(top_w, bot_w) // 2, y + trap_h // 2)
                 seq_div = next_div
                 y += trap_h
             elif n.type == "Repeat":
@@ -480,7 +484,7 @@ def _render_topological_flow(
                     passes = _expanded_pass_list(times)
                     iy = y + int(28 * zoom)
                     row_h = int(26 * zoom)
-                    row_gap = int(6 * zoom)
+                    row_gap = int(12 * zoom)
                     pass_lbl_w = int(64 * zoom)
                     bus_margin = int(34 * zoom)
                     avail_w = cur_rep_w - pass_lbl_w - bus_margin - int(22 * zoom)
@@ -490,6 +494,7 @@ def _render_topological_flow(
                     ffn_x = attn_x + attn_w + int(14 * zoom)
                     bus_x = rx + cur_rep_w - int(18 * zoom)
                     ffn_bus_ys: list[int] = []
+                    prev_pass_bot: int | None = None
 
                     for p in passes:
                         if p is None:
@@ -499,8 +504,17 @@ def _render_topological_flow(
                                 size=fs_sm,
                                 color=text_secondary,
                             )
+                            prev_pass_bot = None
                             iy += int(16 * zoom) + row_gap
                             continue
+                        # Cross-pass arrow from previous pass FFN down & left into this pass ATTENTION
+                        if prev_pass_bot is not None:
+                            mid_gap_y = (prev_pass_bot + iy) // 2
+                            ffn_cx = ffn_x + ffn_w // 2
+                            attn_cx = attn_x + attn_w // 2
+                            dpg.draw_line((ffn_cx, prev_pass_bot), (ffn_cx, mid_gap_y), color=accent_color, thickness=1.6)
+                            dpg.draw_line((ffn_cx, mid_gap_y), (attn_cx, mid_gap_y), color=accent_color, thickness=1.6)
+                            dpg.draw_arrow((attn_cx, iy - 1), (attn_cx, mid_gap_y), color=accent_color, thickness=1.6, size=4)
                         dpg.draw_text(
                             (rx + int(10 * zoom), iy + int(6 * zoom)),
                             f"PASS {p:02d}",
@@ -528,6 +542,7 @@ def _render_topological_flow(
                             mid_y = iy + row_h // 2
                             ffn_bus_ys.append(mid_y)
                             _draw_dashed_line((ffn_x + ffn_w, mid_y), (bus_x, mid_y), sage_color, thickness=1.3, dash=4.0, gap=3.0)
+                        prev_pass_bot = iy + row_h
                         iy += row_h + row_gap
 
                     if ffn_shared and len(ffn_bus_ys) >= 2:
@@ -606,6 +621,7 @@ def _render_topological_flow(
                         loop_lbl = f"NEXT PASS\nx{times}" if en else f"循环复用\nx{times}"
                         dpg.draw_text((lx + int(8 * zoom), (y_top + y_bot) // 2 - int(8 * zoom)), loop_lbl, size=fs_sm, color=sage_color)
 
+                node_anchors[n.id] = (rx + cur_rep_w, y + rh // 2)
                 clickable_rects.append((rx, y, rx + cur_rep_w, y + rh, 1))
                 y += rh
             elif n.type == "Add":
@@ -621,6 +637,7 @@ def _render_topological_flow(
                     border_subtle,
                     fs_sm,
                 )
+                node_anchors[n.id] = (cx + aw // 2, y + ah // 2)
                 y += ah
             else:
                 cur_bw = max(int(168 * zoom), int(box_w * scale))
@@ -628,6 +645,7 @@ def _render_topological_flow(
                 fill_c = (26, 29, 18, 255) if is_amber else (56, 98, 148, 225)
                 bord_c = accent_color if n.type == "Linear" and idx == len(flow_nodes) - 1 else border_subtle
                 _draw_centered_box(cx - cur_bw // 2, y, cur_bw, box_h, lbl, fill_c, bord_c, fs)
+                node_anchors[n.id] = (cx + cur_bw // 2, y + box_h // 2)
                 y += box_h
 
             # Outgoing wire + tensor shape pill
@@ -642,6 +660,33 @@ def _render_topological_flow(
                 shp = out_shapes.get(n.id, "[B, S, V]") or "[B, S, V]"
                 _draw_shape_pill(cx + int(12 * zoom), y + arrow_gap // 2, shp, max(9, fs_sm - 1))
                 y += arrow_gap
+
+        # Right-side lateral skip-connection arcs for non-adjacent edges into Add nodes
+        skip_idx = 0
+        for e in bp.graph.edges:
+            src_id = e.source.split(":", 1)[0]
+            dst_id = e.target.split(":", 1)[0]
+            if (
+                src_id in node_anchors
+                and dst_id in node_anchors
+                and dst_id in node_map
+                and node_map[dst_id].type == "Add"
+                and node_index.get(dst_id, -1) - node_index.get(src_id, -1) > 1
+            ):
+                src_rx, src_my = node_anchors[src_id]
+                dst_rx, dst_my = node_anchors[dst_id]
+                arc_x = min(canvas_w - int(18 * zoom), max(src_rx, dst_rx) + int((34 + skip_idx * 26) * zoom))
+                dpg.draw_line((src_rx, src_my), (arc_x, src_my), color=accent_color, thickness=1.8)
+                dpg.draw_line((arc_x, src_my), (arc_x, dst_my), color=accent_color, thickness=1.8)
+                dpg.draw_arrow((dst_rx + 2, dst_my), (arc_x, dst_my), color=accent_color, thickness=1.8, size=5)
+                lbl_skip = "LATERAL SKIP" if en else "LATERAL SKIP"
+                dpg.draw_text(
+                    (arc_x + int(6 * zoom) if arc_x + int(82 * zoom) < canvas_w else arc_x - int(76 * zoom), (src_my + dst_my) // 2 - int(6 * zoom)),
+                    lbl_skip,
+                    size=max(8, fs_sm - 2),
+                    color=accent_color,
+                )
+                skip_idx += 1
 
         # Bottom toggles: MTP head + MoD capacity
         mtp_node = next((n for n in bp.graph.nodes if n.type == "MTP"), None)
