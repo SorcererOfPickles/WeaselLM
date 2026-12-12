@@ -492,48 +492,49 @@ def get_plot_series_theme(primary: bool = True) -> int | str:
 
 
 def draw_ermine_emblem(dl_id: int | str, cx: float, cy: float, r: float) -> None:
-    """Draw a crisp, low-poly flat vector emblem of the winter ermine (stoat) alone."""
+    """Draw an unframed, sleek elongated horizontal winter ermine silhouette (head right, black-tipped tail left)."""
+    sx = r * 2.4
+    sy = r * 0.95
+
     def p(nx: float, ny: float) -> tuple[float, float]:
-        return (cx + nx * r, cy + ny * r)
+        return (cx + nx * sx, cy + ny * sy)
 
-    frame_col = (120, 96, 43, 255)      # #78602B
-    bg_col = (18, 19, 15, 255)          # #12130F
-    erm_light = (255, 242, 198, 255)    # #FFF2C6
-    erm_shade = (245, 184, 46, 255)     # #F5B82E
-    tail_black = (8, 9, 7, 255)         # #080907
+    erm_light = (255, 244, 210, 255)    # #FFF4D2 ivory winter coat
+    erm_shade = (245, 184, 46, 255)     # #F5B82E warm amber shadow
+    tail_black = (8, 9, 7, 255)         # #080907 iconic black tail tip
 
-    dpg.draw_rectangle(
-        (cx - r, cy - r),
-        (cx + r, cy + r),
-        color=frame_col,
-        fill=bg_col,
-        thickness=1.5,
-        rounding=0,
-        parent=dl_id,
-    )
-
-    # Sleek arched winter ermine silhouette (head right, tail left)
-    ermine_body = [
-        p(-0.62, 0.25), p(-0.38, -0.18), p(-0.02, -0.44),
-        p(0.32, -0.36), p(0.48, -0.05), p(0.24, 0.22),
-        p(-0.08, 0.08), p(-0.36, 0.34),
-    ]
-    dpg.draw_polygon(ermine_body, color=erm_light, fill=erm_light, parent=dl_id)
-
-    # Amber belly facet & foreleg
-    dpg.draw_triangle(p(-0.08, 0.08), p(0.24, 0.22), p(0.18, 0.48), color=erm_shade, fill=erm_shade, parent=dl_id)
-    dpg.draw_triangle(p(-0.36, 0.34), p(-0.08, 0.08), p(-0.18, 0.48), color=erm_shade, fill=erm_shade, parent=dl_id)
-
-    # Alert head + pointed ear + eye
+    # Long trailing tail (left) + black tip
     dpg.draw_polygon(
-        [p(0.28, -0.36), p(0.66, -0.26), p(0.72, -0.08), p(0.40, 0.02)],
-        color=erm_light, fill=erm_light, parent=dl_id,
-    )
-    dpg.draw_triangle(p(0.26, -0.35), p(0.34, -0.62), p(0.46, -0.34), color=erm_shade, fill=erm_shade, parent=dl_id)
-    dpg.draw_circle(p(0.50, -0.22), max(1.2, r * 0.07), color=tail_black, fill=tail_black, parent=dl_id)
-
-    # Iconic black-tipped stoat tail
-    dpg.draw_polygon(
-        [p(-0.62, 0.25), p(-0.36, 0.34), p(-0.56, 0.62), p(-0.78, 0.48)],
+        [p(-0.98, 0.36), p(-0.74, 0.24), p(-0.72, 0.44), p(-0.95, 0.50)],
         color=tail_black, fill=tail_black, parent=dl_id,
     )
+    dpg.draw_polygon(
+        [p(-0.74, 0.24), p(-0.34, 0.14), p(-0.32, 0.34), p(-0.72, 0.44)],
+        color=erm_shade, fill=erm_shade, parent=dl_id,
+    )
+
+    # Long slender horizontal body + raised neck
+    body = [
+        p(-0.34, 0.14), p(-0.08, -0.04), p(0.28, -0.08),
+        p(0.56, -0.46), p(0.68, -0.42), p(0.62, 0.08),
+        p(0.32, 0.34), p(-0.32, 0.34),
+    ]
+    dpg.draw_polygon(body, color=erm_light, fill=erm_light, parent=dl_id)
+
+    # Short stoat legs (front & back)
+    dpg.draw_polygon(
+        [p(0.36, 0.28), p(0.48, 0.28), p(0.54, 0.62), p(0.40, 0.62)],
+        color=erm_shade, fill=erm_shade, parent=dl_id,
+    )
+    dpg.draw_polygon(
+        [p(-0.22, 0.30), p(-0.06, 0.30), p(-0.02, 0.56), p(-0.20, 0.56)],
+        color=erm_shade, fill=erm_shade, parent=dl_id,
+    )
+
+    # Alert pointed head + small rounded ear + dark eye
+    dpg.draw_polygon(
+        [p(0.56, -0.46), p(0.76, -0.52), p(0.96, -0.32), p(0.92, -0.18), p(0.66, -0.18)],
+        color=erm_light, fill=erm_light, parent=dl_id,
+    )
+    dpg.draw_triangle(p(0.54, -0.44), p(0.60, -0.68), p(0.70, -0.48), color=erm_shade, fill=erm_shade, parent=dl_id)
+    dpg.draw_circle(p(0.78, -0.36), max(1.3, r * 0.09), color=tail_black, fill=tail_black, parent=dl_id)
