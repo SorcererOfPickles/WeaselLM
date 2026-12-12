@@ -3,8 +3,23 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any, Callable
 
-from weasellm.schema import NodeDef, NodeType, ParamValue, SubgraphDef
+from weasellm.schema import NodeDef, NodeType, ParamValue, SubgraphDef, SymbolicDim, TensorShape
+
+
+@dataclass(frozen=True)
+class ResourceContext:
+    """Context passed to node resource-accounting handlers."""
+
+    d_model: int
+    vocab_size: int
+    seq_len: int
+    param_mult: int = 1
+    flops_mult: float = 1.0
+    seq_scale: float = 1.0
+    active_scale: float = 1.0
+    has_embed: bool = True
 
 
 @dataclass(frozen=True)
@@ -17,6 +32,160 @@ class NodeSpec:
     outputs: tuple[str, ...]
     default_params: dict[str, ParamValue] = field(default_factory=dict)
     milestone: str = "M0"
+    schema_version: str = "1.0"
+    params_schema: dict[str, Any] = field(default_factory=dict)
+    infer_shape: Callable[[dict[str, Any], dict[str, TensorShape], ResourceContext], dict[str, TensorShape]] | None = None
+    count_params: Callable[[dict[str, Any], ResourceContext], tuple[int, int, int]] | None = None
+    estimate_flops: Callable[[dict[str, Any], ResourceContext], int] | None = None
+    validate_config: Callable[[str, dict[str, Any], str | None], list[dict[str, Any]]] | None = None
+    emit_code: Any = None
+    weight_binding: Any = None
+    aux_loss_spec: Any = None
+    runtime_state_spec: Any = None
+    backend_hints: Any = None
+    gui_meta: Any = None
+    migrate_schema: Any = None
+
+
+# ---------------------------------------------------------------------------
+# V1 Node Handlers (First-Batch: Linear, RMSNorm, Add, SwiGLU, MTP)
+# ---------------------------------------------------------------------------
+
+def _rmsnorm_infer_shape(
+    p: dict[str, Any], in_shapes: dict[str, TensorShape], ctx: ResourceContext
+) -> dict[str, TensorShape]:
+    dim = int(p.get("dim", ctx.d_model))
+    return {"out": in_shapes["x"] if "x" in in_shapes else [SymbolicDim(axis="B"), SymbolicDim(axis="S"), dim]}
+
+
+def _rmsnorm_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, int, int]:
+    dim = int(p.get("dim", ctx.d_model))
+    params = dim * ctx.param_mult
+    return (params, params, 0)
+
+
+def _rmsnorm_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
+    dim = int(p.get("dim", ctx.d_model))
+    return int(round(2 * dim * ctx.flops_mult * ctx.seq_scale * ctx.active_scale))
+
+
+def _swiglu_infer_shape(
+    p: dict[str, Any], in_shapes: dict[str, TensorShape], ctx: ResourceContext
+) -> dict[str, TensorShape]:
+    dim = int(p.get("dim", ctx.d_model))
+    return {"out": in_shapes["x"] if "x" in in_shapes else [SymbolicDim(axis="B"), SymbolicDim(axis="S"), dim]}
+
+
+def _swiglu_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, int, int]:
+    dim = int(p.get("dim", ctx.d_model))
+    mult = float(p.get("mult", 2.6667))
+    d_ff = int(round(dim * mult))
+    ffn_params = 3 * dim * d_ff
+    ffn_mod_cap = float(p.get("mod_capacity", 1.0))
+    eff_act = ctx.active_scale * (ffn_mod_cap if ffn_mod_cap < 1.0 else 1.0)
+    router_p = dim if ffn_mod_cap < 1.0 else 0
+    body = (ffn_params + router_p) * ctx.param_mult
+    active_body = int(round((ffn_params * eff_act + router_p) * ctx.param_mult))
+    return (body, active_body, 0)
+
+
+def _swiglu_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
+    dim = int(p.get("dim", ctx.d_model))
+    mult = float(p.get("mult", 2.6667))
+    d_ff = int(round(dim * mult))
+    ffn_params = 3 * dim * d_ff
+    ffn_mod_cap = float(p.get("mod_capacity", 1.0))
+    eff_act = ctx.active_scale * (ffn_mod_cap if ffn_mod_cap < 1.0 else 1.0)
+    return int(round(2 * ffn_params * ctx.flops_mult * ctx.seq_scale * eff_act))
+
+
+def _linear_infer_shape(
+    p: dict[str, Any], in_shapes: dict[str, TensorShape], ctx: ResourceContext
+) -> dict[str, TensorShape]:
+    out_dim = int(p.get("out_dim", ctx.vocab_size))
+    if "x" in in_shapes:
+        base_shp = list(in_shapes["x"])
+        base_shp[-1] = out_dim
+        return {"out": base_shp}
+    return {"out": [SymbolicDim(axis="B"), SymbolicDim(axis="S"), out_dim]}
+
+
+def _linear_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, int, int]:
+    if bool(p.get("tie_weights", False)):
+        return (0, 0, 0)
+    in_dim = int(p.get("in_dim", ctx.d_model))
+    out_dim = int(p.get("out_dim", ctx.vocab_size))
+    bias = bool(p.get("bias", False))
+    lin_params = (in_dim * out_dim + (out_dim if bias else 0)) * ctx.param_mult
+    if out_dim == ctx.vocab_size:
+        return (0, 0, lin_params)
+    return (lin_params, lin_params, 0)
+
+
+def _linear_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
+    in_dim = int(p.get("in_dim", ctx.d_model))
+    out_dim = int(p.get("out_dim", ctx.vocab_size))
+    return int(round(2 * in_dim * out_dim * ctx.flops_mult * ctx.seq_scale * ctx.active_scale))
+
+
+def _add_infer_shape(
+    p: dict[str, Any], in_shapes: dict[str, TensorShape], ctx: ResourceContext
+) -> dict[str, TensorShape]:
+    if "a" in in_shapes:
+        return {"out": in_shapes["a"]}
+    if "b" in in_shapes:
+        return {"out": in_shapes["b"]}
+    return {}
+
+
+def _add_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, int, int]:
+    if str(p.get("mode", "add")) == "weighted":
+        params = 1 * ctx.param_mult
+        return (params, params, 0)
+    return (0, 0, 0)
+
+
+def _add_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
+    return 0
+
+
+def _add_validate_config(
+    node_id: str, p: dict[str, Any], subgraph_id: str | None
+) -> list[dict[str, Any]]:
+    if str(p.get("mode", "add")) == "gated":
+        return [
+            {
+                "node_id": node_id,
+                "subgraph_id": subgraph_id,
+                "level": "error",
+                "message": "Add(mode='gated') is not implemented yet",
+            }
+        ]
+    return []
+
+
+def _mtp_infer_shape(
+    p: dict[str, Any], in_shapes: dict[str, TensorShape], ctx: ResourceContext
+) -> dict[str, TensorShape]:
+    v_size = int(p.get("vocab_size", ctx.vocab_size))
+    return {"aux": [SymbolicDim(axis="B"), SymbolicDim(axis="S"), v_size]}
+
+
+def _mtp_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, int, int]:
+    if ctx.has_embed:
+        return (0, 0, 0)
+    dim = int(p.get("dim", ctx.d_model))
+    v_size = int(p.get("vocab_size", ctx.vocab_size))
+    n_extra = int(p.get("num_extra_heads", 2))
+    params = n_extra * dim * v_size * ctx.param_mult
+    return (0, 0, params)
+
+
+def _mtp_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
+    dim = int(p.get("dim", ctx.d_model))
+    v_size = int(p.get("vocab_size", ctx.vocab_size))
+    n_extra = int(p.get("num_extra_heads", 2))
+    return int(round(2 * n_extra * dim * v_size * ctx.flops_mult * ctx.seq_scale * ctx.active_scale))
 
 
 NODE_REGISTRY: dict[NodeType, NodeSpec] = {
@@ -35,6 +204,9 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         outputs=("out",),
         default_params={"dim": "$d_model", "eps": 1e-6},
         milestone="M0",
+        infer_shape=_rmsnorm_infer_shape,
+        count_params=_rmsnorm_count_params,
+        estimate_flops=_rmsnorm_estimate_flops,
     ),
     "Attention": NodeSpec(
         node_type="Attention",
@@ -76,6 +248,9 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         outputs=("out",),
         default_params={"dim": "$d_model", "mult": 2.6667},
         milestone="M0",
+        infer_shape=_swiglu_infer_shape,
+        count_params=_swiglu_count_params,
+        estimate_flops=_swiglu_estimate_flops,
     ),
     "MoE": NodeSpec(
         node_type="MoE",
@@ -99,6 +274,14 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
             "quant": "fp16",
         },
         milestone="M0",
+        infer_shape=_linear_infer_shape,
+        count_params=_linear_count_params,
+        estimate_flops=_linear_estimate_flops,
+        validate_config=lambda nid, p, sg: (
+            [{"node_id": nid, "subgraph_id": sg, "level": "error", "message": "Linear in_dim/out_dim must be > 0"}]
+            if int(p.get("in_dim", 1)) <= 0 or int(p.get("out_dim", 1)) <= 0
+            else []
+        ),
     ),
     "Add": NodeSpec(
         node_type="Add",
@@ -107,6 +290,10 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         outputs=("out",),
         default_params={"mode": "add"},
         milestone="M0",
+        infer_shape=_add_infer_shape,
+        count_params=_add_count_params,
+        estimate_flops=_add_estimate_flops,
+        validate_config=_add_validate_config,
     ),
     "Repeat": NodeSpec(
         node_type="Repeat",
@@ -266,6 +453,9 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
             "weight": 0.0,
         },
         milestone="M0",
+        infer_shape=_mtp_infer_shape,
+        count_params=_mtp_count_params,
+        estimate_flops=_mtp_estimate_flops,
     ),
 }
 

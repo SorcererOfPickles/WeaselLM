@@ -345,6 +345,8 @@ class SwiGLU(nn.Module):
 class AddComb(nn.Module):
     def __init__(self, mode: str = "add") -> None:
         super().__init__()
+        if mode == "gated":
+            raise NotImplementedError("Add(mode='gated') is not implemented yet")
         self.mode = mode
         if mode == "weighted":
             self.alpha = nn.Parameter(torch.tensor(1.0))

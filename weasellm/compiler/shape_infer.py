@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from weasellm.compiler.dag import CompiledDAG
+from weasellm.registry.nodes import NODE_REGISTRY, ResourceContext
 from weasellm.schema import (
     ArchBlueprint,
     DimExpr,
@@ -94,6 +95,7 @@ def _infer_graph(
     eff_flops_mult = flops_mult if flops_mult > 1.0 else float(multiplier)
     seq_len = blueprint.global_config.max_seq_len
     vocab_size = blueprint.global_config.vocab_size
+    has_embed = any(n.type == "TokenEmbedding" for n in blueprint.graph.nodes)
 
     def _seq_scale(edge: tuple[EdgeDef, TensorShape] | None) -> float:
         if edge is not None and len(edge[1]) >= 2 and isinstance(edge[1][1], SymbolicDim):
@@ -107,7 +109,52 @@ def _infer_graph(
         p = node.params
         out_shapes: dict[str, TensorShape] = {}
 
-        if node.type == "TokenEmbedding":
+        if node.type in ("Linear", "RMSNorm", "Add", "SwiGLU", "MTP"):
+            spec = NODE_REGISTRY[node.type]
+            in_shapes_map: dict[str, TensorShape] = {}
+            for port in spec.inputs:
+                edge = incoming_by_target.get(f"{nid}:{port}")
+                if edge is not None:
+                    in_shapes_map[port] = edge[1]
+
+            if node.type == "Add":
+                edge_a = incoming_by_target.get(f"{nid}:a")
+                edge_b = incoming_by_target.get(f"{nid}:b")
+                if edge_a and edge_b and not _shapes_equal(edge_a[1], edge_b[1]):
+                    diagnostics.append(
+                        LintDiagnostic(
+                            node_id=nid,
+                            subgraph_id=subgraph_id,
+                            level="error",
+                            message=f"Add shape mismatch: {_format_shape(edge_a[1])} vs {_format_shape(edge_b[1])}",
+                        )
+                    )
+
+            s_scale = _seq_scale(incoming_by_target.get(f"{nid}:x"))
+            ctx = ResourceContext(
+                d_model=blueprint.global_config.d_model,
+                vocab_size=vocab_size,
+                seq_len=seq_len,
+                param_mult=param_mult,
+                flops_mult=eff_flops_mult,
+                seq_scale=s_scale,
+                active_scale=active_scale,
+                has_embed=has_embed,
+            )
+            if spec.validate_config is not None:
+                for diag in spec.validate_config(nid, p, subgraph_id):
+                    diagnostics.append(LintDiagnostic(**diag))
+            if spec.infer_shape is not None:
+                out_shapes = spec.infer_shape(p, in_shapes_map, ctx)
+            if spec.count_params is not None:
+                b_p, ab_p, eh_p = spec.count_params(p, ctx)
+                ledger.body_params += b_p
+                ledger.active_body_params += ab_p
+                ledger.embed_head_params += eh_p
+            if spec.estimate_flops is not None:
+                ledger.flops_per_token += spec.estimate_flops(p, ctx)
+
+        elif node.type == "TokenEmbedding":
             dim = int(p.get("dim", blueprint.global_config.d_model))
             v_size = int(p.get("vocab_size", vocab_size))
             in_edge = incoming_by_target.get(f"{nid}:ids")
