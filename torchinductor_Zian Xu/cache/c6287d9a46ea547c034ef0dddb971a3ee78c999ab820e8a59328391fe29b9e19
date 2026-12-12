@@ -1,0 +1,62 @@
+{
+    "system": {
+        "device": {
+            "name": "NVIDIA GeForce RTX 4070"
+        },
+        "version": {
+            "triton": "3.9.0f1bf883f951104e43b4e3f31346e604ae38eb497836e1163ae4201bf4ac73c81-7fb807f2ce7f4e13dacaacc611a8f4bff638a9337029f4e8d52984f2c0a1d388-d0e8456273e241aeffa92c07e01a0eae7d5f74dd4986116fe5ed521491133a34-23d635e690d670bf61798e1259674b78c0ed5ba222ab6a455f329f27a758fc2d-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855-541a803bb1598de325e3058e32e5f9e3cf59fd394f0c502ef3dd73ea10931f4c-0e9fd7799ed036067ac7b566dff55e0dd131f64ac86384012cdafa115012d90f-2c1486fc1521ccd2a8ace0f4a2ae2c277706284d136676987339153a5b9121e1-3aaa775f592533d06c13c99c23bd117430b1e7c732c2ae64c571d84d01ad2c39-e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855-2381bcda814d420ec2d4f2564a89334fb6d61c6a30e5337cd35edc719e5ae867-e9383da05c19d1e9bc83bd7001f460fa2aa7f6fff5db3481eabc5b62f4c2a5fd-69a207a3bd9ddde071404a555f8f27da3acd13ccb9efed1a5224975d932e4846-4f698c8b3bc25f6700558bf4be5324164f6a183357a881acd50308570ce190f6-5d15c5bebef8d7aa51b21fd187e5faa95eba4a213254355bc69e0648013599f7-30106ed84518c6ca7aca08e2c0ee188755f512cc0cb2d7da8914cc48c1ad6dcc-d1659583b645d39ac929b803dbb9af4c81446eccb5371fd9ee7636a8f1be5bed-27b2a5d1e8db008bacefe6019f63922bbd65926de90bb1b527ee597477d2f365-a610dc5c215589aab7a784e1c07acef3e16d53ef00f08de793899964956f4e2a-ebad24d351bb79b3068a60627c74372a07cb8cc9532ce106773402ad2515a2b4-0731cda9ecbdd902acab13604efda0f9dbeaf411bc42bdddff8454b69a62f54b-2c66ab6523cc7dcd8bdc3e68b8f8844657d7bd4fd0492774c9819b046b8f7674-f60c2bb2d8eebe1c191f4b8b819844414dd1bce243645635a094f9f92665a58e-de55055960d843e714290e7bcddd9a2ce64957c46fb8f915dbe621096a3c6e19-1a7ae2a0c3de32df60ffc18f21a20f8dcf8bf3bc8cb018bb269b540533868829-8d7592ed77ab6dd494a07c9a34621036dd5a16a0f61904ed5f10ee9598cae1c8-9dc7303392f1744a56913ef6f5434b24ac87a6bdcd4087c2b300d7091a64b609-7760016be2a35e299f922665fd965219cf474403c937bdad7ffd0928a4aeb109",
+            "cuda": "12.6"
+        },
+        "hash": "c6287d9a46ea547c034ef0dddb971a3ee78c999ab820e8a59328391fe29b9e19"
+    },
+    "cache": {
+        "base mm time: ((torch.Size([1024, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1024, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.16687999665737152,
+        "((torch.Size([1024, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1024, 1), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([2731, 1024]), (1, 2731), torch.bfloat16), (torch.Size([1024, 1024]), (1024, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.13913600146770477,
+        "((torch.Size([2731, 1024]), (1, 2731), torch.bfloat16), (torch.Size([1024, 1024]), (1024, 1), torch.bfloat16), 'exclude_pad:False', 'exclude_pad:True', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([1024, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (2731, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.158720001578331,
+        "((torch.Size([1024, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (2731, 1), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([1024, 1024]), (1, 1024), torch.bfloat16), (torch.Size([1024, 2731]), (2731, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.14124800264835358,
+        "((torch.Size([1024, 1024]), (1, 1024), torch.bfloat16), (torch.Size([1024, 2731]), (2731, 1), torch.bfloat16), 'exclude_pad:False', 'exclude_pad:True', <OpOverloadPacket(op='aten.mm')>, None, None)": true,
+        "base mm time: ((torch.Size([1024, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1, 2731), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.16076800227165222,
+        "((torch.Size([1024, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1, 2731), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([1024, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (1, 1024), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.15667200088500977,
+        "((torch.Size([1024, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (1, 1024), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([128, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1024, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.043007999658584595,
+        "((torch.Size([128, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1024, 1), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([2731, 128]), (1, 2731), torch.bfloat16), (torch.Size([128, 1024]), (1024, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.04710400104522705,
+        "((torch.Size([2731, 128]), (1, 2731), torch.bfloat16), (torch.Size([128, 1024]), (1024, 1), torch.bfloat16), 'exclude_pad:False', 'exclude_pad:True', <OpOverloadPacket(op='aten.mm')>, None, None)": true,
+        "base mm time: ((torch.Size([128, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (2731, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.043007999658584595,
+        "((torch.Size([128, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (2731, 1), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([1024, 128]), (1, 1024), torch.bfloat16), (torch.Size([128, 2731]), (2731, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.03481600061058998,
+        "((torch.Size([1024, 128]), (1, 1024), torch.bfloat16), (torch.Size([128, 2731]), (2731, 1), torch.bfloat16), 'exclude_pad:False', 'exclude_pad:True', <OpOverloadPacket(op='aten.mm')>, None, None)": true,
+        "base mm time: ((torch.Size([32, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1024, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.03891199827194214,
+        "((torch.Size([32, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1024, 1), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([2731, 32]), (1, 2731), torch.bfloat16), (torch.Size([32, 1024]), (1024, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.01945599913597107,
+        "((torch.Size([2731, 32]), (1, 2731), torch.bfloat16), (torch.Size([32, 1024]), (1024, 1), torch.bfloat16), 'exclude_pad:False', 'exclude_pad:True', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([32, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (2731, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.03993599861860275,
+        "((torch.Size([32, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (2731, 1), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([1024, 32]), (1, 1024), torch.bfloat16), (torch.Size([32, 2731]), (2731, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.02457600086927414,
+        "((torch.Size([1024, 32]), (1, 1024), torch.bfloat16), (torch.Size([32, 2731]), (2731, 1), torch.bfloat16), 'exclude_pad:False', 'exclude_pad:True', <OpOverloadPacket(op='aten.mm')>, None, None)": true,
+        "base mm time: ((torch.Size([32, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1, 2731), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.030719999223947525,
+        "((torch.Size([32, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1, 2731), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([32, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (1, 1024), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.03379200026392937,
+        "((torch.Size([32, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (1, 1024), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([128, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1, 2731), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.04403200000524521,
+        "((torch.Size([128, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1, 2731), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([128, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (1, 1024), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.04198399931192398,
+        "((torch.Size([128, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (1, 1024), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([256, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1024, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.062463998794555664,
+        "((torch.Size([256, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1024, 1), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([2731, 256]), (1, 2731), torch.bfloat16), (torch.Size([256, 1024]), (1024, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.06963200122117996,
+        "((torch.Size([2731, 256]), (1, 2731), torch.bfloat16), (torch.Size([256, 1024]), (1024, 1), torch.bfloat16), 'exclude_pad:False', 'exclude_pad:True', <OpOverloadPacket(op='aten.mm')>, None, None)": true,
+        "base mm time: ((torch.Size([256, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (2731, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.062463998794555664,
+        "((torch.Size([256, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (2731, 1), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([1024, 256]), (1, 1024), torch.bfloat16), (torch.Size([256, 2731]), (2731, 1), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.05734400078654289,
+        "((torch.Size([1024, 256]), (1, 1024), torch.bfloat16), (torch.Size([256, 2731]), (2731, 1), torch.bfloat16), 'exclude_pad:False', 'exclude_pad:True', <OpOverloadPacket(op='aten.mm')>, None, None)": true,
+        "base mm time: ((torch.Size([256, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1, 2731), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.06348799914121628,
+        "((torch.Size([256, 2731]), (2731, 1), torch.bfloat16), (torch.Size([2731, 1024]), (1, 2731), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false,
+        "base mm time: ((torch.Size([256, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (1, 1024), torch.bfloat16), None, None, <OpOverloadPacket(op='aten.mm')>, None, None)": 0.05734400078654289,
+        "((torch.Size([256, 1024]), (1024, 1), torch.bfloat16), (torch.Size([1024, 2731]), (1, 1024), torch.bfloat16), 'exclude_pad:True', 'exclude_pad:False', <OpOverloadPacket(op='aten.mm')>, None, None)": false
+    }
+}
