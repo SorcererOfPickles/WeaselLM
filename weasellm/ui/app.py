@@ -102,6 +102,46 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     with dpg.child_window(tag="ledger_container", height=285):
                         dpg.bind_item_theme("ledger_container", get_compact_panel_theme())
                     with dpg.child_window(tag="plot_container", height=160):
+                        with dpg.collapsing_header(label="Wind Tunnel Settings", tag="wt_settings_header", default_open=False):
+                            dpg.add_checkbox(
+                                label="Synthetic (Smoke Test)",
+                                default_value=state.wt_synthetic,
+                                callback=lambda _s, a: setattr(state, "wt_synthetic", bool(a)),
+                            )
+                            dpg.add_input_text(
+                                label="Dataset",
+                                default_value=state.wt_dataset,
+                                callback=lambda _s, a: setattr(state, "wt_dataset", str(a)),
+                            )
+                            dpg.add_input_text(
+                                label="Dataset File",
+                                default_value=state.wt_dataset_file,
+                                callback=lambda _s, a: setattr(state, "wt_dataset_file", str(a)),
+                            )
+                            dpg.add_input_text(
+                                label="Tokenizer",
+                                default_value=state.wt_tokenizer,
+                                callback=lambda _s, a: setattr(state, "wt_tokenizer", str(a)),
+                            )
+                            dpg.add_input_int(
+                                label="Max Tokens",
+                                default_value=state.wt_max_tokens,
+                                min_value=128,
+                                min_clamped=True,
+                                callback=lambda _s, a: setattr(state, "wt_max_tokens", int(a)),
+                            )
+                            dpg.add_input_int(
+                                label="Seq Len",
+                                default_value=state.wt_seq_len,
+                                min_value=16,
+                                min_clamped=True,
+                                callback=lambda _s, a: setattr(state, "wt_seq_len", int(a)),
+                            )
+                            dpg.add_input_text(
+                                label="Seeds",
+                                default_value=state.wt_seeds,
+                                callback=lambda _s, a: setattr(state, "wt_seeds", str(a)),
+                            )
                         with dpg.plot(label=t("panel.plot"), tag="wt_plot", height=-1, width=-1):
                             dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast)
                             dpg.add_plot_axis(dpg.mvXAxis, label="", tag="wt_x_axis")

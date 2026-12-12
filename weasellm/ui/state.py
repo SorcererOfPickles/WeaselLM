@@ -47,6 +47,13 @@ class AppState:
         self.bench_start_time: float = 0.0
         self.bench_total_steps: int = 16
         self.bench_eta_text: str = ""
+        self.wt_synthetic: bool = True
+        self.wt_dataset: str = "roneneldan/TinyStories"
+        self.wt_dataset_file: str = ""
+        self.wt_tokenizer: str = ""
+        self.wt_max_tokens: int = 4096
+        self.wt_seq_len: int = 128
+        self.wt_seeds: str = "42,43"
         self.last_dry_run_ok: bool = False
         self.project_path: Path | None = None
         self.dirty: bool = False
@@ -577,28 +584,38 @@ class AppState:
             log_path.unlink()
         self.bench_log_path = log_path
         self.bench_start_time = time.perf_counter()
-        self.bench_total_steps = 16  # 2 seeds * (4096 // (4 * 128))
-        self.bench_eta_text = "[Smoke Test] 风洞启动中，预计约 5-15 秒..."
+        seeds_list = [s.strip() for s in self.wt_seeds.split(",") if s.strip()] or ["42", "43"]
+        steps_per_seed = max(1, int(self.wt_max_tokens) // (4 * max(1, int(self.wt_seq_len))))
+        self.bench_total_steps = len(seeds_list) * steps_per_seed
+        self.bench_eta_text = "[Smoke Test] 风洞启动中，预计约 5-15 秒..." if self.wt_synthetic else "风洞启动中..."
         self.proxy_steps.clear()
         self.proxy_losses.clear()
         self.base_steps.clear()
         self.base_losses.clear()
+        cmd = [
+            sys.executable,
+            "bench.py",
+            "--seeds",
+            self.wt_seeds or "42,43",
+            "--max_tokens",
+            str(int(self.wt_max_tokens)),
+            "--seq_len",
+            str(int(self.wt_seq_len)),
+            "--batch_size",
+            "4",
+            "--log_jsonl",
+            str(log_path),
+        ]
+        if self.wt_synthetic:
+            cmd.append("--synthetic")
+        if self.wt_dataset.strip():
+            cmd.extend(["--dataset", self.wt_dataset.strip()])
+        if self.wt_dataset_file.strip():
+            cmd.extend(["--dataset_file", self.wt_dataset_file.strip()])
+        if self.wt_tokenizer.strip():
+            cmd.extend(["--tokenizer", self.wt_tokenizer.strip()])
         self.bench_proc = subprocess.Popen(
-            [
-                sys.executable,
-                "bench.py",
-                "--synthetic",
-                "--seeds",
-                "42,43",
-                "--max_tokens",
-                "4096",
-                "--seq_len",
-                "128",
-                "--batch_size",
-                "4",
-                "--log_jsonl",
-                str(log_path),
-            ],
+            cmd,
             cwd=str(wt_dir),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

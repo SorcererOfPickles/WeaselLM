@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import statistics
@@ -68,6 +69,12 @@ def _set_seed(seed: int) -> None:
 
 
 def _build_tokenizer(vocab_size: int, tokenizer_name: str | None):
+    def _validate_ids(ids: list[int]) -> list[int]:
+        for tid in ids:
+            if not (0 <= tid < vocab_size):
+                raise ValueError(f"Token ID {tid} out of range [0, {vocab_size}).")
+        return ids
+
     if tokenizer_name:
         try:
             from transformers import AutoTokenizer  # type: ignore
@@ -76,23 +83,43 @@ def _build_tokenizer(vocab_size: int, tokenizer_name: str | None):
         tok = AutoTokenizer.from_pretrained(tokenizer_name)
         tok_vocab = int(getattr(tok, "vocab_size", len(tok)))
         if tok_vocab > vocab_size:
-            raise RuntimeError(f"Tokenizer {tokenizer_name!r} vocab_size ({tok_vocab}) exceeds model vocab_size ({vocab_size}).")
+            raise ValueError(f"Tokenizer {tokenizer_name!r} vocab_size ({tok_vocab}) exceeds model vocab_size ({vocab_size}).")
         eos_id = int(tok.eos_token_id) if tok.eos_token_id is not None else 0
-        return lambda text: tok.encode(text, add_special_tokens=False), eos_id
+        if not (0 <= eos_id < vocab_size):
+            raise ValueError(f"Tokenizer {tokenizer_name!r} eos_token_id ({eos_id}) out of range [0, {vocab_size}).")
+        return lambda text: _validate_ids(tok.encode(text, add_special_tokens=False)), eos_id
 
     try:
         import tiktoken  # type: ignore
 
         enc = tiktoken.get_encoding("gpt2")
         if enc.n_vocab > vocab_size:
-            raise RuntimeError(f"tiktoken 'gpt2' vocab_size ({enc.n_vocab}) exceeds model vocab_size ({vocab_size}).")
-        return lambda text: enc.encode_ordinary(text), int(enc.eot_token)
+            raise ValueError(f"tiktoken 'gpt2' vocab_size ({enc.n_vocab}) exceeds model vocab_size ({vocab_size}).")
+        eos_id = int(enc.eot_token)
+        if not (0 <= eos_id < vocab_size):
+            raise ValueError(f"tiktoken 'gpt2' eot_token ({eos_id}) out of range [0, {vocab_size}).")
+        return lambda text: _validate_ids(enc.encode_ordinary(text)), eos_id
     except ImportError:
         pass
 
     if vocab_size < 256:
-        raise RuntimeError(f"UTF-8 byte fallback requires vocab_size >= 256, got {vocab_size}.")
-    return lambda text: list(text.encode("utf-8")), 0
+        raise ValueError(f"UTF-8 byte fallback requires vocab_size >= 256, got {vocab_size}.")
+    return lambda text: _validate_ids(list(text.encode("utf-8"))), 0
+
+
+def _iter_local_corpus(dataset_file: Path):
+    suffix = dataset_file.suffix.lower()
+    with dataset_file.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            if suffix == ".jsonl":
+                line = line.strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                yield {"text": obj.get("text", "")}
+            else:
+                if line:
+                    yield {"text": line}
 
 
 def _build_batches(
@@ -104,6 +131,9 @@ def _build_batches(
     val_steps: int,
     synthetic: bool,
     tokenizer_name: str | None = None,
+    dataset_name: str = "roneneldan/TinyStories",
+    dataset_file: Path | None = None,
+    dataset_revision: str | None = None,
 ) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
     if synthetic:
         data_rng = torch.Generator().manual_seed(seed + 1000)
@@ -118,17 +148,21 @@ def _build_batches(
         ]
         return train_batches, val_batches
 
-    try:
-        from datasets import load_dataset  # type: ignore
-    except Exception as exc:
-        raise RuntimeError(f"Failed to import datasets.load_dataset in non-synthetic mode: {exc}") from exc
-
     encode_fn, eos_id = _build_tokenizer(vocab_size, tokenizer_name)
 
-    try:
-        ds = load_dataset("roneneldan/TinyStories", split="train", streaming=True)
-    except Exception as exc:
-        raise RuntimeError(f"Failed to load dataset 'roneneldan/TinyStories': {exc}") from exc
+    if dataset_file is not None:
+        if not dataset_file.exists():
+            raise FileNotFoundError(f"Dataset file not found: {dataset_file}")
+        ds = _iter_local_corpus(dataset_file)
+    else:
+        try:
+            from datasets import load_dataset  # type: ignore
+        except Exception as exc:
+            raise RuntimeError(f"Failed to import datasets.load_dataset in non-synthetic mode: {exc}") from exc
+        try:
+            ds = load_dataset(dataset_name, split="train", streaming=True, revision=dataset_revision)
+        except Exception as exc:
+            raise RuntimeError(f"Failed to load dataset {dataset_name!r}: {exc}") from exc
 
     tokens_per_step = batch_size * seq_len
     train_buf: list[int] = []
@@ -168,18 +202,67 @@ def _extract_ce_loss(out, fallback_loss: torch.Tensor) -> float:
     return float(fallback_loss.item())
 
 
+def _extract_aux_loss(out, total_loss: torch.Tensor, ce_loss: float) -> float:
+    if isinstance(out, tuple) and len(out) > 2 and isinstance(out[2], dict) and "aux_loss" in out[2]:
+        return float(out[2]["aux_loss"].item())
+    return max(0.0, float(total_loss.item()) - ce_loss)
+
+
 def evaluate_model(model: nn.Module, val_batches: list[torch.Tensor], device: torch.device) -> tuple[float, float]:
     model.eval()
-    total_loss = 0.0
-    with torch.no_grad():
-        for batch in val_batches:
-            b = batch.to(device)
-            out = model(b, labels=b)
-            loss = out[1] if isinstance(out, tuple) else out.sum()
-            total_loss += _extract_ce_loss(out, loss)
-    val_loss = total_loss / max(1, len(val_batches))
-    val_ppl = math.exp(min(20.0, val_loss))
-    return val_loss, val_ppl
+    total_ce_loss = 0.0
+    total_valid_tokens = 0
+
+    mod_modules = [m for m in model.modules() if type(m).__name__ == "MoDWrapper"]
+    mod_active_counts = [0, 0]
+    hooks = []
+    if mod_modules:
+        def _mod_hook(mod, inputs):
+            if not inputs:
+                return
+            x = inputs[0]
+            if hasattr(mod, "router") and hasattr(mod, "ema_threshold"):
+                with torch.no_grad():
+                    score = torch.sigmoid(mod.router(x)).squeeze(-1)
+                    mask = score >= mod.ema_threshold
+                    mod_active_counts[0] += int(mask.sum().item())
+                    mod_active_counts[1] += int(mask.numel())
+
+        for m in mod_modules:
+            hooks.append(m.register_forward_pre_hook(_mod_hook))
+
+    try:
+        with torch.no_grad():
+            for batch in val_batches:
+                b = batch.to(device)
+                out = model(b, labels=b)
+                logits = out[0] if isinstance(out, tuple) else out
+                shift_logits = logits[:, :-1, :].contiguous()
+                shift_labels = b[:, 1:].contiguous()
+                valid_tokens = int((shift_labels != -100).sum().item())
+                if valid_tokens > 0:
+                    ce_sum = F.cross_entropy(
+                        shift_logits.view(-1, shift_logits.size(-1)),
+                        shift_labels.view(-1),
+                        ignore_index=-100,
+                        reduction="sum",
+                    )
+                    total_ce_loss += float(ce_sum.item())
+                    total_valid_tokens += valid_tokens
+    finally:
+        for h in hooks:
+            h.remove()
+
+    val_ce_loss = total_ce_loss / max(1, total_valid_tokens)
+    val_ppl = math.exp(min(20.0, val_ce_loss))
+    if mod_modules:
+        mod_routing_mode = "ema_threshold"
+        mod_active_rate = f"{(mod_active_counts[0] / max(1, mod_active_counts[1])):.4f}"
+    else:
+        mod_routing_mode = "N/A"
+        mod_active_rate = "N/A"
+    print(f"mod_routing_mode={mod_routing_mode} mod_active_rate={mod_active_rate}")
+    return val_ce_loss, val_ppl
 
 
 def train_one_run(
@@ -198,9 +281,12 @@ def train_one_run(
 
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
+        torch.cuda.synchronize(device)
 
     t0 = time.perf_counter()
-    last_loss = 0.0
+    last_ce_loss = 0.0
+    last_aux_loss = 0.0
+    last_total_loss = 0.0
     effective_tokens = 0
     for step, batch in enumerate(train_batches, start=1):
         b = batch.to(device)
@@ -211,20 +297,36 @@ def train_one_run(
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
-        # Report pure cross-entropy so MTP / MoE auxiliary objectives stay comparable.
-        last_loss = _extract_ce_loss(out, loss)
+        # Report pure cross-entropy, aux_loss, and total_loss separately.
+        last_total_loss = float(loss.item())
+        last_ce_loss = _extract_ce_loss(out, loss)
+        last_aux_loss = _extract_aux_loss(out, loss, last_ce_loss)
 
         if log_file is not None:
-            rec = {"model": name, "seed": seed, "step": step, "tokens": effective_tokens, "loss": last_loss}
+            rec = {
+                "model": name,
+                "seed": seed,
+                "step": step,
+                "tokens": effective_tokens,
+                "loss": last_ce_loss,
+                "train_ce_loss": last_ce_loss,
+                "train_aux_loss": last_aux_loss,
+                "train_total_loss": last_total_loss,
+            }
             with log_file.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec) + "\n")
 
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
     elapsed_s = max(1e-6, time.perf_counter() - t0)
     tokens_per_sec = effective_tokens / elapsed_s
     peak_vram_mb = (torch.cuda.max_memory_allocated(device) / (1024**2)) if device.type == "cuda" else 0.0
     val_loss, val_ppl = evaluate_model(model, val_batches, device)
     return {
-        "train_loss": last_loss,
+        "train_loss": last_ce_loss,
+        "train_ce_loss": last_ce_loss,
+        "train_aux_loss": last_aux_loss,
+        "train_total_loss": last_total_loss,
         "val_loss": val_loss,
         "val_ppl": val_ppl,
         "effective_tokens": float(effective_tokens),
@@ -253,6 +355,9 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=3e-4, help="AdamW learning rate")
     parser.add_argument("--synthetic", action="store_true", help="Use synthetic token stream (offline/fast)")
     parser.add_argument("--tokenizer", type=str, default=None, help="Optional HuggingFace AutoTokenizer name/path")
+    parser.add_argument("--dataset", type=str, default="roneneldan/TinyStories", help="HuggingFace dataset name")
+    parser.add_argument("--dataset_file", type=Path, default=None, help="Optional local .txt or .jsonl corpus path")
+    parser.add_argument("--dataset_revision", type=str, default=None, help="Optional HuggingFace dataset revision")
     parser.add_argument("--log_jsonl", type=Path, default=None, help="Optional JSONL log path")
     args = parser.parse_args()
 
@@ -289,7 +394,12 @@ def main() -> None:
             val_steps=val_steps,
             synthetic=args.synthetic,
             tokenizer_name=args.tokenizer,
+            dataset_name=args.dataset,
+            dataset_file=args.dataset_file,
+            dataset_revision=args.dataset_revision,
         )
+        val_hash = hashlib.sha256(b"".join(b.cpu().numpy().tobytes() for b in val_batches)).hexdigest()[:16]
+        print(f"seed={seed} val_hash={val_hash}")
 
         _set_seed(seed)
         proxy_model = WeaselLMModel()
