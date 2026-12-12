@@ -21,7 +21,10 @@ from weasellm.ui.theme import (
     get_compact_log_theme,
     get_compact_panel_theme,
     get_danger_red_button_theme,
+    get_plot_series_theme,
     get_primary_button_theme,
+    get_tokens,
+    set_active_theme,
 )
 from weasellm.ui.tutorial import TUTORIAL_STEPS, render_tutorial_banner
 
@@ -79,7 +82,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             with dpg.menu(label=t("menu.language"), tag="menu_language"):
                 dpg.add_menu_item(label="简体中文", callback=lambda: _set_lang("zh"))
                 dpg.add_menu_item(label="English", callback=lambda: _set_lang("en"))
-            dpg.add_spacer(tag="toolbar_spacer", width=790)
+            with dpg.menu(label="Theme / 主题", tag="menu_theme"):
+                dpg.add_menu_item(label="Amber Laboratory", callback=lambda: _set_theme("amber"))
+                dpg.add_menu_item(label="Classic Slate", callback=lambda: _set_theme("slate"))
+            dpg.add_spacer(tag="toolbar_spacer", width=700)
             btn_wt = dpg.add_button(label=t("action.wind_tunnel"), tag="btn_wind_tunnel", callback=lambda: _toggle_wind_tunnel())
             dpg.bind_item_theme(btn_wt, get_primary_button_theme())
             dpg.add_button(label=t("action.export_code"), tag="btn_dry_run", callback=lambda: _run_dry_run())
@@ -150,11 +156,13 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                             with dpg.plot_axis(dpg.mvYAxis, label="", tag="wt_y_axis"):
                                 dpg.add_line_series([], [], label=t("panel.series_proxy"), tag="wt_proxy_series")
                                 dpg.add_line_series([], [], label=t("panel.series_base"), tag="wt_base_series")
+                        dpg.bind_item_theme("wt_proxy_series", get_plot_series_theme(primary=True))
+                        dpg.bind_item_theme("wt_base_series", get_plot_series_theme(primary=False))
                         dpg.set_axis_limits("wt_x_axis", 0.0, 20.0)
                         dpg.set_axis_limits("wt_y_axis", 0.0, 9.0)
                     with dpg.child_window(tag="log_container", height=-1):
                         dpg.bind_item_theme("log_container", get_compact_log_theme())
-                        dpg.add_text(t("panel.log"), tag="log_title", color=(150, 210, 255))
+                        dpg.add_text(t("panel.log"), tag="log_title", color=get_tokens()["accent"])
                         dpg.add_text(state.last_log, tag="log_text", wrap=360)
 
     def _select_layer(l_idx: int) -> None:
@@ -303,12 +311,21 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.configure_item("wt_x_axis", label="")
         if dpg.does_item_exist("wt_y_axis"):
             dpg.configure_item("wt_y_axis", label="")
+        tok = get_tokens()
         if dpg.does_item_exist("wt_proxy_series"):
             dpg.configure_item("wt_proxy_series", label=t("panel.series_proxy"))
+            dpg.bind_item_theme("wt_proxy_series", get_plot_series_theme(primary=True))
         if dpg.does_item_exist("wt_base_series"):
             dpg.configure_item("wt_base_series", label=t("panel.series_base"))
+            dpg.bind_item_theme("wt_base_series", get_plot_series_theme(primary=False))
         if dpg.does_item_exist("log_title"):
             dpg.set_value("log_title", t("panel.log"))
+            dpg.configure_item("log_title", color=tok["accent"])
+        if dpg.does_item_exist("btn_wind_tunnel"):
+            dpg.bind_item_theme(
+                "btn_wind_tunnel",
+                get_danger_red_button_theme() if state.bench_proc is not None else get_primary_button_theme(),
+            )
 
         dpg.delete_item("graph_tabs_bar", children_only=True)
         # Breadcrumb bar
@@ -321,7 +338,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         last_crumb = len(state.nav_stack) - 1
         for idx, (lvl, lbl) in enumerate(state.nav_stack):
             if idx > 0:
-                dpg.add_text(">", parent="graph_tabs_bar", color=(120, 136, 160))
+                dpg.add_text(">", parent="graph_tabs_bar", color=tok["text_secondary"])
             if lvl == "L0":
                 disp_lbl = t("crumb.overview")
             elif state.plain_mode or is_en():
@@ -330,7 +347,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 disp_lbl = "L3 张量图" if lvl == "L3" else lbl
             if idx == last_crumb:
                 # Current page: plain label, so it does not read as clickable.
-                dpg.add_text(disp_lbl, parent="graph_tabs_bar", color=(240, 244, 252))
+                dpg.add_text(disp_lbl, parent="graph_tabs_bar", color=tok["text_primary"])
             else:
                 crumb_btn = dpg.add_button(label=disp_lbl, parent="graph_tabs_bar", user_data=idx, callback=lambda s, a, u: _jump_crumb(u))
                 dpg.bind_item_theme(crumb_btn, get_accent_button_theme())
@@ -528,6 +545,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _set_lang(code: str) -> None:
         set_lang(code)
         state.lang = code if code == "en" else "zh"
+        _refresh_all()
+
+    def _set_theme(name: str) -> None:
+        set_active_theme(name)
+        apply_global_theme()
         _refresh_all()
 
     def _toggle_tutorial() -> None:

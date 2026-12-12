@@ -10,7 +10,13 @@ from weasellm.registry.nodes import NODE_REGISTRY, resolve_node_ports
 from weasellm.schema import ArchBlueprint, NodeType, SymbolicDim, TensorShape
 from weasellm.ui.i18n import is_en
 from weasellm.ui.state import AppState
-from weasellm.ui.theme import get_accent_button_theme, get_node_theme, get_soft_grid_theme
+from weasellm.ui.theme import (
+    get_accent_button_theme,
+    get_active_theme,
+    get_node_theme,
+    get_soft_grid_theme,
+    get_tokens,
+)
 
 _LIVE_EDITOR_ID: int | str | None = None
 _LIVE_NODE_TAGS: dict[str, tuple[int | str, float]] = {}
@@ -190,11 +196,14 @@ def render_node_canvas(
             if on_graph_change is not None:
                 on_graph_change()
 
+    tok = get_tokens()
+    is_amber = get_active_theme() == "amber"
+
     if graph_key != "root":
         dpg.add_text(
             "拖拽端口连线 · 滚轮缩放 · 右键打开菜单 · 按 U 返回上一级",
             parent=parent_tag,
-            color=(186, 198, 216),
+            color=tok["text_secondary"],
         )
 
     # The built-in minimap overlays the bottom-right of the canvas and covers
@@ -263,10 +272,16 @@ def render_node_canvas(
                 else:
                     label = plain if (plain_mode or is_en()) else f"{plain} ({node.type})"
 
+            if is_amber:
+                label = f"[{idx + 1:02d}] {label}"
+
+            wb = node.params.get("weight_binding")
+            is_shared_weight = isinstance(wb, dict) and wb.get("mode", "unique") != "unique"
+
             with dpg.node(label=label, pos=[int(nx * zoom), int(ny * zoom)]) as nid_tag:
                 _LIVE_NODE_TAGS[node.id] = (nid_tag, zoom)
                 _LIVE_TAG_TO_NODE_ID[nid_tag] = node.id
-                dpg.bind_item_theme(nid_tag, get_node_theme(node.type))
+                dpg.bind_item_theme(nid_tag, get_node_theme(node.type, shared_weight=is_shared_weight))
                 if on_jump_subgraph is not None:
                     if node.type == "Repeat":
                         sg_target = str(node.params.get("subgraph", ""))
@@ -285,7 +300,7 @@ def render_node_canvas(
                         desc = "共享同一组参数反复思考" if node.params.get("share_weights", False) else "双击可查看内部结构"
                     if desc:
                         with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Static):
-                            dpg.add_text(desc, color=(188, 196, 210))
+                            dpg.add_text(desc, color=tok["text_secondary"])
 
                 for p in in_p:
                     with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Input) as aid:
@@ -297,7 +312,7 @@ def render_node_canvas(
                     p_disp = _plain_port(p, plain_mode)
                     txt = p_disp + (f"  {shp}" if shp else "")
                     with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Output) as aid:
-                        dpg.add_text(txt, color=(170, 225, 255) if shp else (220, 220, 220))
+                        dpg.add_text(txt, color=tok["accent"] if shp else tok["text_primary"])
                         attr_tags[f"{node.id}:{p}"] = aid
                         tag_to_port[aid] = f"{node.id}:{p}"
 
