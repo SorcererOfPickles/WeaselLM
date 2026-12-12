@@ -207,6 +207,7 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         infer_shape=_rmsnorm_infer_shape,
         count_params=_rmsnorm_count_params,
         estimate_flops=_rmsnorm_estimate_flops,
+        validate_config=lambda nid, p, sg: [],
     ),
     "Attention": NodeSpec(
         node_type="Attention",
@@ -251,6 +252,7 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         infer_shape=_swiglu_infer_shape,
         count_params=_swiglu_count_params,
         estimate_flops=_swiglu_estimate_flops,
+        validate_config=lambda nid, p, sg: [],
     ),
     "MoE": NodeSpec(
         node_type="MoE",
@@ -456,6 +458,7 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         infer_shape=_mtp_infer_shape,
         count_params=_mtp_count_params,
         estimate_flops=_mtp_estimate_flops,
+        validate_config=lambda nid, p, sg: [],
     ),
 }
 
