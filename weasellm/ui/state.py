@@ -15,7 +15,9 @@ from weasellm.presets import (
     build_llama_preset,
     build_looped_preset,
     build_moe_preset,
+    build_photon_mod_loop_preset,
     build_photon_preset,
+    build_selectively_tied_preset,
     build_yoco_preset,
 )
 from weasellm.registry.nodes import NODE_REGISTRY
@@ -69,6 +71,8 @@ class AppState:
             "looped": build_looped_preset,
             "moe": build_moe_preset,
             "photon": build_photon_preset,
+            "photon_mod_loop": build_photon_mod_loop_preset,
+            "selectively_tied": build_selectively_tied_preset,
             "yoco": build_yoco_preset,
         }
         if name in presets:

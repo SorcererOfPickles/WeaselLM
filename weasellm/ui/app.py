@@ -60,6 +60,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 dpg.add_menu_item(label=t("preset.looped"), callback=lambda: _switch_preset("looped"))
                 dpg.add_menu_item(label=t("preset.moe"), callback=lambda: _switch_preset("moe"))
                 dpg.add_menu_item(label=t("preset.yoco"), callback=lambda: _switch_preset("yoco"))
+                dpg.add_menu_item(label=t("preset.selectively_tied"), callback=lambda: _switch_preset("selectively_tied"))
+                dpg.add_menu_item(label=t("preset.photon_mod_loop"), callback=lambda: _switch_preset("photon_mod_loop"))
                 dpg.add_separator()
                 dpg.add_menu_item(label=t("preset.blank"), callback=lambda: _new_blank())
             with dpg.menu(label=t("menu.edit"), tag="menu_edit"):

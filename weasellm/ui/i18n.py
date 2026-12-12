@@ -22,6 +22,8 @@ _TABLE: dict[str, tuple[str, str]] = {
     "preset.looped": ("Looped（权重共享循环）", "Looped (shared weights)"),
     "preset.moe": ("MoE（多专家分工）", "MoE (mixture of experts)"),
     "preset.yoco": ("YOCO（跨层 KV 共享）", "YOCO (shared KV)"),
+    "preset.selectively_tied": ("Selectively Tied（选择性权重共享）", "Selectively Tied (FFN shared)"),
+    "preset.photon_mod_loop": ("PHOTON MoD Loop（分层+MoD+循环FFN）", "PHOTON MoD Loop"),
     "preset.blank": ("从零新建空白模型", "Start from blank"),
     # edit
     "edit.undo": ("撤销 (Ctrl+Z)", "Undo (Ctrl+Z)"),

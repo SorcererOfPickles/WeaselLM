@@ -1320,8 +1320,8 @@ def _emit_weight_binding_lines(
                 tgt_snid = _safe_ident(bt.target_ref[1]) if bt.target_ref else snid
                 lines.extend(
                     _emit_param_tie_stmts(
-                        f"_rep_{rnid}_i.{snid}",
-                        f"_rep_{rnid}_0.{tgt_snid}",
+                        f"getattr(_rep_{rnid}_i.{snid}, 'inner', _rep_{rnid}_i.{snid})",
+                        f"getattr(_rep_{rnid}_0.{tgt_snid}, 'inner', _rep_{rnid}_0.{tgt_snid})",
                         sn.type,
                         indent="            ",
                     )

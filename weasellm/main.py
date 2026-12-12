@@ -29,11 +29,13 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
     res_full = resolve_blueprint(blueprint, proxy=False)
     dag_full = analyze_dag(res_full.blueprint)
     errors = [d for d in dag_full.diagnostics if d.level == "error"]
-    if errors:
-        raise ValueError(
-            "Cannot export an invalid blueprint:\n"
-            + "\n".join(f"- {d.message}" for d in errors)
-        )
+    from weasellm.compiler.weight_binding import resolve_weight_bindings
+
+    wb_plan = resolve_weight_bindings(res_full.blueprint)
+    wb_errors = [d for d in wb_plan.diagnostics if d.level == "error"]
+    if errors or wb_errors:
+        msgs = [f"- {d.message}" for d in errors + wb_errors]
+        raise ValueError("Cannot export an invalid blueprint:\n" + "\n".join(msgs))
     inf_full = infer_shapes_and_ledger(res_full.blueprint, dag_full)
     art_full = generate_pytorch(res_full.blueprint, dag_full)
 
