@@ -1,0 +1,148 @@
+"""Real-viewport geometry check for the in-app file browser.
+
+The pytest suite runs headlessly (no viewport, no frames) and checks the deterministic
+layout plan.  This script closes the loop with an actual DearPyGui viewport: it builds
+the dialog, resizes it to three sizes, renders frames, and asserts from the *real*
+widget rectangles that the fixed bottom bar stays inside the window rectangle.
+
+It also simulates 100/125/150/175/200 % DPI by changing the global font scale and
+checks every size at every scale.
+
+Run::
+
+    python scripts/verify_file_browser_layout.py
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import dearpygui.dearpygui as dpg
+
+# Make the script runnable from a source checkout without installing the package.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from weasellm.ui.file_browser import FileBrowserDialog  # noqa: E402
+
+SIZES = ((760, 520), (1000, 700), (1280, 860))
+SCALES = (1.0, 1.25, 1.5, 1.75, 2.0)
+
+
+def _viewport_size() -> tuple[int, int]:
+    """Honor ``WEASELLM_VIEWPORT=1680x1000`` like the studio does."""
+    raw = os.environ.get("WEASELLM_VIEWPORT", "")
+    match = raw.lower().replace(" ", "").split("x")
+    if len(match) == 2:
+        try:
+            width, height = int(match[0]), int(match[1])
+            if width >= 480 and height >= 360:
+                return width, height
+        except ValueError:
+            pass
+    return 1440, 960
+
+
+VIEWPORT = _viewport_size()
+
+
+def _state_pos(item) -> list[float]:
+    state = dpg.get_item_state(item)
+    pos = state.get("pos")
+    return [float(pos[0]), float(pos[1])] if pos else [0.0, 0.0]
+
+
+def _state_size(item) -> list[float]:
+    state = dpg.get_item_state(item)
+    size = state.get("rect_size")
+    return [float(size[0]), float(size[1])] if size else [0.0, 0.0]
+
+
+def _window_rect() -> tuple[float, float, float, float]:
+    pos = _state_pos(window_tag)
+    size = _state_size(window_tag)
+    return pos[0], pos[1], size[0], size[1]
+
+
+def _footer_rect() -> tuple[float, float, float, float]:
+    """Absolute footer rect: window pos + root pos + footer pos (all parent-relative)."""
+    wx, wy, _ww, _wh = _window_rect()
+    rx, ry = _state_pos(root_tag)
+    fx, fy = _state_pos(footer_tag)
+    fw, fh = _state_size(footer_tag)
+    return wx + rx + fx, wy + ry + fy, fw, fh
+
+
+def _assert_inside(width: int, height: int) -> None:
+    wx, wy, ww, wh = _window_rect()
+    fx, fy, fw, fh = _footer_rect()
+    assert fx >= wx - 0.5, (width, height, "footer left of window", fx, wx)
+    assert fy >= wy - 0.5, (width, height, "footer above window", fy, wy)
+    assert fx + fw <= wx + ww + 0.5, (width, height, "footer right of window", fx + fw, wx + ww)
+    assert fy + fh <= wy + wh + 0.5, (width, height, "footer below window", fy + fh, wy + wh)
+    assert ww >= width - 0.5 and wh >= height - 0.5 or (width, height) == (0, 0)
+
+
+def main() -> int:
+    dpg.create_context()
+    dpg.create_viewport(title="WeaselLM file-browser layout check", width=VIEWPORT[0], height=VIEWPORT[1])
+    dpg.setup_dearpygui()
+    dpg.show_viewport()
+
+    global window_tag, root_tag, footer_tag
+    failures: list[str] = []
+    try:
+        for scale in SCALES:
+            dpg.set_global_font_scale(scale)
+            dialog = FileBrowserDialog(
+                mode="open",
+                title="Layout check",
+                start_dir=Path.cwd(),
+                on_accept=lambda path: None,
+            )
+            dialog.open()
+            window_tag = dialog.window_tag
+            root_tag = dialog.tags["root"]
+            footer_tag = dialog.tags["footer"]
+            try:
+                for width, height in SIZES:
+                    dpg.configure_item(window_tag, width=width, height=height)
+                    for _ in range(4):
+                        dpg.render_dearpygui_frame()
+                    dialog.relayout()
+                    wx, wy, ww, wh = _window_rect()
+                    fx, fy, fw, fh = _footer_rect()
+                    try:
+                        _assert_inside(width, height)
+                    except AssertionError as exc:
+                        failures.append(f"scale={scale:.2f} size={width}x{height}: {exc}")
+                    print(
+                        f"scale={scale:.2f} requested={width}x{height} actual={ww:.0f}x{wh:.0f} "
+                        f"window=({wx:.0f},{wy:.0f}) footer=({fx:.0f},{fy:.0f},{fw:.0f},{fh:.0f}) "
+                        f"inside={fy + fh <= wy + wh + 0.5}"
+                    )
+            finally:
+                dialog.close()
+                # Let DearPyGui retire the modal window before the next dialog is
+                # created; recreating a modal in the same frame makes DPG close it.
+                for _ in range(2):
+                    try:
+                        dpg.render_dearpygui_frame()
+                    except Exception:  # noqa: BLE001
+                        break
+        dpg.set_global_font_scale(1.0)
+    finally:
+        dpg.destroy_context()
+
+    if failures:
+        print("\nFAILURES:")
+        for failure in failures:
+            print("  -", failure)
+        return 1
+    print("\nOK: the footer stayed inside the window at every size/scale.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
