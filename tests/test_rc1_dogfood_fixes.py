@@ -455,3 +455,38 @@ def test_wind_tunnel_refuses_literal_width_l3() -> None:
     assert blocker is not None
     assert "风洞" in blocker or "Wind Tunnel" in blocker
     assert "导出" in blocker or "export" in blocker
+
+
+def test_stale_navigation_never_crashes_the_first_frame() -> None:
+    """Regression for `KeyError: 'llama_block'` on startup / after a blank project.
+
+    Reported from a real `weasellm.log`: a blank project left a stale L1 target in the nav
+    stack and the very first refresh indexed `blueprint.subgraphs["llama_block"]`.
+    """
+    import dearpygui.dearpygui as dpg
+
+    from weasellm.ui import app as ui_app
+    from weasellm.ui.state import AppState
+
+    dpg.create_context()
+    try:
+        state = AppState()
+        tags = ui_app.build_ui(state)
+
+        # 1. diving into a block that does not exist must be refused, not queued
+        state.reset_blank()
+        state.dive_into("L1", "llama_block")
+        assert state.nav_stack == [("L0", "⚙ 模型总览")] or state.nav_stack[-1][0] == "L0"
+        assert "llama_block" not in state.active_graph
+        assert state.last_log  # a message was produced for the user
+
+        # 2. and a stale nav stack that was forced in still must not crash the render
+        state.load_preset("llama")
+        state.nav_stack.append(("L1", "llama_block"))
+        state.active_graph = "llama_block"
+        state.blueprint.subgraphs.clear()  # e.g. the block was deleted while inside it
+        tags["refresh_all"]()
+        assert state.nav_stack[-1][0] == "L0"
+        assert state.active_graph in ("diagram", "root")
+    finally:
+        dpg.destroy_context()

@@ -174,6 +174,17 @@ class AppState:
 
     def dive_into(self, level_type: str, target_id: str) -> None:
         self.diagram_selected = None
+        # A blank project has no subgraphs. A stale navigation target (breadcrumb, layered
+        # click, restored session) must never reach the renderer, which indexes
+        # ``blueprint.subgraphs[graph_key]`` and would raise KeyError: 'llama_block' on the
+        # very first refresh.
+        if level_type == "L1" and target_id not in self.blueprint.subgraphs:
+            self.last_log = (
+                f"没有名为 {target_id} 的模块子图（当前工程还没有块）"
+                if not self.plain_mode
+                else f"No block subgraph named {target_id} in this project"
+            )
+            return
         if level_type == "L3":
             # Browsing L3 is read-only: it may derive a *preview* but must never
             # write an override into ``blueprint.l3_graphs`` (that requires

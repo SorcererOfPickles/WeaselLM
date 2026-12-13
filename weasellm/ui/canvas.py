@@ -486,9 +486,13 @@ def render_node_canvas(
         out_ports = blueprint.graph.outputs
     else:
         if graph_key.startswith("L3:"):
-            sg = blueprint.l3_graphs[graph_key[3:]]
+            sg = blueprint.l3_graphs.get(graph_key[3:])
         else:
-            sg = blueprint.subgraphs[graph_key]
+            sg = blueprint.subgraphs.get(graph_key)
+        if sg is None:
+            # Stale navigation state (e.g. a blank project after a preset was open).
+            # Render nothing rather than raising KeyError on the first frame.
+            return
         in_ports = sg.inputs
         out_ports = sg.outputs
 

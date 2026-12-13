@@ -1144,7 +1144,34 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         state.last_log = "视图已重置 (100%)" if not is_en() else "View reset to 100%"
 
 
+    def _heal_stale_navigation() -> None:
+        """Drop navigation entries the current blueprint cannot satisfy.
+
+        Deleting a block, loading a blank project or restoring a session can leave the nav
+        stack pointing at a subgraph that no longer exists, which used to raise ``KeyError``
+        on the very first refresh (``KeyError: 'llama_block'``).
+        """
+        while len(state.nav_stack) > 1:
+            level, target = state.nav_stack[-1]
+            if level == "L1" and target not in state.blueprint.subgraphs:
+                state.nav_stack.pop()
+                continue
+            if level == "L3" and state.active_l3_graph() is None:
+                state.nav_stack.pop()
+                continue
+            if level == "L2":
+                node_id = target[3:] if target.startswith("L2:") else target
+                known = {n.id for sg in state.blueprint.subgraphs.values() for n in sg.nodes}
+                if state.active_graph.startswith("L2:") and node_id not in known:
+                    state.nav_stack.pop()
+                    continue
+            break
+        level, target = state.nav_stack[-1]
+        if level == "L0" and state.active_graph not in ("diagram", "root"):
+            state.active_graph = "root"
+
     def _render_active_view() -> None:
+        _heal_stale_navigation()
         top_lvl, top_id = state.nav_stack[-1]
         # P1: the L0 overview opens fitted + centred.  This is a one-shot absolute
         # camera per loaded graph (see ``_ensure_l0_default_camera``), applied before
