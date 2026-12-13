@@ -52,6 +52,7 @@ Usage
 =====
     python scripts/gpu_semantic_verify.py                # all CUDA devices, report to docs/
     python scripts/gpu_semantic_verify.py --device cuda:1
+    python scripts/gpu_semantic_verify.py --secondary-device cuda:1  # pin the cross-device pass
     python scripts/gpu_semantic_verify.py --no-secondary # primary device only
     python scripts/gpu_semantic_verify.py --json out.json --md out.md
 
@@ -1094,6 +1095,16 @@ def collect_environment() -> dict:
                 free_mb, total_mb = round(free / 1024**2, 1), round(total / 1024**2, 1)
             except Exception:  # noqa: BLE001
                 free_mb = total_mb = None
+            try:
+                torch.cuda.set_device(idx)
+                # Native bf16 arithmetic starts at sm_80; below that torch can only
+                # *emulate* bf16 (upcast to fp32), which is what including_emulation
+                # reports.  Both are recorded so a sm_70 pass is never mistaken for
+                # native bf16 support.
+                bf16_native = bool(torch.cuda.is_bf16_supported(including_emulation=False))
+                bf16_emulated = bool(torch.cuda.is_bf16_supported(including_emulation=True))
+            except Exception:  # noqa: BLE001 - capability probe must never kill the report
+                bf16_native = bf16_emulated = None
             devices.append({
                 "index": idx,
                 "name": props.name,
@@ -1101,6 +1112,8 @@ def collect_environment() -> dict:
                 "sm_count": props.multi_processor_count,
                 "total_mb": total_mb,
                 "free_mb_at_start": free_mb,
+                "bf16_native": bf16_native,
+                "bf16_emulated": bf16_emulated,
             })
     return {
         "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -1216,8 +1229,10 @@ def render_markdown(report: dict) -> str:
         lines.append("### Devices visible to torch")
         lines.append("")
         lines.append(_md_table(
-            ["index", "name", "compute capability", "SMs", "total MB", "free MB at start"],
-            [[d["index"], d["name"], d["capability"], d["sm_count"], d["total_mb"], d["free_mb_at_start"]]
+            ["index", "name", "compute capability", "SMs", "total MB", "free MB at start",
+             "bf16 native", "bf16 emulated"],
+            [[d["index"], d["name"], d["capability"], d["sm_count"], d["total_mb"], d["free_mb_at_start"],
+              d.get("bf16_native"), d.get("bf16_emulated")]
              for d in env["devices"]],
         ))
         lines.append("")
@@ -1461,11 +1476,21 @@ def render_markdown(report: dict) -> str:
         lines.append("## 8. Secondary CUDA devices")
         lines.append("")
         lines.append(_md_table(
-            ["device", "name", "status", "detail"],
-            [[s["device"], s["name"], s["status"].upper(), s.get("detail", "—")]
+            ["device", "name", "compute capability", "fp16 op", "bf16 native", "status", "detail"],
+            [[s["device"], s["name"], ".".join(str(x) for x in s.get("capability") or [])
+              or "—", s.get("fp16_supported"), s.get("bf16_native"),
+              s["status"].upper(), s.get("detail", "—")]
              for s in report["secondary"]],
         ))
         lines.append("")
+        if any(s.get("rows") for s in report["secondary"]):
+            lines.append(
+                "Each secondary row is the same native-vs-materialised logits comparison as "
+                "section 4, run on that device. The fp16 cases are included because sm_70 "
+                "(Volta) has no native bf16: fp16 autocast is the reduced-precision path such a "
+                "device must use."
+            )
+            lines.append("")
 
     # -- honesty -----------------------------------------------------------
     lines.append("## 9. What this run does NOT cover")
@@ -1693,15 +1718,35 @@ def run(args) -> dict:
         core_cases = [c for c in _cases() if c.name in {
             "llama/causal", "photon/enc+local(window=64)",
             "photon/enc+local(window=64)+qk_norm+softcap30",
+            # The fp16 autocast path is the one a sm_70 (Volta) device has to run in
+            # place of bf16, so the secondary device is measured in fp16 too, not only fp32.
+            "llama/causal [fp16 autocast]",
         }]
+        wanted = {torch.device(args.secondary_device).index} if args.secondary_device else None
         for idx in range(torch.cuda.device_count()):
             if idx == primary_index:
+                continue
+            if wanted is not None and idx not in wanted:
                 continue
             other = torch.device(f"cuda:{idx}")
             name = torch.cuda.get_device_name(idx)
             free = _free_mb(other)
             entry = {"device": str(other), "name": name, "status": "skip",
-                     "free_mb": free, "detail": ""}
+                     "free_mb": free,
+                     "capability": torch.cuda.get_device_capability(idx),
+                     "bf16_native": None, "fp16_supported": None,
+                     "detail": ""}
+            try:
+                torch.cuda.set_device(other)
+                entry["bf16_native"] = bool(torch.cuda.is_bf16_supported(including_emulation=False))
+                # fp16 tensor-core ops exist from sm_70 onwards; probe one real op rather
+                # than trusting the capability number.
+                probe = (torch.randn(8, 8, device=other, dtype=torch.float16) @
+                         torch.randn(8, 8, device=other, dtype=torch.float16))
+                entry["fp16_supported"] = bool(torch.isfinite(probe).all().item())
+                torch.cuda.set_device(primary_index)
+            except Exception as exc:  # noqa: BLE001
+                entry["detail"] = f"capability probe failed: {type(exc).__name__}: {exc}"
             if free is not None and free < 400:
                 entry["detail"] = f"only {free:.0f} MB free; not run (another process holds the device)"
                 secondary.append(entry)
@@ -1712,7 +1757,8 @@ def run(args) -> dict:
                 sub = check2_materialized(other, core_cases)
                 entry["status"] = sub["status"]
                 entry["detail"] = "; ".join(
-                    f"{r['case']}={_fmt(r.get('logits_max_abs_delta'))}" for r in sub["rows"]
+                    f"{r['case']}={_fmt(r.get('logits_max_abs_delta'))}"
+                    for r in sub["rows"]
                 )
                 entry["rows"] = sub["rows"]
             except Exception as exc:  # noqa: BLE001 - OOM on a shared GPU is expected, not fatal
@@ -1775,6 +1821,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="torch device for the primary run (default: cuda:0 when available, else cpu)")
     parser.add_argument("--no-secondary", action="store_true",
                         help="do not repeat the core equivalence cases on additional CUDA devices")
+    parser.add_argument("--secondary-device", default=None,
+                        help="pin the cross-device pass to one device (e.g. cuda:1); "
+                             "default: every CUDA device except the primary")
     parser.add_argument("--md", default="docs/GPU_SEMANTIC_VERIFY.md",
                         help="Markdown report path (relative to the repo root)")
     parser.add_argument("--json", default="docs/GPU_SEMANTIC_VERIFY.json",
