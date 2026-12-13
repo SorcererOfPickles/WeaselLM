@@ -12,6 +12,7 @@ import dearpygui.dearpygui as dpg
 
 from weasellm.registry.nodes import NODE_REGISTRY
 from weasellm.schema import NodeType
+from weasellm.runtime_caps import detect_compute_backend
 from weasellm.ui.canvas import (
     capture_live_sizes,
     clear_live_canvas,
@@ -331,8 +332,17 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 dpg.add_menu_item(label="Amber Laboratory", callback=lambda: _set_theme("amber"))
                 dpg.add_menu_item(label="Classic Slate", callback=lambda: _set_theme("slate"))
             dpg.add_spacer(tag="toolbar_spacer", width=700)
+            _wt_backend = detect_compute_backend()
             btn_wt = dpg.add_button(label=t("action.wind_tunnel"), tag="btn_wind_tunnel", callback=lambda: _toggle_wind_tunnel())
             dpg.bind_item_theme(btn_wt, get_primary_button_theme())
+            if not _wt_backend.wind_tunnel_available:
+                dpg.configure_item("btn_wind_tunnel", enabled=False)
+                with dpg.tooltip("btn_wind_tunnel"):
+                    dpg.add_text(
+                        "Wind Tunnel needs PyTorch; use the Full build."
+                        if is_en()
+                        else "风洞需要 PyTorch，请使用 Full 发行版。",
+                    )
             dpg.add_button(label=t("action.export_code"), tag="btn_dry_run", callback=lambda: _run_dry_run())
 
         # Left column has a fixed width (so the canvas is never squeezed) and the right
@@ -365,6 +375,45 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                                 dpg.bind_item_theme("ledger_container", get_compact_panel_theme())
                         elif name == "plot":
                             with dpg.child_window(tag="plot_container", height=-1, border=False):
+                                _backend = detect_compute_backend()
+                                if not _backend.wind_tunnel_available:
+                                    # Lite build: keep the panel visible (never hide it) but
+                                    # say plainly that the compute backend is missing.
+                                    with dpg.group(tag="wt_offline_group"):
+                                        dpg.add_text(
+                                            "COMPUTE BACKEND NOT DETECTED"
+                                            if is_en()
+                                            else "未检测到计算后端",
+                                            color=(245, 184, 46),
+                                        )
+                                        dpg.add_text(
+                                            "This is the Lite build: architecture CAD, static analysis and "
+                                            "code export are unaffected. Wind Tunnel needs PyTorch."
+                                            if is_en()
+                                            else "当前为 Lite 发行版本。架构设计、静态分析及代码导出不受影响；"
+                                                 "风洞实验需要 PyTorch。",
+                                            wrap=380,
+                                        )
+                                        dpg.add_separator()
+                                        for _label, _status, _ok in _backend.status_rows():
+                                            with dpg.group(horizontal=True):
+                                                dpg.add_text(_label, color=(214, 210, 196))
+                                                dpg.add_text(
+                                                    _status,
+                                                    color=(164, 181, 121) if _ok else (211, 107, 73),
+                                                )
+                                        dpg.add_separator()
+                                        dpg.add_text(
+                                            "Use the Full build to enable the built-in Wind Tunnel."
+                                            if is_en()
+                                            else "使用 Full 发行版以启用内置风洞实验。",
+                                            color=(245, 184, 46),
+                                            wrap=380,
+                                        )
+                                        if _backend.error:
+                                            dpg.add_text(
+                                                f"detail: {_backend.error}", color=(120, 96, 43), wrap=380
+                                            )
                                 with dpg.collapsing_header(label="Wind Tunnel Settings", tag="wt_settings_header", default_open=False):
                                     dpg.add_checkbox(
                                         label="Synthetic (Smoke Test)",
@@ -1989,6 +2038,14 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.set_value("log_text", out)
 
     def _toggle_wind_tunnel() -> None:
+        _backend = detect_compute_backend()
+        if not _backend.wind_tunnel_available:
+            state.last_log = (
+                "风洞不可用：当前安装没有 PyTorch（Lite 发行版）。编辑、静态分析与导出不受影响；"
+                "需要风洞请改用 Full 发行版。"
+            )
+            dpg.set_value("log_text", state.last_log)
+            return
         if state.bench_proc is not None:
             state.stop_wind_tunnel_subprocess()
             dpg.configure_item("btn_wind_tunnel", label=t("action.wind_tunnel"))

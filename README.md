@@ -54,9 +54,16 @@ uv run --extra ui weasellm ui
 
 | 包 | 解开后 | 压缩包 | 能做什么 |
 |---|---|---|---|
-| **lite** | 161.5 MB | **57.7 MB** | 编辑 / 静态分析 / 导出 / CLI（**不含风洞**，不需要 PyTorch） |
-| **full** | 659.6 MB | 186.7 MB | 全套，含风洞（CPU 版 PyTorch） |
-| **dev** | 1.6 MB | 0.5 MB | 只有源码，自备虚拟环境 |
+| **lite**（默认推荐） | 161.5 MB | **57.7 MB** | 编辑 / 静态分析 / 保存加载 / 导出 / CLI；**不含风洞**，不需要 PyTorch |
+| **full** | 659.6 MB | 186.7 MB | 全套，含风洞（**仅 CPU 版 PyTorch**） |
+| **dev** | 1.7 MB | 0.5 MB | 只有源码，自备虚拟环境 |
+
+> **full 不包含 CUDA。** 想用 NVIDIA 显卡训练，请导出 bundle 后在自己的 CUDA 环境里跑；
+> 打包分发页不要写成"下载 full 即可显卡训练"。
+
+Lite 里 `[03] 风洞实验` 面板不会消失，而是显示 `COMPUTE BACKEND NOT DETECTED`
+与逐项能力状态，并提示改用 full。逐项验收见
+[docs/DISTRIBUTION_ACCEPTANCE.md](docs/DISTRIBUTION_ACCEPTANCE.md)。
 
 体积构成与取舍见 [docs/DISTRIBUTION_AUDIT.md](docs/DISTRIBUTION_AUDIT.md)；
 自己打包：`python scripts/make_dist.py --profile lite --out dist_pkgs`。

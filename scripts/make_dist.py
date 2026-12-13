@@ -142,6 +142,16 @@ def collect(profile: Profile, runtime_dir: Path | None, deps_dir: Path | None) -
             items.append((rel, Path("runtime") / sub))
 
     if profile.include_runtime and deps_dir and deps_dir.exists():
+        wanted_lic = set(LITE_DEPS) | (set(TORCH_DEPS) if profile.include_torch else set())
+        for entry in sorted(deps_dir.glob("*.dist-info")):
+            dist = entry.name.split("-")[0].lower()
+            if dist not in {w.lower() for w in wanted_lic}:
+                continue
+            for lic in sorted(entry.glob("LICENSE*")):
+                if not lic.is_file():
+                    # some wheels ship a ``licenses/`` directory next to a LICENSE file
+                    continue
+                items.append((lic, Path("THIRD_PARTY_LICENSES") / f"{entry.name}__{lic.name}"))
         wanted = set(LITE_DEPS) | (set(TORCH_DEPS) if profile.include_torch else set())
         for entry in sorted(deps_dir.iterdir()):
             if not entry.is_dir() or entry.name in ALWAYS_EXCLUDE_DIRS:
@@ -158,12 +168,79 @@ def collect(profile: Profile, runtime_dir: Path | None, deps_dir: Path | None) -
                 if rel.suffix == ".pyc":
                     continue
                 items.append((rel, Path("deps") / sub))
+        # Single-module distributions live as ``<name>.py`` next to the package dirs
+        # (``typing_extensions`` is the one that breaks pydantic if it is missed).
+        for mod in sorted(deps_dir.glob("*.py")):
+            if mod.stem.lower() in {w.lower() for w in wanted}:
+                items.append((mod, Path("deps") / mod.name))
     return items
+
+
+
+def _notices_text(deps_dir: Path | None, names: set[str]) -> str:
+    """Build THIRD_PARTY_NOTICES.md from installed distribution metadata.
+
+    Most wheels in this environment ship no LICENSE file, so reading the metadata
+    (``License-Expression`` / ``License`` / trove classifiers) is the only reliable way to
+    state each dependency's licence. Attached licence files, when present, are shipped
+    alongside under ``THIRD_PARTY_LICENSES/``.
+    """
+    import email.parser
+    lines = [
+        "# Third-Party Notices",
+        "",
+        "WeaselLM is distributed with the third-party Python packages listed below.",
+        "Each entry is taken from that distribution's own metadata (PEP 621 / core metadata);",
+        "the authoritative text is the upstream package. Full licence files, when the",
+        "distribution ships one, are included under `THIRD_PARTY_LICENSES/`.",
+        "",
+        "| Package | Version | Licence (from metadata) |",
+        "|---|---|---|",
+    ]
+    files: list[str] = []
+    if deps_dir and deps_dir.exists():
+        for entry in sorted(deps_dir.glob("*.dist-info")):
+            dist = entry.name.split("-")[0].lower()
+            if dist not in {n.lower() for n in names}:
+                continue
+            meta_path = entry / "METADATA"
+            version = entry.name.split("-")[1].replace(".dist", "") if "-" in entry.name else "?"
+            license_text = "UNKNOWN"
+            if meta_path.is_file():
+                try:
+                    msg = email.parser.Parser().parsestr(meta_path.read_text(encoding="utf-8", errors="replace"))
+                    license_text = (
+                        msg.get("License-Expression")
+                        or msg.get("License")
+                        or next((c.split("::")[-1].strip() for c in msg.get_all("Classifier") or []
+                                 if c.startswith("License ::")), "UNKNOWN")
+                    )
+                    license_text = " ".join(str(license_text).split())[:60]
+                except Exception:  # noqa: BLE001
+                    pass
+            lines.append(f"| {dist} | {version} | {license_text} |")
+            for lic in sorted(entry.rglob("LICENSE*")):
+                if lic.is_file():
+                    files.append(f"- `{entry.name}/{lic.relative_to(entry).as_posix()}`")
+    lines += ["", "## Licence files included in this package", ""]
+    lines += files or ["_None of the included distributions ship a standalone licence file; "
+                       "see the table above and the upstream projects._"]
+    lines += ["", "## WeaselLM itself", "",
+              "WeaselLM is licensed under the terms in the repository `LICENSE` file, which is",
+              "included at the root of this package.", ""]
+    return "\n".join(lines)
 
 
 def build(profile: Profile, out_dir: Path, runtime_dir: Path | None, deps_dir: Path | None,
           dry_run: bool = False) -> dict:
     items = collect(profile, runtime_dir, deps_dir)
+    if profile.include_runtime:
+        names = set(LITE_DEPS) | (set(TORCH_DEPS) if profile.include_torch else set())
+        notices = _notices_text(deps_dir, names)
+        tmp_notices = REPO / "build" / "_notices_tmp.md"
+        tmp_notices.parent.mkdir(parents=True, exist_ok=True)
+        tmp_notices.write_text(notices, encoding="utf-8")
+        items.append((tmp_notices, Path("THIRD_PARTY_NOTICES.md")))
     raw = sum(src.stat().st_size for src, _ in items)
     by_component: dict[str, float] = {}
     for src, arc in items:

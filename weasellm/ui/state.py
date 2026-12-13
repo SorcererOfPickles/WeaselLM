@@ -1205,6 +1205,20 @@ class AppState:
         import time
         from weasellm.main import export_blueprint
 
+        from weasellm.runtime_caps import detect_compute_backend
+
+        backend = detect_compute_backend()
+        if not backend.wind_tunnel_available:
+            # Lite build: the Wind Tunnel is an optional compute feature. Refuse clearly
+            # instead of exporting and then failing to launch bench.py.
+            self.last_log = (
+                "风洞不可用：当前安装没有 PyTorch（Lite 发行版）。"
+                + (f"原因：{backend.error}" if backend.error else "")
+                + " 编辑、静态分析与导出不受影响；需要风洞请改用 Full 发行版。"
+            )
+            self.bench_eta_text = "风洞不可用（Lite 发行版）"
+            return
+
         blocker = self.wind_tunnel_blocker()
         if blocker is not None:
             self.last_log = blocker

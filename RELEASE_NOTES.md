@@ -63,6 +63,18 @@ RC1 removes that class of bug entirely.
 | GUI dogfood | 8/8 workflows through real widget callbacks |
 | Release environment | clean venv, CPU-only, CUDA, Chinese+space path, standalone bundle |
 
+## Packaging (added during the distribution audit)
+
+- Three official packages: **Lite 57.7 MB** (no PyTorch, no Wind Tunnel), **Full 186.7 MB**
+  (CPU PyTorch, everything), **Developer 0.5 MB** (source only). Built by
+  `scripts/make_dist.py`, hashes in `SHA256SUMS.txt`.
+- The Wind Tunnel panel now states `COMPUTE BACKEND NOT DETECTED` in Lite instead of
+  disappearing, and refuses to start instead of failing later.
+- `dearpygui` is a base dependency, so `pip install -e .` and `uv run weasellm ui` work on a
+  clean machine; PyTorch remains optional.
+- The source tree lost **1,019 MB** of regenerable development artifacts (build dir,
+  PyInstaller bundles under the dead `ArchLoom` name, an 887 MB training checkpoint).
+
 ## Breaking changes
 
 - `.loom` files that relied on a **bare** L3 key now need `<subgraph>.<node>` — WeaselLM warns
