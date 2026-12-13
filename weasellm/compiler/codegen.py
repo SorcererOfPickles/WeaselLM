@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import json
+import pprint
+import re
 from dataclasses import dataclass
 
-from weasellm.compiler.dag import CompiledDAG
 from weasellm.compiler.dag import CompiledDAG, _kahn_sort
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.hardware import resolve_profile
-from weasellm.registry.nodes import l3_migration_hint, l3_scope_owners, resolve_l3_override_key
+from weasellm.registry.nodes import (
+    BODY_ROLE,
+    ModelSemantics,
+    derive_model_semantics,
+    l3_migration_hint,
+    l3_scope_owners,
+    resolve_l3_override_key,
+)
 from weasellm.schema import ArchBlueprint, EdgeDef, NodeDef
 
 
@@ -1682,8 +1690,198 @@ def _emit_weight_binding_lines(
     return lines
 
 
+# ---------------------------------------------------------------------------
+# Canonical semantics emitted into every generated artifact
+# ---------------------------------------------------------------------------
+
+#: Module-level ``parameter.role`` helper emitted into ``model.py``.  It walks the
+#: module tree carrying an inherited role, so nested modules (a repeat block, an L3
+#: module) are classified correctly and a tied tensor is counted exactly once.
+_SEMANTICS_HELPERS = '''PARAM_ROLES = SEMANTICS["param_roles"]
+
+
+def count_params_by_role(model: "nn.Module") -> dict[str, int]:
+    """Count model parameters by semantic role -- never by module name.
+
+    WeaselLM attaches ``_weasel_role`` to every generated module (see ``SEMANTICS``),
+    so ``embed`` -> ``zz1`` / ``lm_head`` -> ``zz2`` renames cannot change these
+    numbers. A tied tensor is counted once, under the first role that owns it.
+    """
+    counts = {"embedding": 0, "head": 0, "extra_head": 0, "body": 0}
+    seen: set[int] = set()
+
+    def _walk(module: nn.Module, inherited: str) -> None:
+        role = getattr(module, "_weasel_role", inherited)
+        if role not in counts:
+            role = "body"
+        for param in module.parameters(recurse=False):
+            if id(param) in seen:
+                continue
+            seen.add(id(param))
+            counts[role] += param.numel()
+        for child in module.children():
+            _walk(child, role)
+
+    _walk(model, "body")
+    return counts
+
+
+def vocabulary(model: "nn.Module") -> int:
+    """Vocabulary of the model's actual head/embedding, resolved through roles."""
+    for role in ("head", "embedding"):
+        for node_id in SEMANTICS.get(role, []):
+            module = getattr(model, node_id, None)
+            if module is None:
+                continue
+            for attr in ("out_features", "num_embeddings"):
+                size = int(getattr(module, attr, 0) or 0)
+                if size > 0:
+                    return size
+    return int(SEMANTICS.get("vocab_size", 0))
+
+
+def FORWARD(
+    model: "nn.Module",
+    ids: torch.Tensor,
+    labels: torch.Tensor | None = None,
+    num_loops: int | None = None,
+):
+    """Stable module-level entry point: ``FORWARD(model, ids)`` -> logits."""
+    return model.FORWARD(ids, labels=labels, num_loops=num_loops)
+'''
+
+
+def _semantics_module_dict(semantics: ModelSemantics) -> dict[str, object]:
+    """``to_public_dict`` with node ids sanitised to emitted attribute names."""
+    payload = semantics.to_public_dict()
+
+    def _clean(mapping: dict[str, str]) -> dict[str, str]:
+        return {_safe_ident(k): v for k, v in mapping.items()}
+
+    payload["embedding"] = [_safe_ident(i) for i in payload["embedding"]]
+    payload["head"] = [_safe_ident(i) for i in payload["head"]]
+    payload["layers"] = [_safe_ident(i) for i in payload["layers"]]
+    payload["final_norm"] = [_safe_ident(i) for i in payload["final_norm"]]
+    payload["extra_heads"] = [_safe_ident(i) for i in payload["extra_heads"]]
+    payload["tie_map"] = {
+        _safe_ident(k): _safe_ident(v) for k, v in payload["tie_map"].items()
+    }
+    payload["param_roles"] = _clean(payload["param_roles"])
+    payload["subgraph_param_roles"] = {
+        sg_id: _clean(roles) for sg_id, roles in payload["subgraph_param_roles"].items()
+    }
+    return payload
+
+
+def _emit_semantics_block(semantics: ModelSemantics) -> str:
+    """Render the documented ``SEMANTICS``/``PARAM_ROLES`` interface of ``model.py``."""
+    payload = pprint.pformat(
+        _semantics_module_dict(semantics), sort_dicts=False, width=100
+    )
+    return (
+        "#: Canonical model semantics, derived by WeaselLM from the Blueprint + Node\n"
+        "#: Registry. Roles, not names: downstream scripts must resolve modules through\n"
+        "#: these keys so a hand-built model behaves exactly like a preset.\n"
+        "#:   embedding   -- node id(s) of the output embedding\n"
+        "#:   head        -- node id(s) of the output projection ('lm_head' in presets)\n"
+        "#:   layers      -- node id(s) of the residual / repeat stack(s)\n"
+        "#:   final_norm  -- node id(s) of the norm between the stack and the head\n"
+        "#:   extra_heads -- node id(s) of auxiliary heads such as MTP\n"
+        "#:   param_roles -- node id -> embedding | head | extra_head | body\n"
+        "#:   tied/tie_map-- weight-tied projections and their embedding source\n"
+        f"SEMANTICS = {payload}\n\n\n" + _SEMANTICS_HELPERS
+    )
+
+
+def _role_marker_lines(
+    order: list[str],
+    init_lines: dict[str, str],
+    roles: dict[str, str],
+) -> list[str]:
+    """Lines that tag each instantiated module with its canonical parameter role."""
+    lines: list[str] = []
+    for nid in order:
+        emitted = init_lines.get(nid, "")
+        if not emitted or emitted.lstrip().startswith("#"):
+            # e.g. a disabled MTP head: the module was not instantiated.
+            continue
+        role = roles.get(nid, BODY_ROLE)
+        lines.append(f"        self.{_safe_ident(nid)}._weasel_role = {role!r}")
+    return lines
+
+
+#: Role-based replacement for the bench template's name-matching body counter.
+_BENCH_BODY_COUNT_IMPL = '''def _count_body_params(model: nn.Module) -> int:
+    """Count *body* parameters by semantic role -- never by module name.
+
+    ``WeaselLMModel`` carries the canonical role of every module (derived by WeaselLM
+    from the Blueprint/Node Registry), so renaming ``embed`` -> ``zz1`` or
+    ``lm_head`` -> ``zz2`` cannot change this number.
+    """
+    return int(model.count_params_by_role()["body"])
+'''
+
+#: Role-based replacement for the template's ``model.embed``/``model.lm_head`` probe.
+_BENCH_PROBE_IMPL = '''    # Resolve the head/embedding through the model's role map instead of by name, so a
+    # renamed node (embed -> zz1, lm_head -> zz2) still yields the true vocabulary.
+    _sem = getattr(_probe, "SEMANTICS", {})
+    _role_vocab: dict[str, int] = {}
+    for _role, _attr in (("head", "out_features"), ("embedding", "num_embeddings")):
+        for _node_id in _sem.get(_role, []):
+            _module = getattr(_probe, _node_id, None)
+            _size = int(getattr(_module, _attr, 0) or 0)
+            if _size > 0:
+                _role_vocab.setdefault(_role, _size)
+    model_vocab = min(_role_vocab.values()) if _role_vocab else 0
+'''
+
+_BENCH_BODY_COUNT_PATTERN = re.compile(
+    r"^def _count_body_params\(model: nn\.Module\) -> int:\n(?:[ \t].*\n)*",
+    re.MULTILINE,
+)
+_BENCH_PROBE_PATTERN = re.compile(
+    r"^    _head_vocab = .*\n    _embed_vocab = .*\n    model_vocab = .*\n",
+    re.MULTILINE,
+)
+
+
+def render_bench_script(template: str) -> str:
+    """Render the Wind-Tunnel script with role-based (name-free) accounting.
+
+    The static template is shared with other RC2 work; the semantic replacements are
+    applied here so *every exported* ``bench.py`` classifies parameters and the
+    vocabulary by role.  A template that already does this is passed through untouched;
+    a template where the block moved but is still name-based raises instead of
+    silently exporting a name-matching counter.
+    """
+    rendered = template
+    if _BENCH_BODY_COUNT_PATTERN.search(rendered):
+        rendered, _ = _BENCH_BODY_COUNT_PATTERN.subn(
+            _BENCH_BODY_COUNT_IMPL, rendered, count=1
+        )
+    elif "count_params_by_role" not in rendered:
+        raise RuntimeError(
+            "bench.py template changed: the _count_body_params block was not found"
+        )
+    if _BENCH_PROBE_PATTERN.search(rendered):
+        rendered, _ = _BENCH_PROBE_PATTERN.subn(_BENCH_PROBE_IMPL, rendered, count=1)
+    elif "SEMANTICS" not in rendered:
+        raise RuntimeError(
+            "bench.py template changed: the name-based vocabulary probe was not found"
+        )
+    return rendered
+
+
 def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArtifacts:
     """Compile a resolved blueprint into zero-runtime pure PyTorch code."""
+    # One canonical role derivation for every emitted artifact (model.py here,
+    # config.json below; train_example.py / bench.py consume the same interface).
+    binding_plan = resolve_weight_bindings(blueprint)
+    semantics = derive_model_semantics(
+        blueprint,
+        binding_plan=binding_plan,
+        total_layers=dag.total_residual_layers,
+    )
     sections: list[str] = [_PREAMBLE]
     l3_warnings = _l3_ambiguous_key_warnings(blueprint)
     if l3_warnings:
@@ -1761,7 +1959,18 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
             for n in sg.nodes:
                 if n.type == "SwiGLU":
                     n.params["mod_capacity"] = ffn_mod_cap
-        init_lines = [f"        {_emit_module_init(sg_nodes[nid], blueprint, subgraph_id=sg_id)}" for nid in order]
+        init_by_id = {
+            nid: _emit_module_init(sg_nodes[nid], blueprint, subgraph_id=sg_id)
+            for nid in order
+        }
+        init_lines = [f"        {init_by_id[nid]}" for nid in order]
+        init_lines.extend(
+            _role_marker_lines(
+                order,
+                init_by_id,
+                semantics.subgraph_param_roles.get(sg_id, {}),
+            )
+        )
         has_vr = _subgraph_has_value_residual(sg, blueprint, sg_id)
         in_args = ", ".join(
             f"{_safe_ident(p)}: torch.Tensor | None = None" if p == "e" else f"{_safe_ident(p)}: torch.Tensor"
@@ -1809,15 +2018,20 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
     # Root WeaselLMModel
     root_nodes = {n.id: n for n in blueprint.graph.nodes}
     root_order = dag.root_order or [n.id for n in blueprint.graph.nodes]
-    init_lines = [f"        {_emit_module_init(root_nodes[nid], blueprint, subgraph_id=None)}" for nid in root_order]
+    root_init_by_id = {
+        nid: _emit_module_init(root_nodes[nid], blueprint, subgraph_id=None)
+        for nid in root_order
+    }
+    init_lines = [f"        {root_init_by_id[nid]}" for nid in root_order]
+    role_lines = _role_marker_lines(root_order, root_init_by_id, semantics.param_roles)
 
     # Weight tying
     tie_lines: list[str] = []
     mtp_nodes = [
-        n for n in root_nodes.values()
-        if n.type == "MTP" and float(n.params.get("weight", 0.0)) > 0.0
+        root_nodes[nid] for nid in semantics.extra_heads
+        if float(root_nodes[nid].params.get("weight", 0.0)) > 0.0
     ]
-    embed_nodes = [n for n in root_nodes.values() if n.type == "TokenEmbedding"]
+    embed_nodes = [root_nodes[nid] for nid in semantics.embedding]
     if mtp_nodes and embed_nodes:
         # DeepSeek-V3 style: MTP heads share the output embedding instead of adding new parameters.
         tie_lines.append(f"        for _h in self.{_safe_ident(mtp_nodes[0].id)}.heads:")
@@ -1828,7 +2042,6 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
             tie_to = str(node.params.get("tie_to", ""))
             if tie_to:
                 tie_lines.append(f"        self.{_safe_ident(nid)}.weight = self.{_safe_ident(tie_to)}.weight")
-    binding_plan = resolve_weight_bindings(blueprint)
     tie_lines.extend(_emit_weight_binding_lines(blueprint, root_order, binding_plan))
 
     fwd_lines = _emit_forward_lines(
@@ -1877,11 +2090,26 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
     total_layers = max(1, dag.total_residual_layers)
     vocab_size = blueprint.global_config.vocab_size
 
+    sections.append(_emit_semantics_block(semantics))
+
     model_cls = (
         "class WeaselLMModel(nn.Module):\n"
+        '    """Generated WeaselLM model with a name-free, stable interface.\n'
+        "\n"
+        "    Downstream scripts must use this interface instead of hard-coded module names:\n"
+        "      * ``model.FORWARD(ids, labels=None)`` (alias of ``model(ids, labels=None)``)\n"
+        "      * ``model.SEMANTICS`` / ``model.PARAM_ROLES`` -- canonical role -> node id\n"
+        "      * ``model.count_params_by_role()`` and ``model.vocabulary()``\n"
+        '    """\n'
+        "\n"
+        "    #: Canonical model semantics derived from the Blueprint + Node Registry.\n"
+        "    SEMANTICS = SEMANTICS\n"
+        "    PARAM_ROLES = PARAM_ROLES\n"
+        "\n"
         "    def __init__(self) -> None:\n"
         "        super().__init__()\n"
         + "\n".join(init_lines)
+        + ("\n" + "\n".join(role_lines) if role_lines else "")
         + ("\n" + "\n".join(tie_lines) if tie_lines else "")
         + "\n        self.apply(self._init_weights)\n"
         + "\n    def _init_weights(self, module: nn.Module) -> None:\n"
@@ -1898,6 +2126,15 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
         + "                m.set_base(base)\n"
         + f"\n    def forward(self, {in_param}: torch.Tensor, labels: torch.Tensor | None = None, num_loops: int | None = None):\n"
         + fwd_block
+        + "\n    def FORWARD(self, ids: torch.Tensor, labels: torch.Tensor | None = None, num_loops: int | None = None):\n"
+        + '        """Stable entry point: identical contract to ``forward``."""\n'
+        + "        return self.forward(ids, labels=labels, num_loops=num_loops)\n"
+        + "\n    def count_params_by_role(self) -> dict[str, int]:\n"
+        + '        """Parameters grouped by semantic role (embedding/head/extra_head/body)."""\n'
+        + "        return count_params_by_role(self)\n"
+        + "\n    def vocabulary(self) -> int:\n"
+        + '        """Vocabulary of this model\'s output head/embedding."""\n'
+        + "        return vocabulary(self)\n"
         + "\n"
     )
     sections.append(model_cls)
@@ -1921,5 +2158,8 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
     cfg_dict["resolved_profile"] = prof.id
     cfg_dict["recommended_dtype"] = prof.dtype
     cfg_dict["use_enable_gqa"] = prof.use_enable_gqa
+    # The same canonical roles as model.py, so tools that only read config.json never
+    # have to guess which node is the embedding/head/stack.
+    cfg_dict["semantics"] = semantics.to_public_dict()
     config_json = json.dumps(cfg_dict, indent=2)
     return GeneratedArtifacts(model_py="\n\n".join(sections), config_json=config_json)
