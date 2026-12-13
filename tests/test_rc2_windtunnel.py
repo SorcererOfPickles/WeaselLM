@@ -516,21 +516,24 @@ def test_equal_param_comparison_modes_arithmetic(bench_bundle) -> None:
 # ---------------------------------------------------------------------------
 # 6. Proxy Fidelity Report
 # ---------------------------------------------------------------------------
-def test_fidelity_report_photon_gqa_change() -> None:
+def test_fidelity_report_photon_preserves_gqa() -> None:
     report = build_proxy_fidelity_report(build_photon_preset())
     rows = {row["key"]: row for row in report["rows"]}
     assert list(rows) == FIDELITY_KEYS
-    assert rows["gqa"]["status"] == "CHANGED"
-    assert rows["gqa"]["before"] == "4:1" and rows["gqa"]["after"] == "2:1"
-    assert rows["gqa"]["display"] == "4:1 → 2:1"
+    # RC2 FIX: the proxy derives n_kv_heads from the original ratio (16:4 -> 4:1),
+    # so the default Photon proxy no longer silently changes the GQA grouping.
+    assert rows["gqa"]["status"] == "PRESERVED"
+    assert rows["gqa"]["before"] == "4:1" and rows["gqa"]["after"] == "4:1"
+    assert rows["gqa"]["display"] == "PRESERVED"
     assert rows["topology"]["status"] == "PRESERVED"
     assert rows["residual"]["status"] == "PRESERVED"
     assert rows["head_dim"]["status"] == "PRESERVED"
     assert rows["binding"]["status"] == "PRESERVED"
+    # Vocabulary and execution depth are still deliberately downscaled (documented).
     assert rows["vocabulary"]["status"] == "CHANGED"
     assert rows["depth"]["status"] == "CHANGED"
-    assert any("GQA grouping changed 4:1 → 2:1" in notice for notice in report["notices"])
-    assert report["notice"] and "GQA" in report["notice"]
+    assert not any("GQA" in notice for notice in report["notices"])
+    assert any("Execution depth changed" in notice for notice in report["notices"])
 
 
 def test_fidelity_report_llama_preserved_axes() -> None:
@@ -556,10 +559,11 @@ def test_fidelity_report_llama_preserved_axes() -> None:
     assert not any("GQA" in notice for notice in report["notices"])
     assert any("Execution depth changed 8 → 2" in notice for notice in report["notices"])
 
-    # The default proxy_scale (16/4 -> 4/2) really does change llama's GQA ratio; the
-    # report must say so rather than silently call it preserved.
+    # The default proxy_scale (16/4 with n_heads=4) is now derived to 4/1, so the
+    # default llama proxy is ratio-preserving too - it must not report a silent change.
     default_rows = {row["key"]: row for row in build_proxy_fidelity_report(build_llama_preset())["rows"]}
-    assert default_rows["gqa"]["display"] == "4:1 → 2:1"
+    assert default_rows["gqa"]["status"] == "PRESERVED"
+    assert default_rows["gqa"]["display"] == "PRESERVED"
 
 
 def test_bench_and_state_agree_on_the_fidelity_report(tmp_path: Path, bench_bundle) -> None:
@@ -853,8 +857,9 @@ def test_gui_wind_tunnel_controls_and_fidelity_panel() -> None:
         tags["refresh_all"]()
         fidelity_text = " | ".join(_walk_texts("wt_fidelity_group"))
         assert "GQA grouping" in fidelity_text
-        assert "4:1 → 2:1" in fidelity_text
-        assert "NOTICE: GQA grouping changed" in fidelity_text
+        # RC2 FIX: 16:4 -> 4:1, so the panel reports PRESERVED (not 4:1 -> 2:1).
+        assert "GQA grouping: | PRESERVED" in fidelity_text
+        assert "NOTICE: GQA grouping changed" not in fidelity_text
         assert "Vocabulary" in fidelity_text and "32000 → 4096" in fidelity_text
 
         state.wt_status = WT_COMPLETED

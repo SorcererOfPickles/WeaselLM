@@ -17,6 +17,7 @@ _ENUM_OPTIONS: dict[str, list[str]] = {
     "fn": ["silu", "gelu", "sigmoid", "softmax"],
     "mode": ["add", "weighted", "gated"],
     "mask_type": ["causal", "sliding_window", "linear_attn"],
+    "mod_scope": ["block", "ffn_only"],
     "attn_mode": ["self", "cross"],
     "rope_mode": ["self", "none"],
     "type": ["rmsnorm", "layernorm"],

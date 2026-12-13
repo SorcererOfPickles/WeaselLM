@@ -106,6 +106,14 @@ def _sha256_file(path: Path) -> str:
 
 def _count_params(model: torch.nn.Module) -> tuple[int, int]:
     total = sum(p.numel() for p in model.parameters())
+    # Role-based (never name-based): a hand-built project names its embedding
+    # ``tokenembedding_1`` or anything else; the generated SEMANTICS still marks it.
+    if hasattr(model, "count_params_by_role"):
+        try:
+            by_role = model.count_params_by_role()
+            return total, int(by_role.get("body", 0))
+        except Exception:  # noqa: BLE001 - fall back to the legacy name heuristic
+            pass
     body = sum(
         p.numel() for n, p in model.named_parameters()
         if not any(k in n for k in ("embed", "lm_head", "head"))
@@ -392,7 +400,7 @@ def validate(model, val_batches: list[torch.Tensor], device: torch.device,
              dtype: torch.dtype | None) -> dict[str, float]:
     model.eval()
     total_ce, total_tokens = 0.0, 0
-    vocab = int(model.embed.num_embeddings)
+    vocab = int(model.vocabulary())  # role-based: never assume the embedding node is named "embed"
     with torch.no_grad(), _autocast(device, dtype):
         for batch in val_batches:
             b = batch.to(device)
@@ -553,7 +561,7 @@ def generate(model, prompt: str, device: torch.device, dtype: torch.dtype | None
              max_new_tokens: int = 160, temperature: float = 0.9, top_k: int = 40,
              seed: int = 0, eos_id: int = EOS_ID) -> dict:
     model.eval()
-    vocab = int(model.embed.num_embeddings)
+    vocab = int(model.vocabulary())  # role-based: never assume the embedding node is named "embed"
     ids = torch.tensor(list(prompt.encode("utf-8")), dtype=torch.long, device=device).unsqueeze(0)
     gen = torch.Generator(device="cpu").manual_seed(seed)
     out_ids: list[int] = []
@@ -710,7 +718,7 @@ def main(argv: list[str] | None = None) -> int:
     torch.manual_seed(args.seed)
     model = module.WeaselLMModel().to(device)
     total_params, body_params = _count_params(model)
-    vocab = int(model.embed.num_embeddings)
+    vocab = int(model.vocabulary())  # role-based: never assume the embedding node is named "embed"
     cfg = {
         "preset": args.preset,
         "proxy_scale": proxy_scale,
@@ -991,4 +999,3 @@ def _driver() -> str | None:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

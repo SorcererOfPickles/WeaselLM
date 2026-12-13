@@ -42,8 +42,11 @@ SCRIPTS = REPO_ROOT / "scripts"
 EXPORTS = REPO_ROOT / "build" / "train_accept" / "exports"
 
 #: Self-contained probe sizes.  ``proxy`` only touches the wind-tunnel downscale block:
-#: llama 384d/4L/vocab512 ~= 6.5 M params, photon 768d/4+4L ~= 77.5 M params.
-LLAMA_PROXY = {"d_model": 384, "n_heads": 6, "n_kv_heads": 2, "vocab_size": 512,
+#: llama 384d/4L/vocab512 ~= 6.4 M params, photon 768d/4+4L ~= 77.5 M params.
+#: RC2: the proxy GQA ratio is derived from the original 16:4 (4:1), so proxy n_heads
+#: must be a multiple of 4.  The former 6/2 config was refused (it silently changed the
+#: grouping to 3:1); 8/2 keeps 4:1 exactly.
+LLAMA_PROXY = {"d_model": 384, "n_heads": 8, "n_kv_heads": 2, "vocab_size": 512,
                "layer_ratio": 0.25}
 PHOTON_PROXY = {"d_model": 768, "n_heads": 12, "n_kv_heads": 4, "vocab_size": 512,
                 "layer_ratio": 0.25}

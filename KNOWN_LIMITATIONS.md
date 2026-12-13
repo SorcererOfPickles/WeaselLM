@@ -1,4 +1,4 @@
-# Known Limitations — WeaselLM Public Alpha RC1
+# Known Limitations — WeaselLM Public Alpha RC2
 
 Four categories, used consistently everywhere in the release documents:
 
@@ -16,14 +16,18 @@ Four categories, used consistently everywhere in the release documents:
 | Explicit L3 materialization is parameter-equivalent to the native module | 18 GPU cases at `seq=192`, all `max|Δlogits| = 0.0` (`docs/GPU_SEMANTIC_VERIFY.md` check 2) |
 | Scoped L3 identity (`subgraph.node`); overriding one module cannot leak into another | `tests/test_l3_semantics.py::test_l3_override_is_subgraph_scoped` |
 | Checkpoint migration `attn.* → attn.sdpa.*` with `strict=True` | `tests/test_checkpoint_migration.py` (6 tests); logits bit-identical after migration |
-| Static ledger equals the real deduplicated parameter count | `tests/test_registry_coverage.py`; all four presets plus materialized cases |
+| Static ledger equals the real deduplicated parameter count | `tests/test_registry_coverage.py`; five hand-built projects in `docs/RC2_ACCEPTANCE.md` (full and proxy, counted on the meta device in a clean subprocess) |
 | Sliding-window attention math (window 64) | GPU kernel 17.6→37.1 MB vs dense mask 18.0→68.0 MB; FP64 causality `max|Δ| = 0.0` |
 | CPU-only edit + analyze + export | `docs/RELEASE_ENV_ACCEPTANCE.md` (seven presets) |
 | CUDA training and inference on RTX 4070 (bf16) and Tesla V100 (fp16/fp32) | `docs/TRAINING_ACCEPTANCE.md` |
-| Checkpoint save / resume on the same architecture | boundary probe bit-identical (`|Δ| = 0`) |
+| Checkpoint save / resume on the same architecture | boundary probe bit-identical (`|Δ| = 0`), including the five RC2 hand-built projects (`docs/RC2_ACCEPTANCE.md`) |
 | Non-ASCII + spaces in project paths | `docs/RELEASE_ENV_ACCEPTANCE.md` (Chinese path, export, dry-run) |
-| Standalone bundle outside the repo with `PYTHONPATH` cleared | 3-step train executed in a clean venv |
+| Standalone bundle outside the repo with `PYTHONPATH` cleared | 3-step train executed in a clean venv; `scripts/rc2_probe.py` runs forward/backward with `PYTHONPATH` cleared |
 | GUI workflow: blank project → L0 editing → L1/L2 → L3 conversion → weight sharing → MoD → export | `docs/GUI_DOGFOOD.md` (8/8 workflows) |
+| Five architectures built from a blank project through the real GUI (standard, fully-tied loop, selectively-tied loop, FFN-only MoD, PHOTON+selective+MoD), then saved / torn down / reloaded / exported / trained | `docs/RC2_ACCEPTANCE.md`; `scripts/rc2_handbuilt_acceptance.py` (209/209 checks) |
+| Proxy GQA ratio is preserved (16 query / 4 KV → 4 query / 1 KV); llama and photon fidelity rows are `PRESERVED` | `tests/test_rc2_proxy_gqa.py`; `docs/RC2_ACCEPTANCE.md` |
+| Illegal architectures (unknown port, cycle, `Add` with one input) are rejected with a named diagnostic and no bundle | `docs/RC2_ACCEPTANCE.md`; `weasellm/compiler/dag.py::_check_port_connections` |
+| Renaming every node id leaves the ledger, real parameter count, loss, gradient norm and logits bit-identical | `docs/RC2_ACCEPTANCE.md` (all five projects) |
 
 ## Experimental
 
@@ -34,6 +38,8 @@ Four categories, used consistently everywhere in the release documents:
 | L3 graphs with hand-added `Linear`/`Norm` nodes | Only *additive* tensors (`TensorWrangle`, `LearnableParam`) are re-counted by the static ledger; structural edits are not fully re-derived. |
 | `Repeat` expansion view in the L0 diagram | Presentation only; it never changes the compiled model. |
 | `kv_cache_effective_*` ledger fields | Informational (what a rolling cache *would* cost); the runtime still allocates the full context. |
+| Multi-`Repeat` L0 topology navigation | RC2 fixed the container payload: clicking `enc2` / `local_dec` now opens *its own* subgraph instead of always layer 1. The routing is covered by the acceptance harness (`state.dive_into` is used only for the local decoder in `e_photon`), but a physical double-click on a second Repeat has not been exercised with real OS input. |
+| Free-text numeric params (`times="2"`) | The inspector stores text params as strings; RC2 taught the execution-depth counter (`dag._count_residual_layers`) and the fidelity report (`state._execution_depth`) to parse them. Codegen already did `int()`. A future inspector pass should normalise numeric strings at entry. |
 
 ## Unsupported
 
@@ -46,6 +52,9 @@ Four categories, used consistently everywhere in the release documents:
 | `Add(mode="gated")` | Raises `NotImplementedError` and emits a lint error rather than approximating. |
 | Changes to `Unchunk` semantics | Preserved as-is, including its deliberate one-chunk shift. |
 | `value_residual` outside a loop | The anchor is threaded only when the block is invoked repeatedly (`share_weights`); otherwise the root forward discards it, so `lam_v` has no effect. Documented as a P2 finding, deliberately not changed in RC1. |
+| Proxy GQA ratios that the proxy head count cannot express | Refused with `ProxyGQARatioError` (e.g. a 3:1 model with proxy `n_heads=4`). Set `proxy_scale.n_heads` to a multiple of the ratio's query term, or change the original head counts; the proxy never silently regroups heads. |
+| Renaming a node id in the GUI | There is no rename widget; the acceptance harness renames blueprint ids directly and proves the generated numbers are invariant. |
+| Deleting an unused subgraph in the GUI | Adding a `Repeat` always allocates a fresh block subgraph, so a project with three Repeats and two distinct blocks keeps one unused `block_N` (its class is emitted but never instantiated; ledger and real parameter counts are unaffected). No UI action removes it. |
 
 ## Unverified
 
@@ -58,6 +67,10 @@ Four categories, used consistently everywhere in the release documents:
 | bf16 / fp8 numerical equivalence on GPU | Not measured. |
 | Sliding-window behaviour at windows other than 64 and sequences other than 192 | Only `window=64`, `seq ∈ {64, 192}` are covered. |
 | PHOTON text quality at scale | RC1 only proves the pipeline trains and generates; no capability claim is made. |
+| Real mouse / keyboard acceptance of the five RC2 projects | The acceptance is callback-driven; physical drag, wheel zoom, rubber-band selection, native file-dialog clicks and real Tab keypresses were **not** injected. `docs/RC2_ACCEPTANCE.md` records the Callback-vs-manual split per project. |
+| Full-scale (non-proxy) training of all five projects | The real-corpus matrix trains the proxy; the full 209 M llama was additionally run forward+backward on the RTX 4070 in a clean subprocess, but full 12-step training + resume was only measured on the proxies. |
+| Physical double-click into the PHOTON local decoder (`block_2`) | Reached through `state.dive_into` after the L0 overview; the diagram payload was verified (`repeat_3 → layer 5`) but the physical click was not injected. |
+| CUDA venv + `.deps` precedence | `.deps` ships `torch 2.15.0+cpu`; when `PYTHONPATH` starts with `.deps`, it shadows the CUDA venv. All CUDA runs put `.venv-cuda\Lib\site-packages` first. Documented in `scripts/rc2_handbuilt_acceptance.py::cuda_env`. |
 
 ## Documented semantic deviations (PHOTON)
 

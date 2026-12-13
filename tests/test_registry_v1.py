@@ -179,7 +179,7 @@ def test_weighted_add_and_gated_add_error() -> None:
                 NodeDef(id="head", type="Linear", params={"in_dim": 32, "out_dim": 128, "bias": False}),
             ],
             edges=[
-                EdgeDef(id="e1", source="in:tokens", target="emb:ids"),
+                EdgeDef(id="e1", source="in:ids", target="emb:ids"),
                 EdgeDef(id="e2", source="emb:out", target="add:a"),
                 EdgeDef(id="e3", source="emb:out", target="add:b"),
                 EdgeDef(id="e4", source="add:out", target="head:x"),
@@ -208,8 +208,8 @@ def test_weighted_add_and_gated_add_error() -> None:
                 NodeDef(id="add", type="Add", params={"mode": "gated"}),
             ],
             edges=[
-                EdgeDef(id="e1", source="in:tokens", target="add:a"),
-                EdgeDef(id="e2", source="in:tokens", target="add:b"),
+                EdgeDef(id="e1", source="in:ids", target="add:a"),
+                EdgeDef(id="e2", source="in:ids", target="add:b"),
                 EdgeDef(id="e3", source="add:out", target="out:logits"),
             ],
         ),

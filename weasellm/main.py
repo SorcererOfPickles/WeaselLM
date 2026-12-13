@@ -9,7 +9,11 @@ from pathlib import Path
 
 from weasellm.compiler.codegen import generate_pytorch, render_bench_script
 from weasellm.compiler.dag import analyze_dag
-from weasellm.compiler.proxy_scale import build_proxy_blueprint, solve_analytical_baseline
+from weasellm.compiler.proxy_scale import (
+    build_proxy_blueprint,
+    normalize_proxy_scale,
+    solve_analytical_baseline,
+)
 from weasellm.compiler.resolve import resolve_blueprint
 from weasellm.compiler.shape_infer import infer_shapes_and_ledger
 from weasellm.formatting import format_params
@@ -50,8 +54,13 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
     )
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    # Record the *derived* proxy GQA configuration in the bundle: bench.py reads
+    # proxy_scale from this file, so writing the raw user value would make the
+    # exported fidelity report disagree with the GUI's (which uses the same
+    # ratio-preserving derivation).  The user's project (.loom) is never mutated.
     (out_dir / "architecture.json").write_text(
-        blueprint.model_dump_json(indent=2, by_alias=True), encoding="utf-8"
+        normalize_proxy_scale(blueprint).model_dump_json(indent=2, by_alias=True),
+        encoding="utf-8",
     )
 
     full_dir = out_dir / "full_model"

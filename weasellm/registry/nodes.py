@@ -1607,6 +1607,11 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
             "inner_layers": 1,
             "param_scope": "per_layer",
             "scalable": True,
+            # MoD is a wrapper modifier, not a node (see the registry's "MoD" note).
+            # Exposing both knobs here is what lets a project be built from the GUI:
+            # the inspector only renders parameters that already exist on the node.
+            "mod_capacity": 1.0,
+            "mod_scope": "block",
         },
         milestone="M0",
         infer_shape=_repeat_infer_shape,
@@ -1622,6 +1627,7 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         default_params={
             "chunk_size": 4,
             "method": "concat_proj",
+            "in_dim": "$d_model",
             "out_dim": "$d_model",
             "pad_to_multiple": True,
         },
@@ -1639,7 +1645,9 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         default_params={
             "chunk_size": 4,
             "method": "linear_split",
+            "in_dim": "$d_model",
             "out_dim": "$d_model",
+            "intra_chunk_ar": False,
             "source_chunk": "",
         },
         milestone="M3",
