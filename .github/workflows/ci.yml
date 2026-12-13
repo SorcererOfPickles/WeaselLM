@@ -36,12 +36,25 @@ jobs:
           python -c "import weasellm, weasellm.ui.app; print('import ok')"
 
       - name: Run full regression suite (headless X)
-        run: xvfb-run -a pytest -q -ra
+        run: |
+          xvfb-run -a python -m pytest -q -ra --durations=20 2>&1 | tee pytest.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Show the failing tests in the run summary
+        if: failure()
+        run: |
+          echo "### Failing tests" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^(FAILED|ERROR)" pytest.log | head -40 >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tail -60 pytest.log
 
       - name: Upload pytest log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: pytest-output
-          path: .pytest_cache
+          path: |
+            pytest.log
+            .pytest_cache
           if-no-files-found: ignore
