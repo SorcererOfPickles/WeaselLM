@@ -110,8 +110,14 @@ def test_four_level_dive_inside_navigation() -> None:
     state.dive_into("L2", "attn")
     state.dive_into("L3", "attn")
     assert len(state.nav_stack) == 4
-    assert "attn" in state.blueprint.l3_graphs
-    assert state.active_graph == "L3:attn"
+    # Browsing is read-only: the preview exists in the view but is NOT persisted.
+    assert state.blueprint.l3_graphs == {}
+    assert state.active_l3_graph() is not None
+    assert state.l3_state("llama_block", "attn") == "derived"
+    # An explicit conversion is what writes the graph.
+    key = state.materialize_active_l3()
+    assert key == "llama_block.attn"
+    assert state.l3_state("llama_block", "attn") == "custom"
     assert state.dive_up()
     assert state.active_graph == "L2:attn"
     state.jump_to_crumb(0)

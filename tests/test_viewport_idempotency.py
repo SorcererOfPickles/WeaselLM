@@ -111,7 +111,9 @@ def _first_node(state: AppState, graph_key: str):
     if graph_key == "root":
         return state.blueprint.graph.nodes[0]
     if graph_key.startswith("L3:"):
-        return state.blueprint.l3_graphs[graph_key[3:]].nodes[0]
+        graph = state.active_l3_graph()
+        assert graph is not None
+        return graph.nodes[0]
     return state.blueprint.subgraphs[graph_key].nodes[0]
 
 
@@ -157,7 +159,7 @@ def _assert_centred(
     """
     from weasellm.ui.viewport import CANVAS_PADDING
 
-    bounds = get_canvas_selection_bounds(state.blueprint, graph_key, node_ids)
+    bounds = get_canvas_selection_bounds(state.view_blueprint(), graph_key, node_ids)
     assert bounds is not None
     frame = CanvasPlacement(state.viewport(), bounds, padding=padding)
     sx, sy = frame.place((bounds.cx, bounds.cy))
@@ -285,7 +287,7 @@ def test_frame_selected_ignores_the_initial_camera_l1(ui, monkeypatch) -> None:
 def test_frame_selected_ignores_the_initial_camera_l3(ui, monkeypatch) -> None:
     state, tags = ui
     _go_to_l3(state, tags)
-    target = _first_node(state, "L3:attn")
+    target = _first_node(state, state.active_graph)
     _select(monkeypatch, [target.id])
 
     results = []
@@ -308,7 +310,7 @@ def test_alternating_frame_fit_reset_never_drifts(ui, monkeypatch, level: str) -
         graph_key = BLOCK
     elif level == "l3":
         _go_to_l3(state, tags)
-        graph_key = "L3:attn"
+        graph_key = state.active_graph
     else:
         tags["refresh_all"]()
         tags["render_view"]()
@@ -475,14 +477,14 @@ def test_viewport_operations_never_mutate_graph_space(ui, monkeypatch) -> None:
 def test_l3_node_editor_camera_is_absolute_and_idempotent(ui, monkeypatch) -> None:
     state, tags = ui
     _go_to_l3(state, tags)
-    target = _first_node(state, "L3:attn")
+    target = _first_node(state, state.active_graph)
     _select(monkeypatch, [target.id])
     positions_before = _node_positions(state)
     params_before = state.inf_full.ledger.total_params
 
     tags["viewport_command"]("frame")
     first = _camera(state)
-    _assert_centred(state, "L3:attn", [target.id], tags["zoom_state"]["view_size"])
+    _assert_centred(state, state.active_graph, [target.id], tags["zoom_state"]["view_size"])
     for _ in range(REPEAT):
         tags["viewport_command"]("frame")
         tags["render_view"]()
@@ -822,7 +824,7 @@ def test_frame_selected_50x_never_resizes_the_workspace_in_the_node_editor(ui, m
         graph_key = BLOCK
     else:
         _go_to_l3(state, tags)
-        graph_key = "L3:attn"
+        graph_key = state.active_graph
     target = _first_node(state, graph_key)
     _select(monkeypatch, [target.id])
 

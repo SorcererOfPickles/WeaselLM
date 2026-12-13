@@ -1,0 +1,22 @@
+{
+  "vocab_size": 32000,
+  "d_model": 1024,
+  "n_heads": 16,
+  "n_kv_heads": 4,
+  "n_layers": 16,
+  "max_seq_len": 4096,
+  "aux_loss_coef": 0.01,
+  "target_profile": "auto",
+  "proxy_scale": {
+    "vocab_size": 4096,
+    "d_model": 256,
+    "n_heads": 4,
+    "n_kv_heads": 2,
+    "layer_ratio": 0.25,
+    "aspect_ratio_tol": 0.35,
+    "baseline_match": "active_body_params"
+  },
+  "resolved_profile": "sm70_volta",
+  "recommended_dtype": "fp16",
+  "use_enable_gqa": false
+}

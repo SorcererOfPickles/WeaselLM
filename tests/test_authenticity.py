@@ -28,13 +28,18 @@ def test_l3_attention_uses_true_gqa_kv_dim() -> None:
     state.blueprint = bp
     state.dive_into("L2", "attn")
     state.dive_into("L3", "attn")
-    l3 = state.blueprint.l3_graphs["attn"]
+    # Browsing L3 is read-only: the derived preview is not persisted. Materialise it
+    # explicitly (the user-facing "convert to editable subgraph" action) before
+    # asserting on the stored graph.
+    key = state.materialize_active_l3()
+    assert key is not None
+    l3 = state.blueprint.l3_graphs[key]
     k_proj = next(n for n in l3.nodes if n.id == "k_proj")
     v_proj = next(n for n in l3.nodes if n.id == "v_proj")
 
     from weasellm.compiler.resolve import resolve_blueprint
 
-    resolved = resolve_blueprint(state.blueprint).blueprint.l3_graphs["attn"]
+    resolved = resolve_blueprint(state.blueprint).blueprint.l3_graphs[key]
     rk = next(n for n in resolved.nodes if n.id == "k_proj")
     rv = next(n for n in resolved.nodes if n.id == "v_proj")
     # d_model=1024, n_heads=16, n_kv_heads=4 -> kv_dim = 4 * 64 = 256
@@ -66,7 +71,34 @@ def test_wrangle_gated_formula_runs(tmp_path) -> None:
     state.blueprint = bp
     state.dive_into("L2", "attn")
     state.dive_into("L3", "attn")
-    wr = next(n for n in state.blueprint.l3_graphs["attn"].nodes if n.type == "TensorWrangle")
+    # No demo TensorWrangle is invented any more: the user adds one explicitly to the
+    # derived preview, then converts it into an editable subgraph.
+    from weasellm.schema import NodeDef
+
+    preview = state.active_l3_graph()
+    assert preview is not None
+    preview.nodes.append(
+        NodeDef(
+            id="wr_1",
+            type="TensorWrangle",
+            params={
+                "inputs": ["x"],
+                "outputs": ["out"],
+                "init_code": "",
+                "forward_code": "out = x",
+            },
+        )
+    )
+    key = state.materialize_active_l3()
+    assert key is not None
+    graph = state.blueprint.l3_graphs[key]
+    # Wire the wrangle into the existing flow (out:out is the module output port).
+    from weasellm.schema import EdgeDef
+
+    into_out = next(e for e in graph.edges if e.target == "out:out")
+    into_out.target = "wr_1:x"
+    graph.edges.append(EdgeDef(id="wr_out", **{"from": "wr_1:out", "to": "out:out"}))
+    wr = next(n for n in graph.nodes if n.type == "TensorWrangle")
     wr.params["init_code"] = "self.lam = nn.Parameter(torch.tensor(2.0))"
     wr.params["forward_code"] = "out = x * torch.sigmoid(self.lam)"
 

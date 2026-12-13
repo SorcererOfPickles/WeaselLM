@@ -37,7 +37,10 @@ def test_photon_preset_chunk_unchunk_and_cross_attn() -> None:
     assert not dag.diagnostics
 
     inf = infer_shapes_and_ledger(res.blueprint, dag)
-    assert not inf.diagnostics
+    # PHOTON deliberately emits informational diagnostics (sliding-window KV cache is
+    # still allocated at full context; source_chunk only wires orig_len). Only real
+    # errors are fatal.
+    assert [d for d in inf.diagnostics if d.level == "error"] == []
     # Verify 2-level Chunk(4) -> Chunk(4) -> Unchunk(4) -> Unchunk(4) restores S
     unchunk_edge = inf.edge_shapes["pe8"]
     assert isinstance(unchunk_edge[1], SymbolicDim)

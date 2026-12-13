@@ -9,6 +9,7 @@ from weasellm.compiler.dag import CompiledDAG
 from weasellm.compiler.dag import CompiledDAG, _kahn_sort
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.hardware import resolve_profile
+from weasellm.registry.nodes import l3_scope_owners, resolve_l3_override_key
 from weasellm.schema import ArchBlueprint, EdgeDef, NodeDef
 
 
@@ -52,6 +53,49 @@ def _unit_rms(z: torch.Tensor) -> torch.Tensor:
 def _rotate_half(x: torch.Tensor) -> torch.Tensor:
     x1, x2 = x.chunk(2, dim=-1)
     return torch.cat((-x2, x1), dim=-1)
+
+
+def _sliding_window_causal_sdpa(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    window: int,
+    scale: float | None = None,
+) -> torch.Tensor:
+    """O(T * W) chunked sliding-window causal SDPA (never materializes a [T, T] mask).
+
+    The one and only implementation: ``Attention`` and ``SDPA_Core`` both call this,
+    so a materialized L3 attention graph cannot drift away from the native module.
+
+    ``q``/``k``/``v`` are [B, H, T, D] with the GQA K/V head expansion already
+    applied, and ``k``/``v`` must cover the same query length.  Token ``i`` attends
+    to token ``j`` iff ``0 <= i - j <= window``.
+    """
+    bsz, n_heads, seq_len, head_dim = q.shape
+    w = max(1, int(window))
+    pad = (w - (seq_len % w)) % w
+    q_p = F.pad(q, (0, 0, 0, pad)) if pad > 0 else q
+    k_p = F.pad(k, (0, 0, 0, pad)) if pad > 0 else k
+    v_p = F.pad(v, (0, 0, 0, pad)) if pad > 0 else v
+    n_blk = q_p.shape[2] // w
+    q_b = q_p.view(bsz, n_heads, n_blk, w, head_dim)
+    k_b = k_p.view(bsz, n_heads, n_blk, w, head_dim)
+    v_b = v_p.view(bsz, n_heads, n_blk, w, head_dim)
+    sdpa_kwargs = {} if scale is None else {"scale": scale}
+    out0 = F.scaled_dot_product_attention(
+        q_b[:, :, 0], k_b[:, :, 0], v_b[:, :, 0], is_causal=True, **sdpa_kwargs
+    )
+    if n_blk > 1:
+        k_win = torch.cat([k_b[:, :, :-1], k_b[:, :, 1:]], dim=3)
+        v_win = torch.cat([v_b[:, :, :-1], v_b[:, :, 1:]], dim=3)
+        qi = torch.arange(w, device=q.device)[:, None]
+        kj = torch.arange(2 * w, device=q.device)[None, :]
+        win_mask = (kj >= qi) & (kj <= w + qi)
+        out_rest = F.scaled_dot_product_attention(q_b[:, :, 1:], k_win, v_win, attn_mask=win_mask, **sdpa_kwargs)
+        return torch.cat([out0.unsqueeze(2), out_rest], dim=2).reshape(
+            bsz, n_heads, n_blk * w, head_dim
+        )[:, :, :seq_len, :]
+    return out0[:, :, :seq_len, :]
 
 
 class RotaryEmbedding(nn.Module):
@@ -182,26 +226,7 @@ class Attention(nn.Module):
             if self.n_rep > 1:
                 k = k.repeat_interleave(self.n_rep, dim=1)
                 v = v.repeat_interleave(self.n_rep, dim=1)
-            w = self.window_size
-            pad = (w - (seq_len % w)) % w
-            q_p = F.pad(q, (0, 0, 0, pad)) if pad > 0 else q
-            k_p = F.pad(k, (0, 0, 0, pad)) if pad > 0 else k
-            v_p = F.pad(v, (0, 0, 0, pad)) if pad > 0 else v
-            n_blk = q_p.shape[2] // w
-            q_b = q_p.view(bsz, self.n_heads, n_blk, w, self.head_dim)
-            k_b = k_p.view(bsz, self.n_heads, n_blk, w, self.head_dim)
-            v_b = v_p.view(bsz, self.n_heads, n_blk, w, self.head_dim)
-            out0 = F.scaled_dot_product_attention(q_b[:, :, 0], k_b[:, :, 0], v_b[:, :, 0], is_causal=True)
-            if n_blk > 1:
-                k_win = torch.cat([k_b[:, :, :-1], k_b[:, :, 1:]], dim=3)
-                v_win = torch.cat([v_b[:, :, :-1], v_b[:, :, 1:]], dim=3)
-                qi = torch.arange(w, device=x.device)[:, None]
-                kj = torch.arange(2 * w, device=x.device)[None, :]
-                win_mask = (kj >= qi) & (kj <= w + qi)
-                out_rest = F.scaled_dot_product_attention(q_b[:, :, 1:], k_win, v_win, attn_mask=win_mask)
-                out = torch.cat([out0.unsqueeze(2), out_rest], dim=2).reshape(bsz, self.n_heads, n_blk * w, self.head_dim)[:, :, :seq_len, :]
-            else:
-                out = out0[:, :, :seq_len, :]
+            out = _sliding_window_causal_sdpa(q, k, v, self.window_size)
         elif self.use_enable_gqa and self.n_rep > 1:
             try:
                 if self.mask_type == "causal" and kv is not None and kv_len != seq_len:
@@ -638,42 +663,131 @@ class SDPA_Core(nn.Module):
         n_kv_heads: int | None = None,
         rope_mode: str = "none",
         max_seq_len: int = 4096,
+        window_size: int = 0,
+        qk_norm: bool = False,
+        attn_softcap: float = 0.0,
+        value_residual: bool = False,
+        lambda_init: float = 1.0,
+        dim: int = 0,
+        rope_base: float = 10000.0,
     ) -> None:
         super().__init__()
         self.mask_type = mask_type
-        self.scale = scale if scale > 0 else None
+        self.scale = scale if scale is not None and scale > 0 else None
         self.n_heads = max(1, int(n_heads))
         self.n_kv_heads = max(1, int(n_kv_heads if n_kv_heads is not None else self.n_heads))
         self.rope_mode = rope_mode
         self.max_seq_len = max_seq_len
+        self.rope_base = float(rope_base)
+        # ``window_size`` is only meaningful for a sliding-window mask, exactly like Attention.
+        self.window_size = int(window_size) if str(mask_type) == "sliding_window" else 0
+        self.attn_softcap = float(attn_softcap)
+        self.qk_norm = bool(qk_norm)
+        self.value_residual = bool(value_residual)
+        self.dim = int(dim) if int(dim) > 0 else 0
+        self.head_dim = self.dim // self.n_heads if self.dim > 0 else 0
+        self.q_norm = RMSNorm(self.head_dim) if (self.qk_norm and self.head_dim > 0) else None
+        self.k_norm = RMSNorm(self.head_dim) if (self.qk_norm and self.head_dim > 0) else None
         self._rope: RotaryEmbedding | None = None
+        if self.value_residual:
+            self.lam_v = nn.Parameter(torch.tensor(float(lambda_init)))
 
-    def forward(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        v_anchor: torch.Tensor | None = None,
+        return_v: bool = False,
+    ):
         if q.dim() == 3:
-            if self.n_heads > 1:
-                bsz, seq_len, dim = q.shape
-                kv_len = k.shape[1]
-                head_dim = dim // self.n_heads
-                kv_dim = self.n_kv_heads * head_dim
-                q_h = q.view(bsz, seq_len, self.n_heads, head_dim).transpose(1, 2)
-                k_in = k[..., :kv_dim] if k.shape[-1] > kv_dim else k
-                v_in = v[..., :kv_dim] if v.shape[-1] > kv_dim else v
-                k_h = k_in.view(bsz, kv_len, self.n_kv_heads, head_dim).transpose(1, 2)
-                v_h = v_in.view(bsz, kv_len, self.n_kv_heads, head_dim).transpose(1, 2)
-                if self.rope_mode == "self":
-                    if self._rope is None or self._rope.inv_freq.shape[0] * 2 != head_dim:
-                        self._rope = RotaryEmbedding(
-                            head_dim,
-                            max_seq_len=max(self.max_seq_len, seq_len, kv_len),
-                        ).to(q.device)
-                    cos, sin = self._rope(max(seq_len, kv_len), q.device)
-                    qf, kf = q_h.float(), k_h.float()
-                    q_h = ((qf * cos[:, :, :seq_len, :]) + (_rotate_half(qf) * sin[:, :, :seq_len, :])).to(q_h.dtype)
-                    k_h = ((kf * cos[:, :, :kv_len, :]) + (_rotate_half(kf) * sin[:, :, :kv_len, :])).to(k_h.dtype)
-                n_rep = self.n_heads // self.n_kv_heads
-                if n_rep > 1:
-                    k_h = k_h.repeat_interleave(n_rep, dim=1)
-                    v_h = v_h.repeat_interleave(n_rep, dim=1)
+            bsz, seq_len, dim = q.shape
+            kv_len = k.shape[1]
+            head_dim = self.head_dim if self.head_dim > 0 else dim // self.n_heads
+            kv_dim = self.n_kv_heads * head_dim
+            q_h = q.reshape(bsz, seq_len, self.n_heads, head_dim).transpose(1, 2)
+            k_in = k[..., :kv_dim] if k.shape[-1] > kv_dim else k
+            v_in = v[..., :kv_dim] if v.shape[-1] > kv_dim else v
+            k_h = k_in.reshape(bsz, kv_len, self.n_kv_heads, head_dim).transpose(1, 2)
+            v_h = v_in.reshape(bsz, kv_len, self.n_kv_heads, head_dim).transpose(1, 2)
+            restore_3d = True
+        else:
+            q_h, k_h, v_h = q, k, v
+            bsz, seq_len = q_h.shape[0], q_h.shape[2]
+            dim = q_h.shape[-1] * q_h.shape[1]
+            kv_len, head_dim = k_h.shape[2], q_h.shape[-1]
+            restore_3d = False
+        n_rep = max(1, q_h.shape[1] // max(1, v_h.shape[1]))
+
+        if self.qk_norm:
+            if self.q_norm is None or self.k_norm is None or self.q_norm.weight.numel() != head_dim:
+                self.q_norm = RMSNorm(head_dim).to(q_h.device)
+                self.k_norm = RMSNorm(head_dim).to(q_h.device)
+            q_h = self.q_norm(q_h)
+            k_h = self.k_norm(k_h)
+
+        # Pure-functional Value Residual (ResFormer): the anchor is threaded in by the
+        # caller exactly like Attention.forward, never read from mutable module state.
+        v_out = None
+        if self.value_residual:
+            if v_anchor is not None and v_anchor.shape == v_h.shape:
+                v_h = v_h + self.lam_v * v_anchor
+            v_out = v_h.detach()
+
+        if self.rope_mode == "self":
+            if self._rope is None or self._rope.inv_freq.shape[0] * 2 != head_dim:
+                self._rope = RotaryEmbedding(
+                    head_dim,
+                    max_seq_len=max(self.max_seq_len, seq_len, kv_len),
+                    base=self.rope_base,
+                ).to(q_h.device)
+            cos, sin = self._rope(max(seq_len, kv_len), q_h.device)
+            qf, kf = q_h.float(), k_h.float()
+            q_h = ((qf * cos[:, :, :seq_len, :]) + (_rotate_half(qf) * sin[:, :, :seq_len, :])).to(q_h.dtype)
+            k_h = ((kf * cos[:, :, :kv_len, :]) + (_rotate_half(kf) * sin[:, :, :kv_len, :])).to(k_h.dtype)
+
+        if self.attn_softcap > 0:
+            # Gemma-2 style logit soft-capping: tanh(score/cap)*cap keeps logits bounded.
+            if n_rep > 1:
+                k_h = k_h.repeat_interleave(n_rep, dim=1)
+                v_h = v_h.repeat_interleave(n_rep, dim=1)
+            cap = self.attn_softcap
+            if self.scale is None:
+                scores = torch.matmul(q_h, k_h.transpose(-1, -2)) / math.sqrt(head_dim)
+            else:
+                scores = torch.matmul(q_h, k_h.transpose(-1, -2)) * self.scale
+            scores = cap * torch.tanh(scores / cap)
+            if self.mask_type == "causal":
+                mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=q_h.device).tril()
+                scores = scores.masked_fill(~mask, float("-inf"))
+            elif self.mask_type == "sliding_window":
+                mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=q_h.device).tril()
+                if self.window_size > 0:
+                    qi = torch.arange(seq_len, device=q_h.device)[:, None]
+                    kj = torch.arange(kv_len, device=q_h.device)[None, :]
+                    mask = mask & ((qi - kj) <= self.window_size)
+                scores = scores.masked_fill(~mask, float("-inf"))
+            probs = torch.softmax(scores, dim=-1)
+            out = torch.matmul(probs, v_h)
+        elif (
+            self.mask_type == "sliding_window"
+            and self.window_size > 0
+            and seq_len > self.window_size
+            and seq_len == kv_len
+        ):
+            # Same O(T * W) chunked sliding-window path as Attention (one implementation).
+            if n_rep > 1:
+                k_h = k_h.repeat_interleave(n_rep, dim=1)
+                v_h = v_h.repeat_interleave(n_rep, dim=1)
+            out = _sliding_window_causal_sdpa(q_h, k_h, v_h, self.window_size, self.scale)
+        else:
+            if n_rep > 1:
+                k_h = k_h.repeat_interleave(n_rep, dim=1)
+                v_h = v_h.repeat_interleave(n_rep, dim=1)
+            if self.mask_type == "causal" and seq_len != kv_len:
+                attn_mask = torch.ones(seq_len, kv_len, dtype=torch.bool, device=q_h.device).tril()
+                out = F.scaled_dot_product_attention(q_h, k_h, v_h, attn_mask=attn_mask, scale=self.scale)
+            else:
                 out = F.scaled_dot_product_attention(
                     q_h,
                     k_h,
@@ -681,16 +795,12 @@ class SDPA_Core(nn.Module):
                     is_causal=(self.mask_type in ("causal", "sliding_window")),
                     scale=self.scale,
                 )
-                return out.transpose(1, 2).contiguous().view(bsz, seq_len, dim)
-            out = F.scaled_dot_product_attention(
-                q.unsqueeze(1),
-                k.unsqueeze(1),
-                v.unsqueeze(1),
-                is_causal=(self.mask_type in ("causal", "sliding_window")),
-                scale=self.scale,
-            )
-            return out.squeeze(1)
-        return F.scaled_dot_product_attention(q, k, v, is_causal=(self.mask_type in ("causal", "sliding_window")), scale=self.scale)
+
+        if restore_3d:
+            out = out.transpose(1, 2).contiguous().view(bsz, seq_len, dim)
+        if return_v:
+            return out, v_out
+        return out
 
 
 class Scan_Core(nn.Module):
@@ -775,13 +885,45 @@ def _camel_case(name: str) -> str:
     return "".join(part.capitalize() for part in _safe_ident(name).split("_") if part)
 
 
-def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = True) -> str:
+def _l3_ambiguous_key_warnings(blueprint: ArchBlueprint) -> list[str]:
+    """Render header comments for bare L3 keys that scoping rules force us to ignore.
+
+    Scope identity and the resolution order themselves live in
+    ``weasellm.registry.nodes.resolve_l3_override_key`` (shared with the resource
+    ledger), so codegen and the ledger cannot drift apart on which override applies.
+    """
+    owners = l3_scope_owners(blueprint)
+    warnings: list[str] = []
+    for key in sorted(blueprint.l3_graphs):
+        if "." in key:
+            continue
+        scopes = owners.get(key, [])
+        if len(scopes) > 1:
+            warnings.append(
+                f"# WARNING: bare L3 key {key!r} ignored "
+                f"(ambiguous across {', '.join(scopes)})"
+            )
+    return warnings
+
+
+def _is_l3_overridden(blueprint: ArchBlueprint, subgraph_id: str | None, node_id: str) -> bool:
+    """True when a materialized L3 graph takes over this module node."""
+    return resolve_l3_override_key(blueprint, subgraph_id, node_id) is not None
+
+
+def _emit_module_init(
+    node: NodeDef,
+    blueprint: ArchBlueprint,
+    allow_l3: bool = True,
+    subgraph_id: str | None = None,
+) -> str:
     p = node.params
     nid = _safe_ident(node.id)
     max_seq = blueprint.global_config.max_seq_len
 
-    if allow_l3 and node.id in blueprint.l3_graphs:
-        return f"self.{nid} = L3Module_{_camel_case(node.id)}()"
+    l3_key = resolve_l3_override_key(blueprint, subgraph_id, node.id) if allow_l3 else None
+    if l3_key is not None:
+        return f"self.{nid} = L3Module_{_camel_case(l3_key)}()"
 
     if node.type == "TokenEmbedding":
         return f"self.{nid} = nn.Embedding({int(p['vocab_size'])}, {int(p['dim'])})"
@@ -882,10 +1024,19 @@ def _emit_module_init(node: NodeDef, blueprint: ArchBlueprint, allow_l3: bool = 
         n_heads = int(p.get("n_heads", 1))
         n_kv_heads = int(p.get("n_kv_heads", n_heads))
         rope_mode = str(p.get("rope_mode", "none"))
+        window_size = int(p.get("window_size", 0) or 0)
+        qk_norm = bool(p.get("qk_norm", False))
+        attn_softcap = float(p.get("attn_softcap", 0.0) or 0.0)
+        value_residual = bool(p.get("value_residual", False))
+        lambda_init = float(p.get("lambda_init", 1.0))
+        dim = int(p.get("dim", 0) or 0)
+        rope_base = float(p.get("rope_base", 10000.0))
         return (
             f"self.{nid} = SDPA_Core(mask_type={str(p.get('mask_type', 'causal'))!r}, "
             f"scale={float(p.get('scale', 0.0))}, n_heads={n_heads}, n_kv_heads={n_kv_heads}, "
-            f"rope_mode={rope_mode!r}, max_seq_len={max_seq})"
+            f"rope_mode={rope_mode!r}, max_seq_len={max_seq}, window_size={window_size}, "
+            f"qk_norm={qk_norm}, attn_softcap={attn_softcap}, value_residual={value_residual}, "
+            f"lambda_init={lambda_init}, dim={dim}, rope_base={rope_base})"
         )
     if node.type == "Scan_Core":
         return f"self.{nid} = Scan_Core(mode={str(p.get('mode', 'linear_decay'))!r})"
@@ -926,6 +1077,46 @@ def _subgraph_has_aux(sg_obj: Any) -> bool:
     )
 
 
+def _node_threads_value_residual(node: NodeDef) -> bool:
+    """True when this node consumes/exposes a value-residual anchor at codegen time."""
+    if node.type not in ("Attention", "SDPA_Core"):
+        return False
+    if str(node.params.get("attn_mode", "self")) == "cross":
+        # Native Attention only applies the value residual to self attention (kv is None).
+        return False
+    return bool(node.params.get("value_residual", False))
+
+
+def _l3_graph_threads_value_residual(graph: Any) -> bool:
+    """True when an L3 graph can accept ``v_anchor`` and return ``v_out``."""
+    if not graph:
+        return False
+    return any(_node_threads_value_residual(n) for n in graph.nodes)
+
+
+def _subgraph_has_value_residual(
+    sg_obj: Any,
+    blueprint: ArchBlueprint | None,
+    subgraph_id: str | None,
+) -> bool:
+    """True when this graph's forward threads a value-residual anchor to its blocks."""
+    if not sg_obj:
+        return False
+    for node in sg_obj.nodes:
+        if not _node_threads_value_residual(node):
+            continue
+        if node.type == "Attention" and blueprint is not None:
+            l3_key = resolve_l3_override_key(blueprint, subgraph_id, node.id)
+            if l3_key is not None:
+                # The override must thread the anchor itself; a graph that drops
+                # value_residual=True is rejected loudly in ``_emit_forward_lines``.
+                if _l3_graph_threads_value_residual(blueprint.l3_graphs[l3_key]):
+                    return True
+                continue
+        return True
+    return False
+
+
 def _emit_forward_lines(
     nodes: list[NodeDef],
     edges: list[EdgeDef],
@@ -933,6 +1124,9 @@ def _emit_forward_lines(
     inputs: list[str],
     outputs: list[str],
     blueprint: ArchBlueprint | None = None,
+    subgraph_id: str | None = None,
+    allow_l3: bool = True,
+    v_anchor_expr: str | None = None,
 ) -> list[str]:
     node_map = {n.id: n for n in nodes}
     # Map target "node_id:port" -> source expression
@@ -986,13 +1180,52 @@ def _emit_forward_lines(
             else:
                 lines.append(f"v_{snid}_out = self.{snid}({arg})")
         elif node.type == "Attention":
-            if node.params.get("attn_mode", "self") == "cross":
+            l3_key = (
+                resolve_l3_override_key(blueprint, subgraph_id, node.id)
+                if allow_l3 and blueprint is not None
+                else None
+            )
+            if l3_key is not None:
+                # The materialized L3 graph owns this module: call it with its own input ports.
+                l3_inputs = blueprint.l3_graphs[l3_key].inputs
+                call_args = ", ".join(src_expr_by_target[f"{nid}:{port}"] for port in l3_inputs)
+                if _node_threads_value_residual(node):
+                    if not _l3_graph_threads_value_residual(blueprint.l3_graphs[l3_key]):
+                        raise ValueError(
+                            f"L3 override {l3_key!r} for module {node.id!r} does not implement "
+                            "value_residual=True (its attention core has no value-residual anchor): "
+                            "the exported model would silently drop the value residual. Add "
+                            "value_residual=True (and lambda_init) to the SDPA_Core/Attention node "
+                            "inside the L3 graph, or set value_residual=False on the module."
+                        )
+                    if v_anchor_expr is None:
+                        raise ValueError(
+                            f"value_residual=True on Attention {node.id!r} cannot be threaded: "
+                            "the enclosing graph has no value-residual anchor slot (the root "
+                            "graph has none). Move the module into a Repeat block."
+                        )
+                    lines.append(
+                        f"v_{snid}_out, _v_out = self.{snid}({call_args}, "
+                        f"v_anchor={v_anchor_expr}, return_v=True)"
+                    )
+                else:
+                    lines.append(f"v_{snid}_out = self.{snid}({call_args})")
+            elif node.params.get("attn_mode", "self") == "cross":
                 q_arg = src_expr_by_target[f"{nid}:q"]
                 kv_arg = src_expr_by_target[f"{nid}:kv"]
                 lines.append(f"v_{snid}_out = self.{snid}({q_arg}, kv={kv_arg})")
-            elif bool(node.params.get("value_residual", False)):
+            elif _node_threads_value_residual(node):
+                if v_anchor_expr is None:
+                    raise ValueError(
+                        f"value_residual=True on Attention {node.id!r} cannot be threaded: "
+                        "the enclosing graph has no value-residual anchor slot (the root "
+                        "graph has none). Move the module into a Repeat block."
+                    )
                 arg = src_expr_by_target[f"{nid}:x"]
-                lines.append(f"v_{snid}_out, _v_out = self.{snid}({arg}, v_anchor=v_anchor, return_v=True)")
+                lines.append(
+                    f"v_{snid}_out, _v_out = self.{snid}({arg}, "
+                    f"v_anchor={v_anchor_expr}, return_v=True)"
+                )
             else:
                 arg = src_expr_by_target[f"{nid}:x"]
                 lines.append(f"v_{snid}_out = self.{snid}({arg})")
@@ -1031,8 +1264,9 @@ def _emit_forward_lines(
                 else:
                     lines.append(f"_n_loops_{snid} = int(num_loops) if num_loops is not None else {times}")
 
-                sg_obj = blueprint.subgraphs.get(str(node.params.get("subgraph", ""))) if blueprint else None
-                has_vr = bool(sg_obj and any(n.type == "Attention" and bool(n.params.get("value_residual", False)) for n in sg_obj.nodes))
+                sg_id = str(node.params.get("subgraph", ""))
+                sg_obj = blueprint.subgraphs.get(sg_id) if blueprint else None
+                has_vr = _subgraph_has_value_residual(sg_obj, blueprint, sg_id)
                 has_aux = _subgraph_has_aux(sg_obj)
 
                 if has_vr:
@@ -1097,8 +1331,9 @@ def _emit_forward_lines(
                     for sl in step_lines:
                         lines.append(f"    {sl}")
             else:
-                sg_obj = blueprint.subgraphs.get(str(node.params.get("subgraph", ""))) if blueprint else None
-                has_vr = bool(sg_obj and any(n.type == "Attention" and bool(n.params.get("value_residual", False)) for n in sg_obj.nodes))
+                sg_id = str(node.params.get("subgraph", ""))
+                sg_obj = blueprint.subgraphs.get(sg_id) if blueprint else None
+                has_vr = _subgraph_has_value_residual(sg_obj, blueprint, sg_id)
                 has_aux = _subgraph_has_aux(sg_obj)
                 if has_vr and has_aux:
                     lines.append(f"for _block in self.{snid}:")
@@ -1124,7 +1359,19 @@ def _emit_forward_lines(
             q_a = src_expr_by_target[f"{nid}:q"]
             k_a = src_expr_by_target[f"{nid}:k"]
             v_a = src_expr_by_target[f"{nid}:v"]
-            lines.append(f"v_{snid}_out = self.{snid}({q_a}, {k_a}, {v_a})")
+            if _node_threads_value_residual(node):
+                if v_anchor_expr is None:
+                    raise ValueError(
+                        f"value_residual=True on SDPA_Core {node.id!r} cannot be threaded: "
+                        "the enclosing graph has no value-residual anchor slot (the root "
+                        "graph has none)."
+                    )
+                lines.append(
+                    f"v_{snid}_out, _v_out = self.{snid}({q_a}, {k_a}, {v_a}, "
+                    f"v_anchor={v_anchor_expr}, return_v=True)"
+                )
+            else:
+                lines.append(f"v_{snid}_out = self.{snid}({q_a}, {k_a}, {v_a})")
         elif node.type == "Scan_Core":
             u_a = src_expr_by_target[f"{nid}:u"]
             d_a = src_expr_by_target[f"{nid}:decay"]
@@ -1163,14 +1410,36 @@ def _emit_forward_lines(
             n_heads = int(node.params.get("n_heads", 0))
             in_exprs = [src_expr_by_target[f"{nid}:in_{i}"] for i in range(n_in)]
             if n_heads > 0 and n_in == 2:
-                # Per-head concat with single-head broadcast (e.g. MLA [k^C, broadcast(k^R)])
+                # Per-head concat with single-head broadcast (e.g. MLA [k^C, broadcast(k^R)]).
+                # Shapes alone are ambiguous (a shared d_rope tail and a per-head n_heads*d_rope
+                # tail are both divisible by n_heads), so honour the producer's head declaration
+                # when it has one: RoPE(n_heads=1) emits a shared tail, RoPE(n_heads=n) a per-head one.
                 a_e, b_e = in_exprs
+                broadcast_b: bool | None = None
+                for edge in edges:
+                    if edge.target == f"{nid}:in_1":
+                        producer = node_map.get(edge.source.split(":", 1)[0])
+                        if producer is not None and producer.type == "RoPE":
+                            try:
+                                prod_heads: int | None = max(1, int(producer.params.get("n_heads", 1)))
+                            except (TypeError, ValueError):
+                                prod_heads = None
+                            if prod_heads == 1:
+                                broadcast_b = True
+                            elif prod_heads == n_heads:
+                                broadcast_b = False
+                        break
                 lines.append(f"_ca_{snid} = {a_e}.view({a_e}.shape[0], {a_e}.shape[1], {n_heads}, -1)")
-                lines.append(
-                    f"_cb_{snid} = {b_e}.unsqueeze(2).expand(-1, -1, {n_heads}, -1) "
-                    f"if {b_e}.shape[-1] < {n_heads} * 2 or {b_e}.shape[-1] % {n_heads} != 0 "
-                    f"else {b_e}.view({b_e}.shape[0], {b_e}.shape[1], {n_heads}, -1)"
-                )
+                if broadcast_b is True:
+                    lines.append(f"_cb_{snid} = {b_e}.unsqueeze(2).expand(-1, -1, {n_heads}, -1)")
+                elif broadcast_b is False:
+                    lines.append(f"_cb_{snid} = {b_e}.view({b_e}.shape[0], {b_e}.shape[1], {n_heads}, -1)")
+                else:
+                    lines.append(
+                        f"_cb_{snid} = {b_e}.unsqueeze(2).expand(-1, -1, {n_heads}, -1) "
+                        f"if {b_e}.shape[-1] < {n_heads} * 2 or {b_e}.shape[-1] % {n_heads} != 0 "
+                        f"else {b_e}.view({b_e}.shape[0], {b_e}.shape[1], {n_heads}, -1)"
+                    )
                 lines.append(
                     f"v_{snid}_out = torch.cat([_ca_{snid}, _cb_{snid}], dim=-1).reshape({a_e}.shape[0], {a_e}.shape[1], -1)"
                 )
@@ -1283,6 +1552,9 @@ def _emit_weight_binding_lines(
             continue
         tgt_sg, tgt_nid = bt.target_ref
         if tgt_sg is None and tgt_nid != nid:
+            if _is_l3_overridden(blueprint, None, nid) or _is_l3_overridden(blueprint, None, tgt_nid):
+                # A materialized L3 graph owns these parameters: there is no native submodule to tie.
+                continue
             lines.extend(_emit_param_tie_stmts(f"self.{_safe_ident(nid)}", f"self.{_safe_ident(tgt_nid)}", node.type))
 
     # 2. Repeat blocks with repeat_shared / group_shared / explicit nodes
@@ -1305,7 +1577,11 @@ def _emit_weight_binding_lines(
         shared_nodes = []
         for sn in sg.nodes:
             bt = binding_plan.get(sg_name, sn.id)
-            if bt is not None and bt.mode in ("repeat_shared", "group_shared", "explicit"):
+            if (
+                bt is not None
+                and bt.mode in ("repeat_shared", "group_shared", "explicit")
+                and not _is_l3_overridden(blueprint, sg_name, sn.id)
+            ):
                 shared_nodes.append((sn, bt))
 
         if not shared_nodes:
@@ -1318,6 +1594,8 @@ def _emit_weight_binding_lines(
             snid = _safe_ident(sn.id)
             if bt.mode == "repeat_shared" or (bt.target_ref is not None and bt.target_ref[0] == sg_name):
                 tgt_snid = _safe_ident(bt.target_ref[1]) if bt.target_ref else snid
+                if _is_l3_overridden(blueprint, sg_name, bt.target_ref[1] if bt.target_ref else sn.id):
+                    continue
                 lines.extend(
                     _emit_param_tie_stmts(
                         f"getattr(_rep_{rnid}_i.{snid}, 'inner', _rep_{rnid}_i.{snid})",
@@ -1328,6 +1606,8 @@ def _emit_weight_binding_lines(
                 )
             elif bt.target_ref is not None and bt.target_ref[0] is None:
                 tgt_rnid = _safe_ident(bt.target_ref[1])
+                if _is_l3_overridden(blueprint, None, bt.target_ref[1]):
+                    continue
                 lines.extend(
                     _emit_param_tie_stmts(
                         f"_rep_{rnid}_i.{snid}",
@@ -1351,9 +1631,22 @@ def _emit_weight_binding_lines(
 def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArtifacts:
     """Compile a resolved blueprint into zero-runtime pure PyTorch code."""
     sections: list[str] = [_PREAMBLE]
+    l3_warnings = _l3_ambiguous_key_warnings(blueprint)
+    if l3_warnings:
+        # Keep the module docstring first, then document ignored L3 keys in the header.
+        sections[0] = _PREAMBLE.replace(
+            '"""Standalone zero-runtime PyTorch model generated by WeaselLM."""\n',
+            '"""Standalone zero-runtime PyTorch model generated by WeaselLM."""\n\n'
+            + "\n".join(l3_warnings)
+            + "\n\n",
+            1,
+        )
     sections.extend(_emit_wrangle_classes(blueprint))
 
-    # Level 3 custom tensor-graph modules
+    # Level 3 custom tensor-graph modules: emit one class per declared graph.
+    # This enumerates definitions only; scope-aware takeover is resolved by
+    # resolve_l3_override_key, so an unused (or ambiguous legacy) graph is still registered
+    # as a class but never instantiated in place of a native module.
     for l3_id, l3_sg in blueprint.l3_graphs.items():
         cls_name = f"L3Module_{_camel_case(l3_id)}"
         l3_nodes = {n.id: n for n in l3_sg.nodes}
@@ -1361,15 +1654,40 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
         if len(l3_order) != len(l3_sg.nodes):
             l3_order = [n.id for n in l3_sg.nodes]
         init_lines = [f"        {_emit_module_init(l3_nodes[nid], blueprint, allow_l3=False)}" for nid in l3_order]
+        threads_vr = _l3_graph_threads_value_residual(l3_sg)
         in_args = ", ".join(f"{_safe_ident(p)}: torch.Tensor" for p in l3_sg.inputs)
-        fwd_lines = _emit_forward_lines(l3_sg.nodes, l3_sg.edges, l3_order, l3_sg.inputs, l3_sg.outputs, blueprint)
+        if threads_vr:
+            # Same value-residual contract as the native Attention: the caller threads a
+            # detached anchor in and asks for the next anchor back.
+            in_args += ", v_anchor: torch.Tensor | None = None, return_v: bool = False"
+        fwd_lines = _emit_forward_lines(
+            l3_sg.nodes,
+            l3_sg.edges,
+            l3_order,
+            l3_sg.inputs,
+            l3_sg.outputs,
+            blueprint,
+            allow_l3=False,
+            v_anchor_expr=("v_anchor" if threads_vr else None),
+        )
+        if threads_vr:
+            last_ret = fwd_lines[-1]
+            if not last_ret.startswith("return "):
+                raise ValueError(f"L3 graph {l3_id!r} has no return statement to extend with v_out")
+            ret_expr = last_ret[7:]
+            fwd_lines[-1] = "if return_v:"
+            fwd_lines.append(f"    return {ret_expr}, _v_out")
+            fwd_lines.append(f"return {ret_expr}")
+            ret_annotation = ""
+        else:
+            ret_annotation = " -> torch.Tensor"
         fwd_block = "\n".join(f"        {ln}" for ln in fwd_lines)
         sections.append(
             f"class {cls_name}(nn.Module):\n"
             f"    def __init__(self) -> None:\n"
             f"        super().__init__()\n"
             + ("\n".join(init_lines) if init_lines else "        pass")
-            + f"\n\n    def forward(self, {in_args}) -> torch.Tensor:\n"
+            + f"\n\n    def forward(self, {in_args}){ret_annotation}:\n"
             + fwd_block
             + "\n"
         )
@@ -1389,8 +1707,8 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
             for n in sg.nodes:
                 if n.type == "SwiGLU":
                     n.params["mod_capacity"] = ffn_mod_cap
-        init_lines = [f"        {_emit_module_init(sg_nodes[nid], blueprint)}" for nid in order]
-        has_vr = any(n.type == "Attention" and bool(n.params.get("value_residual", False)) for n in sg.nodes)
+        init_lines = [f"        {_emit_module_init(sg_nodes[nid], blueprint, subgraph_id=sg_id)}" for nid in order]
+        has_vr = _subgraph_has_value_residual(sg, blueprint, sg_id)
         in_args = ", ".join(
             f"{_safe_ident(p)}: torch.Tensor | None = None" if p == "e" else f"{_safe_ident(p)}: torch.Tensor"
             for p in sg.inputs
@@ -1399,7 +1717,16 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
             if "e" not in sg.inputs and len(sg.inputs) == 1:
                 in_args += ", e: torch.Tensor | None = None"
             in_args += ", v_anchor: torch.Tensor | None = None"
-        fwd_lines = _emit_forward_lines(sg.nodes, sg.edges, order, sg.inputs, sg.outputs, blueprint)
+        fwd_lines = _emit_forward_lines(
+            sg.nodes,
+            sg.edges,
+            order,
+            sg.inputs,
+            sg.outputs,
+            blueprint,
+            subgraph_id=sg_id,
+            v_anchor_expr=("v_anchor" if has_vr else None),
+        )
         has_aux = _subgraph_has_aux(sg)
         if has_aux:
             last_ret = fwd_lines[-1]
@@ -1428,7 +1755,7 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
     # Root WeaselLMModel
     root_nodes = {n.id: n for n in blueprint.graph.nodes}
     root_order = dag.root_order or [n.id for n in blueprint.graph.nodes]
-    init_lines = [f"        {_emit_module_init(root_nodes[nid], blueprint)}" for nid in root_order]
+    init_lines = [f"        {_emit_module_init(root_nodes[nid], blueprint, subgraph_id=None)}" for nid in root_order]
 
     # Weight tying
     tie_lines: list[str] = []

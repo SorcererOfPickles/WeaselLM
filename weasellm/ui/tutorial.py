@@ -178,7 +178,7 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
     TutorialStep(
         "5.1", "自定义算子（TensorWrangle）",
         "理解代码逃生舱的用法。",
-        "在 L3 底部把前向公式改成 out = x * torch.sigmoid(self.lam)，初始化代码用 self.lam = nn.Parameter(torch.tensor(2.0))，确认状态为绿色「语法有效」。",
+        "L3 视图是只读派生预览：先点顶部「转换为可编辑子图」把它变成可编辑的自定义子图，再在底部把前向公式改成 out = x * torch.sigmoid(self.lam)，初始化代码用 self.lam = nn.Parameter(torch.tensor(2.0))，确认状态为绿色「语法有效」。",
         "TensorWrangle 会被编译成一个独立 nn.Module，init_code 写进 __init__，forward_code 写进 forward，输入端口名就是变量名。想接两路输入，需要先给节点增加输入端口。",
         "可用于实现门控输出、差分注意力等非标准算子。",
         "llama", ("L3", "attn"),
@@ -279,7 +279,7 @@ _EN_STEPS: dict[str, tuple[str, str, str, str]] = {
     "4.2": ("DeepSeek MLA (Low-Rank + Decoupled RoPE)", "In L3 add c_KV (1024->128) + Norm for k^C/v, plus a separate k^R -> RoPE branch joined via Concat (n_heads=16), and set SDPA_Core rope_mode=none.",
             "Content (q^C, k^C) stays RoPE-free while decoupled (q^R, k^R) goes through the standalone RoPE node—mathematically identical to DeepSeek-V2/V3 MLA in training.",
             "Full MHA expressiveness with smaller KV cache than GQA."),
-    "5.1": ("Custom operator (TensorWrangle)", "Edit the forward formula to `out = x * torch.sigmoid(self.lam)` with `self.lam = nn.Parameter(torch.tensor(2.0))`; wait for the green 'syntax ok'.",
+    "5.1": ("Custom operator (TensorWrangle)", "The L3 view is a read-only derived preview: press 'Convert to Editable' in the toolbar first, then edit the forward formula to `out = x * torch.sigmoid(self.lam)` with `self.lam = nn.Parameter(torch.tensor(2.0))`; wait for the green 'syntax ok'.",
             "The block is compiled into its own nn.Module: init_code goes to __init__, forward_code to forward, port names become variable names.",
             "Enables gated outputs, differential attention, etc."),
     "5.2": ("Export and verify", "Click 'Export Code' and wait for DRY-RUN OK in the log.",

@@ -1,0 +1,5 @@
+=== model.py --dry-run (rc=0) ===
+DRY-RUN OK: logits shape=(2, 16, 32000)
+
+=== bench.py --dry-run (rc=0) ===
+bench.py --dry-run OK on cpu: loss=8.4038

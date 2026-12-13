@@ -1,0 +1,198 @@
+{
+  "L0_overview": {
+    "nav_stack": [
+      [
+        "L0",
+        "模型总览"
+      ],
+      [
+        "L1",
+        "llama_block"
+      ],
+      [
+        "L2",
+        "attn"
+      ],
+      [
+        "L3",
+        "llama_block.attn"
+      ]
+    ],
+    "plain_mode": true,
+    "nodes": []
+  },
+  "L1_block": {
+    "nav_stack": [
+      [
+        "L0",
+        "模型总览"
+      ],
+      [
+        "L1",
+        "llama_block"
+      ],
+      [
+        "L2",
+        "attn"
+      ],
+      [
+        "L3",
+        "llama_block.attn"
+      ]
+    ],
+    "plain_mode": true,
+    "nodes": [
+      {
+        "id": "norm1",
+        "type": "RMSNorm",
+        "pos": [
+          115.0,
+          70.0
+        ]
+      },
+      {
+        "id": "attn",
+        "type": "Attention",
+        "pos": [
+          275.0,
+          70.0
+        ]
+      },
+      {
+        "id": "res1",
+        "type": "Add",
+        "pos": [
+          345.0,
+          265.0
+        ]
+      },
+      {
+        "id": "norm2",
+        "type": "RMSNorm",
+        "pos": [
+          445.0,
+          70.0
+        ]
+      },
+      {
+        "id": "ffn",
+        "type": "SwiGLU",
+        "pos": [
+          605.0,
+          70.0
+        ]
+      },
+      {
+        "id": "res2",
+        "type": "Add",
+        "pos": [
+          665.0,
+          265.0
+        ]
+      }
+    ]
+  },
+  "L2_attn": {
+    "nav_stack": [
+      [
+        "L0",
+        "模型总览"
+      ],
+      [
+        "L1",
+        "llama_block"
+      ],
+      [
+        "L2",
+        "attn"
+      ],
+      [
+        "L3",
+        "llama_block.attn"
+      ]
+    ],
+    "plain_mode": true,
+    "nodes": []
+  },
+  "L3_wrangle": {
+    "nav_stack": [
+      [
+        "L0",
+        "模型总览"
+      ],
+      [
+        "L1",
+        "llama_block"
+      ],
+      [
+        "L2",
+        "attn"
+      ],
+      [
+        "L3",
+        "llama_block.attn"
+      ]
+    ],
+    "plain_mode": true,
+    "nodes": [
+      {
+        "id": "q_proj",
+        "type": "Linear",
+        "pos": [
+          135.0,
+          25.0
+        ]
+      },
+      {
+        "id": "k_proj",
+        "type": "Linear",
+        "pos": [
+          135.0,
+          165.0
+        ]
+      },
+      {
+        "id": "v_proj",
+        "type": "Linear",
+        "pos": [
+          135.0,
+          305.0
+        ]
+      },
+      {
+        "id": "sdpa",
+        "type": "SDPA_Core",
+        "pos": [
+          330.0,
+          165.0
+        ]
+      },
+      {
+        "id": "o_proj",
+        "type": "Linear",
+        "pos": [
+          560.0,
+          165.0
+        ]
+      }
+    ]
+  },
+  "L2_ffn": {
+    "nav_stack": [
+      [
+        "L0",
+        "模型总览"
+      ],
+      [
+        "L1",
+        "llama_block"
+      ],
+      [
+        "L2",
+        "ffn"
+      ]
+    ],
+    "plain_mode": true,
+    "nodes": []
+  }
+}

@@ -1,0 +1,16 @@
+{"model": "Proxy", "seed": 42, "step": 1, "tokens": 128, "loss": 8.396162986755371, "train_ce_loss": 8.396162986755371, "train_aux_loss": 0.0, "train_total_loss": 8.396162986755371}
+{"model": "Proxy", "seed": 42, "step": 2, "tokens": 256, "loss": 8.39716911315918, "train_ce_loss": 8.39716911315918, "train_aux_loss": 0.0, "train_total_loss": 8.39716911315918}
+{"model": "Proxy", "seed": 42, "step": 3, "tokens": 384, "loss": 8.369853019714355, "train_ce_loss": 8.369853019714355, "train_aux_loss": 0.0, "train_total_loss": 8.369853019714355}
+{"model": "Proxy", "seed": 42, "step": 4, "tokens": 512, "loss": 8.397015571594238, "train_ce_loss": 8.397015571594238, "train_aux_loss": 0.0, "train_total_loss": 8.397015571594238}
+{"model": "Proxy", "seed": 42, "step": 5, "tokens": 640, "loss": 8.416926383972168, "train_ce_loss": 8.416926383972168, "train_aux_loss": 0.0, "train_total_loss": 8.416926383972168}
+{"model": "Proxy", "seed": 42, "step": 6, "tokens": 768, "loss": 8.360051155090332, "train_ce_loss": 8.360051155090332, "train_aux_loss": 0.0, "train_total_loss": 8.360051155090332}
+{"model": "Proxy", "seed": 42, "step": 7, "tokens": 896, "loss": 8.352324485778809, "train_ce_loss": 8.352324485778809, "train_aux_loss": 0.0, "train_total_loss": 8.352324485778809}
+{"model": "Proxy", "seed": 42, "step": 8, "tokens": 1024, "loss": 8.33470630645752, "train_ce_loss": 8.33470630645752, "train_aux_loss": 0.0, "train_total_loss": 8.33470630645752}
+{"model": "LlamaBaseline", "seed": 42, "step": 1, "tokens": 128, "loss": 8.385601043701172, "train_ce_loss": 8.385601043701172, "train_aux_loss": 0.0, "train_total_loss": 8.385601043701172}
+{"model": "LlamaBaseline", "seed": 42, "step": 2, "tokens": 256, "loss": 8.354129791259766, "train_ce_loss": 8.354129791259766, "train_aux_loss": 0.0, "train_total_loss": 8.354129791259766}
+{"model": "LlamaBaseline", "seed": 42, "step": 3, "tokens": 384, "loss": 8.354198455810547, "train_ce_loss": 8.354198455810547, "train_aux_loss": 0.0, "train_total_loss": 8.354198455810547}
+{"model": "LlamaBaseline", "seed": 42, "step": 4, "tokens": 512, "loss": 8.420616149902344, "train_ce_loss": 8.420616149902344, "train_aux_loss": 0.0, "train_total_loss": 8.420616149902344}
+{"model": "LlamaBaseline", "seed": 42, "step": 5, "tokens": 640, "loss": 8.362279891967773, "train_ce_loss": 8.362279891967773, "train_aux_loss": 0.0, "train_total_loss": 8.362279891967773}
+{"model": "LlamaBaseline", "seed": 42, "step": 6, "tokens": 768, "loss": 8.388405799865723, "train_ce_loss": 8.388405799865723, "train_aux_loss": 0.0, "train_total_loss": 8.388405799865723}
+{"model": "LlamaBaseline", "seed": 42, "step": 7, "tokens": 896, "loss": 8.358200073242188, "train_ce_loss": 8.358200073242188, "train_aux_loss": 0.0, "train_total_loss": 8.358200073242188}
+{"model": "LlamaBaseline", "seed": 42, "step": 8, "tokens": 1024, "loss": 8.356618881225586, "train_ce_loss": 8.356618881225586, "train_aux_loss": 0.0, "train_total_loss": 8.356618881225586}

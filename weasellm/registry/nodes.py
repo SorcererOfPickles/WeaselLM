@@ -5,7 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from weasellm.schema import NodeDef, NodeType, ParamValue, SubgraphDef, SymbolicDim, TensorShape
+from weasellm.schema import (
+    ArchBlueprint,
+    NodeDef,
+    NodeType,
+    ParamValue,
+    SubgraphDef,
+    SymbolicDim,
+    TensorShape,
+)
 
 
 @dataclass(frozen=True)
@@ -726,3 +734,58 @@ def resolve_node_ports(
         return (in_t, out_t)
 
     return (spec.inputs, spec.outputs)
+
+
+# ---------------------------------------------------------------------------
+# Scoped L3 override resolution (node identity is (graph scope, node id))
+# ---------------------------------------------------------------------------
+
+def l3_scope_owners(blueprint: ArchBlueprint) -> dict[str, list[str]]:
+    """Map every node id to the graph scopes that define it (``root`` or a subgraph id).
+
+    A node id is only unique inside its own graph: ``llama_block.attn`` and
+    ``local_dec_block.attn`` are different modules that happen to share a name.
+    """
+    owners: dict[str, list[str]] = {}
+
+    def register(node_id: str, scope: str) -> None:
+        scopes = owners.setdefault(node_id, [])
+        if scope not in scopes:
+            scopes.append(scope)
+
+    for node in blueprint.graph.nodes:
+        register(node.id, "root")
+    for sg_id, sg in blueprint.subgraphs.items():
+        for node in sg.nodes:
+            register(node.id, sg_id)
+    return {node_id: sorted(scopes) for node_id, scopes in owners.items()}
+
+
+def resolve_l3_override_key(
+    blueprint: ArchBlueprint, subgraph_id: str | None, node_id: str
+) -> str | None:
+    """Resolve the ``l3_graphs`` key overriding one module node, scope-aware.
+
+    Resolution order (must match codegen exactly, otherwise the ledger and the
+    generated model disagree about which modules are replaced):
+
+    1. The scoped key ``"{subgraph_id}.{node_id}"``; root-graph nodes have no prefix.
+    2. The legacy bare ``node_id`` key, but only while exactly one graph scope
+       defines that id. Bare keys that are ambiguous across scopes are ignored.
+
+    Returns the key into ``blueprint.l3_graphs`` or ``None`` when the node is native.
+    Never creates or mutates L3 graphs.
+    """
+    l3_graphs = blueprint.l3_graphs
+    if not l3_graphs:
+        return None
+    if subgraph_id is not None:
+        scoped_key = f"{subgraph_id}.{node_id}"
+        if scoped_key in l3_graphs:
+            return scoped_key
+    if node_id not in l3_graphs:
+        return None
+    owners = l3_scope_owners(blueprint).get(node_id, [])
+    if len(owners) == 1:
+        return node_id
+    return None

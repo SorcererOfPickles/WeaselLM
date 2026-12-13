@@ -688,7 +688,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if key is None:
             return None
         try:
-            return get_canvas_content_bounds(state.blueprint, key)
+            # ``view_blueprint`` injects a read-only L3 preview so Fit All / Frame
+            # Selected see the same nodes the canvas is drawing.
+            return get_canvas_content_bounds(state.view_blueprint(), key)
         except Exception:  # noqa: BLE001 - a broken blueprint must not break the UI
             return None
 
@@ -1040,7 +1042,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         # (blueprint positions + measured widget sizes).  It never divides/multiplies by
         # the current zoom and never resizes a container, so pressing F is idempotent
         # and cannot shrink the workspace (the reported bug).
-        bounds = get_canvas_selection_bounds(state.blueprint, key, selected)
+        bounds = get_canvas_selection_bounds(state.view_blueprint(), key, selected)
         if bounds is None:
             _fit_all()
             return
@@ -1168,7 +1170,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 on_selection_changed=_diagram_selection_changed,
             )
         else:
-            sync_node_positions(state.blueprint)
+            # ``view_blueprint`` injects the read-only L3 preview (when the module is
+            # still native) into a throw-away copy; the project blueprint is untouched.
+            bp_view = state.view_blueprint()
+            sync_node_positions(bp_view)
             # Capture the L3 node rectangles *before* the container is torn down: this
             # branch recreates ``l3_editor_wrap``, so render_node_canvas would otherwise
             # find no live node to measure and Frame Selected would centre an estimate.
@@ -1179,7 +1184,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 pass
             render_node_canvas(
                 "l3_editor_wrap",
-                state.blueprint,
+                bp_view,
                 f"L3:{top_id}",
                 state=state,
                 on_graph_change=_refresh_ledger_only,
@@ -1195,7 +1200,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 on_reset_view=_reset_view,
             )
             # Inline TensorWrangle code editor if a Wrangle node exists in this L3 graph
-            l3_sg = state.blueprint.l3_graphs.get(top_id)
+            l3_sg = bp_view.l3_graphs.get(top_id)
             if l3_sg is not None:
                 wrangle = next((n for n in l3_sg.nodes if n.type == "TensorWrangle"), None)
                 if wrangle is not None:
@@ -1458,6 +1463,50 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     if is_en()
                     else "切换 L0 架构总览与宏观节点编图模式"
                 )
+
+        # L3 module state: native -> derived (read-only preview) -> custom (editable)
+        if top_lvl == "L3":
+            dpg.add_text("│", parent="graph_tabs_bar", color=(88, 102, 124))
+            try:
+                _l3_state = state.l3_state_for_key(top_id)
+                _l3_convertible = _l3_conversion_is_exact(top_id)
+            except Exception:  # noqa: BLE001 - a malformed key must not break the bar
+                _l3_state, _l3_convertible = "native", False
+            if _l3_state == "custom":
+                badge = dpg.add_text(
+                    "已物化 · Custom" if not is_en() else "Custom graph",
+                    parent="graph_tabs_bar",
+                    color=(164, 181, 121),
+                )
+                with dpg.tooltip(badge):
+                    dpg.add_text(
+                        "This subgraph takes over codegen; edits are persisted"
+                        if is_en()
+                        else "该子图已接管 Codegen，所有编辑都会持久化"
+                    )
+            else:
+                conv_lbl = "Convert to Editable" if is_en() else "转换为可编辑子图"
+                conv_btn = dpg.add_button(
+                    label=conv_lbl,
+                    parent="graph_tabs_bar",
+                    callback=lambda: _materialize_l3() if _l3_convertible else None,
+                    enabled=_l3_convertible,
+                )
+                with dpg.tooltip(conv_btn):
+                    if _l3_convertible:
+                        dpg.add_text(
+                            "Derived view is read-only and does NOT affect the exported model. "
+                            "Convert to make it editable (and codegen-owned)."
+                            if is_en()
+                            else "派生视图是只读的，不会影响导出模型；转换为可编辑子图后才会接管 Codegen。"
+                        )
+                    else:
+                        dpg.add_text(
+                            "Conversion is disabled: this module type would not be numerically "
+                            "equivalent (FFN width is not expressible yet). Keep it native."
+                            if is_en()
+                            else "暂不可转换：该模块类型转换后无法保证数值等价（FFN 宽度尚不可表达），请保持原生模块。"
+                        )
 
         # Loop fold/expand toggle in Level 0 Overview when root graph has Repeat
         if top_lvl == "L0" and not state.l0_edit_mode and any(n.type == "Repeat" for n in state.blueprint.graph.nodes):
@@ -1772,6 +1821,38 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         _enter_graph_view()
         _refresh_all()
 
+    def _l3_conversion_is_exact(key: str) -> bool:
+        """True when converting this module to an L3 subgraph is numerically exact.
+
+        Attention/SDPA_Core has a parameter-equivalent decomposition (and the window /
+        QK-norm / softcap / value-residual paths are emitted by codegen).  SwiGLU is not
+        yet width-equivalent because ``d_model * mult`` is not expressible with the
+        current ``$var`` pool, so the convert action is disabled for it instead of
+        silently producing a different model.
+        """
+        try:
+            sg_id, node_id = state._scope_for_key(key)
+            target = state._find_l3_target(sg_id, node_id)
+        except Exception:  # noqa: BLE001 - unknown module: do not offer conversion
+            return False
+        if target is None:
+            return False
+        _, node = target
+        return node.type == "Attention"
+
+    def _materialize_l3() -> None:
+        """Explicitly convert the module being viewed into an editable L3 subgraph.
+
+        Browsing L3 only derives a read-only preview; this is the single user action
+        that persists a custom graph (and therefore takes over codegen).
+        """
+        key = state.materialize_active_l3()
+        if key is None:
+            state.last_log = "当前模块不可转换为可编辑子图"
+        else:
+            state.last_log = f"已转换为可编辑子图：{key}"
+        _refresh_all()
+
     def _set_lang(code: str) -> None:
         set_lang(code)
         state.lang = code if code == "en" else "zh"
@@ -2052,8 +2133,11 @@ def run_dogfood_tour(out_dir: Path) -> None:
         nodes_info = []
         if top_lvl == "L1" and top_id in state.blueprint.subgraphs:
             nodes_info = [{"id": n.id, "type": n.type, "pos": list(n.position)} for n in state.blueprint.subgraphs[top_id].nodes]
-        elif top_lvl == "L3" and top_id in state.blueprint.l3_graphs:
-            nodes_info = [{"id": n.id, "type": n.type, "pos": list(n.position)} for n in state.blueprint.l3_graphs[top_id].nodes]
+        elif top_lvl == "L3" and state.active_l3_graph() is not None:
+            # The rendered L3 graph may be a read-only preview that is not persisted
+            # yet, so read it through the view API instead of indexing ``l3_graphs``.
+            l3_graph = state.active_l3_graph()
+            nodes_info = [{"id": n.id, "type": n.type, "pos": list(n.position)} for n in l3_graph.nodes]
         layout_report[name] = {
             "nav_stack": state.nav_stack,
             "plain_mode": state.plain_mode,

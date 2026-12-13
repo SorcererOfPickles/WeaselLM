@@ -2,17 +2,28 @@
 
 from __future__ import annotations
 
+import ast
+import re
 from dataclasses import dataclass, field
 
 from weasellm.compiler.dag import CompiledDAG
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
-from weasellm.registry.nodes import NODE_REGISTRY, ParamIdentity, ResourceContext, resolve_node_ports
+from weasellm.registry.nodes import (
+    NODE_REGISTRY,
+    ParamIdentity,
+    ResourceContext,
+    l3_scope_owners,
+    resolve_l3_override_key,
+    resolve_node_ports,
+)
 from weasellm.schema import (
     ArchBlueprint,
     DimExpr,
     EdgeDef,
+    GraphDef,
     LintDiagnostic,
     NodeDef,
+    SubgraphDef,
     SymbolicDim,
     TensorShape,
 )
@@ -29,8 +40,16 @@ class LedgerSummary:
     flops_per_token: int = 0
     weights_fp16_mb: float = 0.0
     weights_q4_mb: float = 0.0
+    # K/V cache actually allocated by the runtime: always the full context length
+    # (rolled/rolling KV cache is not implemented, so sliding windows do NOT shrink it).
     kv_cache_32k_gb: float = 0.0
     kv_cache_128k_gb: float = 0.0
+    # Hypothetical K/V cache if a rolling cache honoured sliding windows (informational only).
+    kv_cache_effective_32k_gb: float = 0.0
+    kv_cache_effective_128k_gb: float = 0.0
+    # Largest bounded attention span in tokens (max window_size over sliding-window
+    # attention nodes); 0 means every attention is full-context. Informational only.
+    attn_window_tokens: int = 0
 
 
 @dataclass
@@ -61,6 +80,212 @@ def _format_shape(shape: TensorShape) -> str:
     return "[" + ", ".join(parts) + "]"
 
 
+# ---------------------------------------------------------------------------
+# TensorWrangle (L3 escape hatch) learnable-parameter accounting
+# ---------------------------------------------------------------------------
+
+_WRANGLE_SHAPE_FUNCS = frozenset({"randn", "zeros", "ones", "empty", "full"})
+
+
+def _call_name(func: ast.AST) -> str | None:
+    """Best-effort callee name for ``nn.Parameter`` / ``torch.randn`` style calls."""
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    if isinstance(func, ast.Name):
+        return func.id
+    return None
+
+
+def _int_literal(expr: ast.AST) -> int | None:
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, int) and not isinstance(expr.value, bool):
+        return int(expr.value)
+    return None
+
+
+def _literal_tensor_numel(expr: ast.AST) -> int | None:
+    """Element count of a Python literal used as ``torch.tensor(<literal>)`` data."""
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, (int, float)) and not isinstance(expr.value, bool):
+        return 1
+    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.USub, ast.UAdd)):
+        return _literal_tensor_numel(expr.operand)
+    if isinstance(expr, (ast.List, ast.Tuple)):
+        if not expr.elts:
+            return 0
+        children = [_literal_tensor_numel(elt) for elt in expr.elts]
+        if any(size is None for size in children):
+            return None
+        if len(set(children)) != 1:
+            return None  # ragged literal: the tensor shape is ambiguous
+        return len(expr.elts) * int(children[0])
+    return None
+
+
+def _shape_call_numel(call: ast.Call) -> int | None:
+    """Element count of ``torch.randn(...)`` / ``torch.zeros(...)`` shape calls."""
+    args: list[ast.AST] = list(call.args)
+    if _call_name(call.func) == "full":
+        args = args[:1]  # torch.full(shape, fill_value, ...)
+    if not args:
+        return None
+    if len(args) == 1 and isinstance(args[0], (ast.List, ast.Tuple)):
+        dims = [_int_literal(elt) for elt in args[0].elts]
+    else:
+        dims = [_int_literal(arg) for arg in args]
+    total = 1
+    for dim in dims:
+        if dim is None or dim < 0:
+            return None
+        total *= dim
+    return total
+
+
+def _parameter_numel(expr: ast.AST) -> int | None:
+    """Static ``numel()`` of the tensor wrapped by a single ``nn.Parameter(...)`` call."""
+    if isinstance(expr, ast.Call):
+        name = _call_name(expr.func)
+        if name == "tensor":
+            return _literal_tensor_numel(expr.args[0]) if expr.args else None
+        if name in _WRANGLE_SHAPE_FUNCS:
+            return _shape_call_numel(expr)
+    return None
+
+
+def _parse_wrangle_init_params(init_code: str) -> tuple[int, bool]:
+    """Statically count learnable tensors created by a TensorWrangle ``init_code``.
+
+    Returns ``(numel, uncertain)``. Only ``nn.Parameter(...)`` tensors are counted.
+    Shape expressions that cannot be resolved statically fall back to one parameter
+    per ``nn.Parameter`` occurrence and set ``uncertain`` so callers can lint them.
+    """
+    src = (init_code or "").strip()
+    if not src:
+        return (0, False)
+    try:
+        tree = ast.parse(src, mode="exec")
+    except SyntaxError:
+        fallback = src.count("nn.Parameter(")
+        return (fallback, fallback > 0)
+
+    total = 0
+    occurrences = 0
+    uncertain = False
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and _call_name(node.func) == "Parameter"):
+            continue
+        occurrences += 1
+        numel = _parameter_numel(node.args[0]) if node.args else None
+        if numel is None:
+            uncertain = True
+            total += 1
+        else:
+            total += numel
+    unparsed = src.count("nn.Parameter(") - occurrences
+    if unparsed > 0:
+        # Dynamically assembled parameter lists: charge one each but flag the guess.
+        uncertain = True
+        total += unparsed
+    return (total, uncertain)
+
+
+def _l3_override(blueprint: ArchBlueprint, node_id: str, subgraph_id: str | None) -> SubgraphDef | None:
+    """Return the L3 subgraph overriding ``node_id`` in the current scope, if any."""
+    key = resolve_l3_override_key(blueprint, subgraph_id, node_id)
+    return blueprint.l3_graphs.get(key) if key is not None else None
+
+
+def _iter_blueprint_graphs(blueprint: ArchBlueprint) -> list[tuple[str | None, GraphDef | SubgraphDef]]:
+    """Every graph definition in the blueprint, exactly once (no Repeat unrolling)."""
+    graphs: list[tuple[str | None, GraphDef | SubgraphDef]] = [(None, blueprint.graph)]
+    graphs.extend((sg_id, sg) for sg_id, sg in blueprint.subgraphs.items())
+    graphs.extend((f"L3:{l3_id}", sg) for l3_id, sg in blueprint.l3_graphs.items())
+    return graphs
+
+
+def _accumulate_attention_kv(
+    ledger: LedgerSummary,
+    *,
+    node_id: str,
+    subgraph_id: str | None,
+    kv_dim: int,
+    seq_scale: float,
+    param_mult: int,
+    params: dict,
+    diagnostics: list[LintDiagnostic],
+    emitted_diag_keys: set[str],
+) -> None:
+    """Charge K/V cache bytes for one attention module.
+
+    The runtime has no rolling cache: a sliding-window attention still allocates a
+    full-context K/V cache, so the legacy ``kv_cache_*_gb`` fields are unchanged.
+    The lint + ``kv_cache_effective_*_gb`` fields document what a rolling cache would save.
+    """
+    kv_bytes_per_tok = 2 * kv_dim * 2  # K and V in fp16 (2 bytes)
+    sliding = str(params.get("mask_type", "causal")) == "sliding_window"
+    window = int(params.get("window_size", 0) or 0) if sliding else 0
+    if sliding and window > 0:
+        ledger.attn_window_tokens = max(ledger.attn_window_tokens, window)
+    for context, legacy_field, effective_field in (
+        (32768, "kv_cache_32k_gb", "kv_cache_effective_32k_gb"),
+        (131072, "kv_cache_128k_gb", "kv_cache_effective_128k_gb"),
+    ):
+        # Actual allocation: always the full context length (no rolling cache).
+        setattr(
+            ledger,
+            legacy_field,
+            getattr(ledger, legacy_field) + (kv_bytes_per_tok * context * seq_scale * param_mult) / (1024**3),
+        )
+        # Hypothetical allocation if the window were honoured by a rolling cache.
+        span = min(context, window) if window > 0 else context
+        setattr(
+            ledger,
+            effective_field,
+            getattr(ledger, effective_field) + (kv_bytes_per_tok * span * seq_scale * param_mult) / (1024**3),
+        )
+    if not sliding:
+        return
+    key = f"kv-window:{subgraph_id or 'root'}:{node_id}"
+    if key in emitted_diag_keys:
+        return
+    emitted_diag_keys.add(key)
+    if window > 0:
+        message = f"{node_id}: window={window} but KV cache still allocated at full context length (no rolling cache)"
+    else:
+        message = (
+            f"{node_id}: mask_type='sliding_window' has no positive window_size; "
+            "attention falls back to full causal context"
+        )
+    diagnostics.append(LintDiagnostic(node_id=node_id, subgraph_id=subgraph_id, level="warn", message=message))
+
+
+def _emit_inert_param_diagnostics(
+    blueprint: ArchBlueprint, diagnostics: list[LintDiagnostic]
+) -> None:
+    """Flag node parameters that are accepted by the schema but never reach codegen."""
+    for subgraph_id, graph in _iter_blueprint_graphs(blueprint):
+        for node in graph.nodes:
+            if node.type == "Chunk":
+                diagnostics.append(
+                    LintDiagnostic(
+                        node_id=node.id,
+                        subgraph_id=subgraph_id,
+                        level="warn",
+                        message="Chunk.pad_to_multiple is always enabled (parameter is inert)",
+                    )
+                )
+            elif node.type == "Unchunk":
+                diagnostics.append(
+                    LintDiagnostic(
+                        node_id=node.id,
+                        subgraph_id=subgraph_id,
+                        level="warn",
+                        message=(
+                            "Unchunk.source_chunk only wires orig_len; "
+                            "it is not emitted as a constructor argument"
+                        ),
+                    )
+                )
+
+
 def _infer_graph(
     nodes: list[NodeDef],
     edges: list[EdgeDef],
@@ -80,6 +305,7 @@ def _infer_graph(
     seen_param_ids: set[str] | None = None,
     binding_plan: WeightBindingPlan | None = None,
     seen_binding_keys: set[str] | None = None,
+    emitted_diag_keys: set[str] | None = None,
 ) -> dict[str, TensorShape]:
     if param_registry is None:
         param_registry = {}
@@ -87,6 +313,8 @@ def _infer_graph(
         seen_param_ids = set()
     if seen_binding_keys is None:
         seen_binding_keys = set()
+    if emitted_diag_keys is None:
+        emitted_diag_keys = set()
     node_map = {n.id: n for n in nodes}
     # Map target "node_id:port" -> source shape
     incoming_by_target: dict[str, tuple[EdgeDef, TensorShape]] = {}
@@ -119,6 +347,60 @@ def _infer_graph(
         node = node_map[nid]
         p = node.params
         out_shapes: dict[str, TensorShape] = {}
+
+        # An explicit L3 override replaces this module at codegen time: the native
+        # module emits no parameters, while the L3Module_* still instantiates every
+        # learnable tensor declared in the L3 graph. For the default derived graphs the
+        # replacement is parameter-equivalent to the native module, so only the purely
+        # additive custom tensors (TensorWrangle / LearnableParam) need counting here.
+        override_sg = _l3_override(blueprint, nid, subgraph_id)
+        if override_sg is not None:
+            override_key = resolve_l3_override_key(blueprint, subgraph_id, nid)
+            takeover_diag = f"l3-takeover:{override_key}"
+            if takeover_diag not in emitted_diag_keys:
+                emitted_diag_keys.add(takeover_diag)
+                cls_suffix = "".join(
+                    part.capitalize() for part in re.split(r"[^A-Za-z0-9]+", str(override_key)) if part
+                )
+                diagnostics.append(
+                    LintDiagnostic(
+                        node_id=nid,
+                        subgraph_id=subgraph_id,
+                        level="warn",
+                        message=f"L3 自定义图已接管模块: {override_key}（导出将使用 L3Module_{cls_suffix}）",
+                    )
+                )
+            for l3_node in override_sg.nodes:
+                if l3_node.type == "LearnableParam":
+                    shp_raw = l3_node.params.get("shape", [1])
+                    dims = [int(x) for x in shp_raw] if isinstance(shp_raw, list) else [1]
+                    numel = 1
+                    for d in dims:
+                        numel *= max(1, d)
+                    ledger.body_params += numel * param_mult
+                    ledger.active_body_params += numel * param_mult
+                    continue
+                if l3_node.type != "TensorWrangle":
+                    continue
+                w_params, w_uncertain = _parse_wrangle_init_params(str(l3_node.params.get("init_code", "")))
+                ledger.body_params += w_params * param_mult
+                ledger.active_body_params += int(round(w_params * param_mult * active_scale))
+                if w_uncertain:
+                    key = f"wrangle-params:{subgraph_id or 'root'}:{nid}:{l3_node.id}"
+                    if key not in emitted_diag_keys:
+                        emitted_diag_keys.add(key)
+                        diagnostics.append(
+                            LintDiagnostic(
+                                node_id=l3_node.id,
+                                subgraph_id=subgraph_id,
+                                level="warn",
+                                message=(
+                                    f"TensorWrangle '{l3_node.id}' in the L3 override of '{nid}' has "
+                                    f"init_code parameters that cannot be resolved statically; counted "
+                                    f"{w_params} parameter(s) (fallback: 1 per nn.Parameter)."
+                                ),
+                            )
+                        )
 
         if node.type in ("Linear", "RMSNorm", "Add", "SwiGLU", "MTP", "TokenEmbedding", "Attention"):
             spec = NODE_REGISTRY[node.type]
@@ -242,9 +524,17 @@ def _infer_graph(
                 n_heads_a = max(1, int(eff_p.get("n_heads", blueprint.global_config.n_heads)))
                 n_kv_heads_a = int(eff_p.get("n_kv_heads", blueprint.global_config.n_kv_heads))
                 kv_dim_a = n_kv_heads_a * (dim_a // n_heads_a)
-                kv_bytes_per_tok = 2 * kv_dim_a * 2  # K and V in fp16 (2 bytes)
-                ledger.kv_cache_32k_gb += (kv_bytes_per_tok * 32768 * s_scale * param_mult) / (1024**3)
-                ledger.kv_cache_128k_gb += (kv_bytes_per_tok * 131072 * s_scale * param_mult) / (1024**3)
+                _accumulate_attention_kv(
+                    ledger,
+                    node_id=nid,
+                    subgraph_id=subgraph_id,
+                    kv_dim=kv_dim_a,
+                    seq_scale=s_scale,
+                    param_mult=param_mult,
+                    params=eff_p,
+                    diagnostics=diagnostics,
+                    emitted_diag_keys=emitted_diag_keys,
+                )
 
         elif node.type == "TokenEmbedding":
             dim = int(p.get("dim", blueprint.global_config.d_model))
@@ -303,9 +593,17 @@ def _infer_graph(
             ledger.body_params += attn_params * param_mult
             ledger.active_body_params += int(round(attn_params * param_mult * active_scale))
             ledger.flops_per_token += int(round((2 * attn_params + 4 * dim * seq_len * s_scale) * eff_flops_mult * s_scale * active_scale))
-            kv_bytes_per_tok = 2 * kv_dim * 2  # K and V in fp16 (2 bytes)
-            ledger.kv_cache_32k_gb += (kv_bytes_per_tok * 32768 * s_scale * param_mult) / (1024**3)
-            ledger.kv_cache_128k_gb += (kv_bytes_per_tok * 131072 * s_scale * param_mult) / (1024**3)
+            _accumulate_attention_kv(
+                ledger,
+                node_id=nid,
+                subgraph_id=subgraph_id,
+                kv_dim=kv_dim,
+                seq_scale=s_scale,
+                param_mult=param_mult,
+                params=p,
+                diagnostics=diagnostics,
+                emitted_diag_keys=emitted_diag_keys,
+            )
 
         elif node.type == "MLA":
             dim = int(p.get("dim", blueprint.global_config.d_model))
@@ -480,6 +778,7 @@ def _infer_graph(
                     seen_param_ids=seen_param_ids,
                     binding_plan=binding_plan,
                     seen_binding_keys=seen_binding_keys,
+                    emitted_diag_keys=emitted_diag_keys,
                 )
                 out_shapes.update(sg_out)
 
@@ -584,6 +883,28 @@ def _infer_graph(
                 out_shapes["state_out"] = list(u_edge[1])
 
         elif node.type == "TensorWrangle":
+            if override_sg is None:
+                # Custom operators are real nn.Module subclasses; their init_code may
+                # declare learnable tensors that the native-module ledger never saw.
+                w_params, w_uncertain = _parse_wrangle_init_params(str(p.get("init_code", "")))
+                ledger.body_params += w_params * param_mult
+                ledger.active_body_params += int(round(w_params * param_mult * active_scale))
+                if w_uncertain:
+                    key = f"wrangle-params:{subgraph_id or 'root'}:{nid}"
+                    if key not in emitted_diag_keys:
+                        emitted_diag_keys.add(key)
+                        diagnostics.append(
+                            LintDiagnostic(
+                                node_id=nid,
+                                subgraph_id=subgraph_id,
+                                level="warn",
+                                message=(
+                                    f"TensorWrangle '{nid}' has init_code parameters that cannot be "
+                                    f"resolved statically; counted {w_params} parameter(s) "
+                                    "(fallback: 1 per nn.Parameter)."
+                                ),
+                            )
+                        )
             outs = p.get("outputs", ["out"])
             out_shape_rules = p.get("output_shapes", {})
             if isinstance(outs, list):
@@ -630,6 +951,7 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
     binding_plan = resolve_weight_bindings(blueprint)
     diagnostics.extend(binding_plan.diagnostics)
     seen_binding_keys: set[str] = set()
+    emitted_diag_keys: set[str] = set()
 
     _infer_graph(
         blueprint.graph.nodes,
@@ -645,23 +967,37 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
         seen_param_ids=seen_param_ids,
         binding_plan=binding_plan,
         seen_binding_keys=seen_binding_keys,
+        emitted_diag_keys=emitted_diag_keys,
     )
 
     ledger.total_params = ledger.body_params + ledger.embed_head_params
     ledger.weights_fp16_mb = (ledger.total_params * 2) / (1024**2)
     ledger.weights_q4_mb = (ledger.total_params * 0.5) / (1024**2)
 
+    # Parameters that no code path consumes are flagged once per blueprint definition.
+    _emit_inert_param_diagnostics(blueprint, diagnostics)
+
     if blueprint.l3_graphs:
+        # Bare (legacy) keys shared by several scopes are ignored by codegen; say so
+        # instead of silently showing an override that never reaches the model.
+        owners = l3_scope_owners(blueprint)
         for mod_id in blueprint.l3_graphs:
-            cls_suffix = "".join(part.capitalize() for part in mod_id.split("_") if part)
-            diagnostics.append(
-                LintDiagnostic(
-                    node_id=mod_id,
-                    subgraph_id=f"L3:{mod_id}",
-                    level="warn",
-                    message=f"L3 自定义图已接管模块: {mod_id}（导出将使用 L3Module_{cls_suffix}）",
+            if "." in mod_id:
+                continue
+            scopes = owners.get(mod_id, [])
+            if len(scopes) > 1:
+                diagnostics.append(
+                    LintDiagnostic(
+                        node_id=mod_id,
+                        subgraph_id=f"L3:{mod_id}",
+                        level="warn",
+                        message=(
+                            f"Bare L3 override key '{mod_id}' is ambiguous across scopes "
+                            f"({', '.join(scopes)}) and is ignored; "
+                            f"use a scoped key such as '{scopes[0]}.{mod_id}'"
+                        ),
+                    )
                 )
-            )
 
     return InferenceResult(
         edge_shapes=edge_shapes,
