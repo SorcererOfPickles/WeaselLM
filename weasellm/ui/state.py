@@ -38,6 +38,10 @@ class AppState:
         self.show_tutorial: bool = False
         self.tutorial_step: int = 0
         self.selected_layer: int = 1
+        #: Selected drawlist box (L0 overview layer / expanded Repeat / L2 card).
+        #: The first click selects and paints a #FFD166 highlight; only a second
+        #: click on the same box dives in (see weasellm.ui.diagram).
+        self.diagram_selected: str | None = None
         self.baseline_params: int = 208_978_944
         self.baseline_kv_gb: float = 2.00
         self.bridges: list[tuple[int, int]] = []
@@ -120,11 +124,13 @@ class AppState:
             self.blueprint = presets[name]()
             self.active_graph = "diagram"
             self.nav_stack = [("L0", "模型总览")]
+            self.diagram_selected = None
             self.reset_view()
             self.recompute()
             self.last_log = f"Loaded preset: {name}"
 
     def dive_into(self, level_type: str, target_id: str) -> None:
+        self.diagram_selected = None
         self.nav_stack.append((level_type, target_id))
         if level_type == "L1":
             self.active_graph = target_id
@@ -240,6 +246,7 @@ class AppState:
     def dive_up(self) -> bool:
         if len(self.nav_stack) <= 1:
             return False
+        self.diagram_selected = None
         self.nav_stack.pop()
         top_lvl, top_id = self.nav_stack[-1]
         if top_lvl == "L0":
@@ -252,6 +259,7 @@ class AppState:
 
     def jump_to_crumb(self, idx: int) -> None:
         if 0 <= idx < len(self.nav_stack):
+            self.diagram_selected = None
             self.nav_stack = self.nav_stack[: idx + 1]
             top_lvl, top_id = self.nav_stack[-1]
             if top_lvl == "L0":
@@ -347,6 +355,7 @@ class AppState:
         )
         self.active_graph = "root"
         self.nav_stack = [("L0", "模型总览")]
+        self.diagram_selected = None
         self.l0_edit_mode = True
         self.reset_view()
         self.recompute()
@@ -549,6 +558,7 @@ class AppState:
         self.dirty = False
         self.active_graph = "diagram"
         self.nav_stack = [("L0", "模型总览")]
+        self.diagram_selected = None
         self.reset_view()
         self.recompute()
         self.last_log = f"已打开工程: {path.name}"

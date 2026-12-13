@@ -620,7 +620,13 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 dpg.configure_item("canvas_container", width=-1, height=-1)
                 sync_node_positions(state.blueprint)  # keep the last drag before the canvas goes
                 clear_live_canvas()  # no node editor here: drop the stale editor id
-                render_2d_diagram("canvas_container", state, zoom=viewport.zoom, on_select_layer=_select_layer)
+                render_2d_diagram(
+                    "canvas_container",
+                    state,
+                    zoom=viewport.zoom,
+                    on_select_layer=_select_layer,
+                    on_selection_changed=_diagram_selection_changed,
+                )
         elif top_lvl == "L1":
             render_node_canvas(
                 "canvas_container",
@@ -644,7 +650,14 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.configure_item("canvas_container", width=-1, height=-1)
             sync_node_positions(state.blueprint)
             clear_live_canvas()  # the L2 drawlist replaces the node editor
-            render_module_internals("canvas_container", state, top_id, _refresh_ledger_and_view, on_dive_l3=_dive_into_l3)
+            render_module_internals(
+                "canvas_container",
+                state,
+                top_id,
+                _refresh_ledger_and_view,
+                on_dive_l3=_dive_into_l3,
+                on_selection_changed=_diagram_selection_changed,
+            )
         else:
             sync_node_positions(state.blueprint)
             dpg.delete_item("canvas_container", children_only=True)
@@ -1215,6 +1228,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _refresh_ledger_and_view() -> None:
         _refresh_ledger_only()
+        zoom_state["dirty"] = True
+
+    def _diagram_selection_changed() -> None:
+        """A drawlist box was selected/deselected: repaint it on the next frame."""
         zoom_state["dirty"] = True
 
     def _switch_graph(key: str) -> None:

@@ -37,6 +37,13 @@ _LAST_DRAWLIST_GEOMETRY: "DrawListGeometry | None" = None
 #: Padding kept around a drawlist's measured content box (px).
 DRAWLIST_PADDING = 12.0
 
+#: Container size used when DearPyGui cannot report the host child window yet.
+DRAWLIST_FALLBACK_CONTAINER_W = 1100.0
+DRAWLIST_FALLBACK_CONTAINER_H = 620.0
+
+#: #FFD166: the same "active" outline the node editor paints for selected nodes.
+SELECTED_BORDER: tuple[int, int, int, int] = (255, 209, 102, 255)
+
 #: Monotonic counter for globally unique DearPyGui tags (drawlists, handler registries).
 _TAG_SEQ = itertools.count(1)
 
@@ -128,6 +135,10 @@ class DrawListGeometry:
     content_min_y: float
     content_max_x: float
     content_max_y: float
+    #: Size of the hosting scroll container; the canvas is at least this wide so the
+    #: L0 overview fills the viewport instead of hugging its content on the left.
+    container_w: float = 0.0
+    container_h: float = 0.0
 
     @property
     def content_width(self) -> float:
@@ -136,6 +147,11 @@ class DrawListGeometry:
     @property
     def content_height(self) -> float:
         return max(0.0, self.content_max_y - self.content_min_y)
+
+    @property
+    def content_center_x(self) -> float:
+        """X of the drawn content's centre in drawlist coordinates."""
+        return (self.content_min_x + self.content_max_x) / 2.0 + self.origin_x
 
     def content_is_visible(self) -> bool:
         """True when every drawn primitive sits inside the drawlist after the shift."""
@@ -147,6 +163,27 @@ class DrawListGeometry:
         )
 
 
+@dataclass(frozen=True)
+class _DiagramClickTarget:
+    """Hit boxes and callbacks of the most recently drawn diagram (click routing).
+
+    ``hit_rects`` entries are ``(x1, y1, x2, y2, selection_key, payload)`` in
+    drawlist-local coordinates.  ``selection_key`` is ``None`` for immediate actions
+    (the MTP / MoD toggle chips), which keep their single-click behaviour.
+    """
+
+    kind: str
+    state: AppState
+    hit_rects: tuple[tuple[float, float, float, float, str | None, object], ...]
+    dive: Callable[[object], None] | None
+    selection_changed: Callable[[], None] | None
+
+
+#: Click routing context of the most recent drawlist draw (used by the click handler
+#: and by tests / screenshot scripts through :func:`handle_diagram_click`).
+_LAST_CLICK_TARGET: _DiagramClickTarget | None = None
+
+
 def get_last_drawlist_geometry() -> DrawListGeometry | None:
     """Geometry of the most recent diagram draw (used by tests and screenshots)."""
     return _LAST_DRAWLIST_GEOMETRY
@@ -155,6 +192,137 @@ def get_last_drawlist_geometry() -> DrawListGeometry | None:
 def get_last_module_bounds() -> Bounds | None:
     """Content bounds of the most recently rendered L2 module diagram."""
     return _LAST_MODULE_BOUNDS
+
+
+def get_last_diagram_hit_rects() -> tuple[tuple[float, float, float, float, str | None], ...]:
+    """Hit boxes ``(x1, y1, x2, y2, selection_key)`` of the current diagram.
+
+    Exposed for tests and screenshot scripts so a click can be routed exactly the way
+    DearPyGui routes a real one (see :func:`handle_diagram_click`).
+    """
+    target = _LAST_CLICK_TARGET
+    if target is None:
+        return ()
+    return tuple((x1, y1, x2, y2, key) for x1, y1, x2, y2, key, _payload in target.hit_rects)
+
+
+def handle_diagram_click(local_x: float, local_y: float) -> bool:
+    """Route one click in drawlist-local coordinates; returns True when it dived.
+
+    Dive-in needs a *double* click everywhere: the first click on a box only selects
+    it (``state.diagram_selected`` + ``#FFD166`` highlight) and a second click on that
+    same box dives.  Clicking empty space clears the selection.  Toggle chips keep
+    their single-click behaviour because they are switches, not navigation targets.
+    """
+    target = _LAST_CLICK_TARGET
+    if target is None:
+        return False
+    x, y = float(local_x), float(local_y)
+    hit: tuple[str | None, object] | None = None
+    for x1, y1, x2, y2, key, payload in target.hit_rects:
+        if x1 <= x <= x2 and y1 <= y <= y2:
+            hit = (key, payload)
+            break
+    if hit is None:
+        # Empty space: deselect (never raises when there is nothing selected).
+        if target.state.diagram_selected is not None:
+            target.state.diagram_selected = None
+            if target.selection_changed is not None:
+                target.selection_changed()
+        return False
+    key, payload = hit
+    if key is None:
+        # Immediate action (toggle chip): a single activation, as before.
+        if target.dive is not None:
+            target.dive(payload)
+            return True
+        return False
+    if target.state.diagram_selected == key:
+        # Second click on the already selected box: dive in.
+        target.state.diagram_selected = None
+        if target.dive is not None:
+            target.dive(payload)
+            return True
+        if target.selection_changed is not None:
+            target.selection_changed()
+        return False
+    # First click: select + highlight only (no navigation).
+    target.state.diagram_selected = key
+    if target.selection_changed is not None:
+        target.selection_changed()
+    return False
+
+
+def _register_click_target(
+    kind: str,
+    state: AppState,
+    hit_rects: Iterable[tuple[float, float, float, float, str | None, object]],
+    dive: Callable[[object], None] | None,
+    selection_changed: Callable[[], None] | None,
+) -> None:
+    """Publish the hit boxes of the pass that is actually on screen."""
+    global _LAST_CLICK_TARGET
+    _LAST_CLICK_TARGET = _DiagramClickTarget(
+        kind=kind,
+        state=state,
+        hit_rects=tuple(hit_rects),
+        dive=dive,
+        selection_changed=selection_changed,
+    )
+
+
+def _bind_diagram_click(drawlist_tag, prefix: str) -> None:
+    """Bind a click handler that forwards drawlist-local coordinates to the router."""
+
+    def _on_click(sender: int | str, app_data: int) -> None:
+        try:
+            if not _item_alive(drawlist_tag):
+                return  # rebuilt (e.g. breadcrumb jump) since this handler was bound
+            mpos = dpg.get_mouse_pos(local=False)
+            rmin = dpg.get_item_rect_min(drawlist_tag)
+        except Exception:  # noqa: BLE001 - layout not ready / item destroyed
+            return
+        if not mpos or not rmin:
+            return
+        handle_diagram_click(float(mpos[0]) - float(rmin[0]), float(mpos[1]) - float(rmin[1]))
+
+    _safe_bind_click(drawlist_tag, _on_click, prefix=prefix)
+
+
+def _container_size(parent_tag) -> tuple[float, float]:
+    """Best-effort size of the scrolling host, never raising and never zero.
+
+    A drawlist must at least fill the visible panel: a child window that is 1200 px
+    wide must get a 1200 px canvas even when its drawing only needs 400 px.  Layout
+    is not ready on the very first frame, so a sensible fallback is returned instead.
+    """
+    for tag in (parent_tag, "canvas_container"):
+        if tag is None:
+            continue
+        try:
+            size = dpg.get_item_rect_size(tag)
+            width = float(size[0])
+            height = float(size[1])
+        except Exception:  # noqa: BLE001 - item gone / layout not ready
+            continue
+        if width > 1.0 and height > 1.0:
+            return width, height
+    return DRAWLIST_FALLBACK_CONTAINER_W, DRAWLIST_FALLBACK_CONTAINER_H
+
+
+def _selected_border(tok: dict) -> tuple[int, int, int, int]:
+    """The ``#FFD166`` active outline shared with the node editor."""
+    return tok.get("border_l3_active", SELECTED_BORDER)
+
+
+def _brighten(fill: tuple[int, int, int, int] | None, amount: int = 26) -> tuple[int, int, int, int]:
+    """Slightly brighter version of a box fill, used for the selected state."""
+    try:
+        r, g, b = int(fill[0]), int(fill[1]), int(fill[2])
+        a = int(fill[3]) if len(fill) > 3 else 255
+    except (TypeError, ValueError, IndexError):
+        return fill if fill is not None else (0, 0, 0, 0)
+    return (min(255, r + amount), min(255, g + amount), min(255, b + amount), a)
 
 
 class _DrawListMeasurer:
@@ -267,7 +435,15 @@ def _drawlist_plan(layout_w: float, layout_h: float) -> tuple[float, float, floa
     return float(layout_w), float(layout_h), 0.0, 0.0
 
 
-def _record_drawlist_geometry(kind: str, canvas_w: float, canvas_h: float, origin: tuple[float, float]) -> None:
+def _record_drawlist_geometry(
+    kind: str,
+    canvas_w: float,
+    canvas_h: float,
+    origin: tuple[float, float],
+    *,
+    container_w: float = 0.0,
+    container_h: float = 0.0,
+) -> None:
     """Publish the geometry of the pass that is actually on screen."""
     global _LAST_DRAWLIST_GEOMETRY
     if _DRAW.empty:
@@ -282,6 +458,8 @@ def _record_drawlist_geometry(kind: str, canvas_w: float, canvas_h: float, origi
         content_min_y=float(_DRAW.min_y),
         content_max_x=float(_DRAW.max_x),
         content_max_y=float(_DRAW.max_y),
+        container_w=float(container_w),
+        container_h=float(container_h),
     )
 
 
@@ -291,45 +469,59 @@ def _refit_drawlist(
     layout_w: float,
     layout_h: float,
     kind: str = "diagram",
+    container_w: float | None = None,
+    container_h: float | None = None,
+    min_height: float | None = None,
 ) -> None:
-    """Re-render once into a canvas sized to the *measured* content box.
+    """Re-render once into a canvas that fills the host and centres the drawing.
 
-    A diagram whose drawing is wider than its canvas (an expanded loop, a memory
-    bridge, a long CJK caption) cannot be fixed by resizing alone: the content was
-    emitted at negative coordinates.  The second pass moves the drawing origin so the
-    measured box starts at ``DRAWLIST_PADDING`` and grows the canvas to cover it, which
-    keeps both axes complete and the hosting child window scrollable.
+    The canvas is always at least as wide/tall as the scroll container so the L0
+    overview fills the viewport instead of hugging its content on the left, and the
+    measured content is centred horizontally inside it (``origin_x``).  When the
+    content genuinely exceeds the window the canvas grows with it, which keeps the
+    horizontal scrollbar working instead of cropping the drawing.  A drawing emitted
+    at negative coordinates (an expanded loop, a memory bridge, a long CJK caption)
+    is moved inside the padded area by the same origin shift.
+
+    ``min_height`` lets an inline drawer (the L2 module flow cards, which sit above
+    the parameter widgets in a scrolling page) keep a compact height instead of
+    stretching to the whole panel height.
     """
     if _DRAW.empty:
         return
+    view_w = (
+        float(container_w)
+        if container_w is not None and float(container_w) > 1.0
+        else DRAWLIST_FALLBACK_CONTAINER_W
+    )
+    view_h = (
+        float(container_h)
+        if container_h is not None and float(container_h) > 1.0
+        else DRAWLIST_FALLBACK_CONTAINER_H
+    )
+    height_floor = float(min_height) if min_height is not None and float(min_height) > 1.0 else view_h
     plan = _DRAW.plan
     if plan is not None:
         # This pass already used a sizing plan (it is the re-render): record and stop.
-        _record_drawlist_geometry(kind, plan[0], plan[1], (plan[2], plan[3]))
+        _record_drawlist_geometry(
+            kind, plan[0], plan[1], (plan[2], plan[3]), container_w=view_w, container_h=view_h
+        )
         if _DRAW.retrying:
             _DRAW.retrying = False
             _DRAW.plan = None
         return
 
-    clipped = (
-        _DRAW.min_x < -0.5
-        or _DRAW.min_y < -0.5
-        or _DRAW.max_x > float(layout_w) + 0.5
-        or _DRAW.max_y > float(layout_h) + 0.5
-    )
-    if not clipped:
-        _record_drawlist_geometry(kind, layout_w, layout_h, (0.0, 0.0))
-        return
-
     pad = DRAWLIST_PADDING
-    shift_x = (pad - _DRAW.min_x) if _DRAW.min_x < -0.5 else 0.0
-    shift_y = (pad - _DRAW.min_y) if _DRAW.min_y < -0.5 else 0.0
-    plan = (
-        max(float(layout_w), math.ceil(_DRAW.max_x + shift_x + pad)),
-        max(float(layout_h), math.ceil(_DRAW.max_y + shift_y + pad)),
-        shift_x,
-        shift_y,
-    )
+    content_w = max(0.0, _DRAW.max_x - _DRAW.min_x)
+    content_h = max(0.0, _DRAW.max_y - _DRAW.min_y)
+    # Fill the viewport; grow beyond it only when the drawing legitimately needs it.
+    canvas_w = float(max(math.ceil(content_w + 2 * pad), math.ceil(view_w)))
+    canvas_h = float(max(math.ceil(content_h + 2 * pad), math.ceil(height_floor)))
+    # Centre the content horizontally in the padded area; a drawing wider than the
+    # canvas simply starts at the padding and the container scrollbar takes over.
+    origin_x = pad + max(0.0, (canvas_w - 2 * pad - content_w) / 2.0) - _DRAW.min_x
+    origin_y = pad - _DRAW.min_y
+    plan = (canvas_w, canvas_h, origin_x, origin_y)
     _DRAW.plan = plan
     _DRAW.retrying = True
     try:
@@ -337,7 +529,9 @@ def _refit_drawlist(
     finally:
         _DRAW.retrying = False
         _DRAW.plan = None
-    _record_drawlist_geometry(kind, plan[0], plan[1], (plan[2], plan[3]))
+    _record_drawlist_geometry(
+        kind, plan[0], plan[1], (plan[2], plan[3]), container_w=view_w, container_h=view_h
+    )
 
 
 #: Exact technical wording for FFN-only MoD (never "skips the whole block").
@@ -395,11 +589,12 @@ def _draw_centered_box(
     fill: tuple[int, int, int, int],
     border: tuple[int, int, int, int],
     font_size: int,
+    thickness: int = 1,
 ) -> None:
     tok = get_tokens()
     rnd = 0 if get_active_theme() == "amber" else 5
     txt_col = tok["text_primary"] if get_active_theme() == "amber" else (245, 248, 255, 255)
-    _draw_rectangle((x, y), (x + w, y + h), fill=fill, color=border, rounding=rnd, thickness=1)
+    _draw_rectangle((x, y), (x + w, y + h), fill=fill, color=border, rounding=rnd, thickness=thickness)
     tx = x + max(8, (w - len(text) * int(font_size * 0.55)) // 2)
     ty = y + max(2, (h - font_size) // 2 - 1)
     _draw_text((tx, ty), text, size=font_size, color=txt_col)
@@ -619,6 +814,7 @@ def _render_topological_flow(
     wb_plan: WeightBindingPlan,
     zoom: float,
     on_select_layer: Callable[[int], None] | None,
+    on_selection_changed: Callable[[], None] | None = None,
 ) -> None:
     """Render data-driven L0 topological flow walking state.dag_full.root_order."""
     global _LAST_DIAGRAM_BOUNDS
@@ -640,6 +836,7 @@ def _render_topological_flow(
 
     out_shapes = _node_out_shapes(state)
     parent_w, parent_h = _parent_extent(parent_tag)
+    container_w, container_h = _container_size(parent_tag)
     fs = max(10, int(13 * zoom))
     fs_sm = max(9, int(11 * zoom))
     # ``layout_w``/``layout_h`` drive the layout maths; the drawlist itself is sized
@@ -718,7 +915,7 @@ def _render_topological_flow(
     sage_color = _SAGE_HEX if is_amber else (120, 210, 155, 255)
     success_color = tok["success"]
 
-    clickable_rects: list[tuple[int, int, int, int, int]] = []
+    clickable_rects: list[tuple[int, int, int, int, str | None, object]] = []
 
     # Sizing pass 1 uses this layout canvas; if the measured drawing exceeds it the
     # diagram is re-rendered once with a larger canvas and a shifted origin.
@@ -730,9 +927,9 @@ def _render_topological_flow(
         # The backdrop is canvas, not content: it is neither shifted nor measured.
         dpg.draw_rectangle((0, 0), (canvas_w, canvas_h), fill=bg_canvas, color=border_subtle, rounding=card_rounding, thickness=1)
         title = (
-            f"{bp.meta.name}  |  L0 Topology ({len(flow_nodes)} stages · click Repeat to dive)"
+            f"{bp.meta.name}  |  L0 Topology ({len(flow_nodes)} stages · double-click Repeat to dive)"
             if en
-            else f"{bp.meta.name}  |  L0 拓扑流 ({len(flow_nodes)} 阶段 · 点击 Repeat 钻入)"
+            else f"{bp.meta.name}  |  L0 拓扑流 ({len(flow_nodes)} 阶段 · 双击 Repeat 钻入)"
         )
         _draw_text((int(18 * zoom), int(12 * zoom)), title, size=max(11, int(15 * zoom)), color=text_primary)
 
@@ -815,7 +1012,22 @@ def _render_topological_flow(
                 rx = cx - cur_rep_w // 2
 
                 cont_border = sage_color if (share_w or ffn_shared) else accent_color
-                _draw_dashed_rect(rx, y, cur_rep_w, rh, _CONTAINER_FILL if is_amber else (28, 34, 48, 220), cont_border)
+                rep_key = f"L0:repeat:{n.id}"
+                rep_selected = state.diagram_selected == rep_key
+                if rep_selected:
+                    cont_border = _selected_border(tok)
+                cont_fill = _CONTAINER_FILL if is_amber else (28, 34, 48, 220)
+                if rep_selected:
+                    cont_fill = _brighten(cont_fill)
+                _draw_dashed_rect(
+                    rx,
+                    y,
+                    cur_rep_w,
+                    rh,
+                    cont_fill,
+                    cont_border,
+                    thickness=2.0 if rep_selected else 1.5,
+                )
                 if share_w:
                     tie_suffix = "  ·  WEIGHT-SHARED" if en else "  ·  全权重共享"
                 elif ffn_shared or attn_shared:
@@ -1079,7 +1291,7 @@ def _render_topological_flow(
                         _draw_text((lx + int(8 * zoom), (y_top + y_bot) // 2 - int(8 * zoom)), loop_lbl, size=fs_sm, color=sage_color)
 
                 node_anchors[n.id] = (rx + cur_rep_w, y + rh // 2)
-                clickable_rects.append((rx, y, rx + cur_rep_w, y + rh, 1))
+                clickable_rects.append((rx, y, rx + cur_rep_w, y + rh, rep_key, 1))
                 y += rh
             elif n.type == "Add":
                 ah = int(24 * zoom)
@@ -1176,43 +1388,33 @@ def _render_topological_flow(
                 c_fill = (42, 48, 28, 255) if (is_amber and on) else ((24, 27, 17, 255) if is_amber else ((52, 118, 86, 240) if on else (58, 66, 84, 235)))
                 c_bord = success_color if (is_amber and on) else (border_subtle if is_amber else ((130, 220, 172, 255) if on else (126, 142, 168, 255)))
                 _draw_centered_box(bx, ty, chip_w, chip_h, lbl, c_fill, c_bord, fs_sm)
-                clickable_rects.append((bx, ty, bx + chip_w, ty + chip_h, handler_id))
+                clickable_rects.append((bx, ty, bx + chip_w, ty + chip_h, None, handler_id))
                 bx += chip_w + chip_gap
 
     #: Drawlist-local hit boxes, shifted by the same origin as the drawing itself.
     hit_rects = [
-        (x1 + origin_x, y1 + origin_y, x2 + origin_x, y2 + origin_y, layer_idx)
-        for x1, y1, x2, y2, layer_idx in clickable_rects
+        (x1 + origin_x, y1 + origin_y, x2 + origin_x, y2 + origin_y, key, payload)
+        for x1, y1, x2, y2, key, payload in clickable_rects
     ]
+    _register_click_target("L0-topology", state, hit_rects, on_select_layer, on_selection_changed)
 
     _LAST_DIAGRAM_BOUNDS = Bounds(0.0, 0.0, float(canvas_w) / max(0.01, zoom), float(canvas_h) / max(0.01, zoom))
 
-    if on_select_layer is not None:
-        def _on_click(sender: int | str, app_data: int) -> None:
-            try:
-                if not _item_alive(drawlist_tag):
-                    return  # rebuilt (e.g. breadcrumb jump) since this handler was bound
-                mpos = dpg.get_mouse_pos(local=False)
-                rmin = dpg.get_item_rect_min(drawlist_tag)
-            except Exception:  # noqa: BLE001 - layout not ready / item destroyed
-                return
-            if not mpos or not rmin:
-                return
-            mx, my = mpos[0] - rmin[0], mpos[1] - rmin[1]
-            for x1, y1, x2, y2, l_idx in hit_rects:
-                if x1 <= mx <= x2 and y1 <= my <= y2:
-                    on_select_layer(l_idx)
-                    break
-
-        _safe_bind_click(drawlist_tag, _on_click, prefix="l0_topology_click")
+    # A click only selects; a second click on the same box dives (see
+    # handle_diagram_click).  Toggle chips keep their single-click behaviour.
+    _bind_diagram_click(drawlist_tag, prefix="l0_topology_click")
 
     # A drawing wider/taller than its canvas (expanded loops, skip arcs) is re-rendered
     # once into a canvas that covers the measured content box, so nothing is cropped.
     _refit_drawlist(
-        lambda: _render_topological_flow(parent_tag, state, wb_plan, zoom, on_select_layer),
+        lambda: _render_topological_flow(
+            parent_tag, state, wb_plan, zoom, on_select_layer, on_selection_changed
+        ),
         layout_w=layout_w,
         layout_h=layout_h,
         kind="L0-topology",
+        container_w=container_w,
+        container_h=container_h,
     )
 
 
@@ -1221,6 +1423,7 @@ def render_2d_diagram(
     state: AppState,
     zoom: float = 1.0,
     on_select_layer: Callable[[int], None] | None = None,
+    on_selection_changed: Callable[[], None] | None = None,
 ) -> None:
     """Render a centered single-tower vertical diagram with one expanded layer cross-section."""
     global _LAST_DIAGRAM_BOUNDS
@@ -1228,7 +1431,9 @@ def render_2d_diagram(
 
     wb_plan = resolve_weight_bindings(state.blueprint)
     if _needs_topological_flow(state, wb_plan):
-        _render_topological_flow(parent_tag, state, wb_plan, zoom, on_select_layer)
+        _render_topological_flow(
+            parent_tag, state, wb_plan, zoom, on_select_layer, on_selection_changed
+        )
         return
 
     out_shapes = _node_out_shapes(state)
@@ -1243,6 +1448,7 @@ def render_2d_diagram(
     plain = state.plain_mode
 
     parent_w, parent_h = _parent_extent(parent_tag)
+    container_w, container_h = _container_size(parent_tag)
     fs = max(10, int(14 * zoom))
     fs_sm = max(9, int(12 * zoom))
     # Layout maths use ``layout_w``; the drawlist is sized to the measured content.
@@ -1290,7 +1496,7 @@ def render_2d_diagram(
         + int(30 * zoom)
     )
     layout_h = max(int(300 * zoom), parent_h - 30, content_bottom + int(16 * zoom))
-    clickable_rects: list[tuple[int, int, int, int, int]] = []
+    clickable_rects: list[tuple[int, int, int, int, str | None, object]] = []
 
     tok = get_tokens()
     is_amber = get_active_theme() == "amber"
@@ -1323,7 +1529,7 @@ def render_2d_diagram(
                     arch_name = t("arch.looped")
                 else:
                     arch_name = t("arch.standard")
-                title = f"{arch_name}  |  共 {n_layers} 层 · 点击任意层可钻入，底部开关可切换"
+                title = f"{arch_name}  |  共 {n_layers} 层 · 点击选中，再次点击钻入；底部开关可切换"
         else:
             if yoco_split:
                 arch_name = "YOCO Architecture"
@@ -1331,7 +1537,7 @@ def render_2d_diagram(
                 arch_name = "Looped Architecture"
             else:
                 arch_name = "Llama Architecture"
-            title = f"{arch_name}  |  n_layers = {n_layers} layers (click to inspect)"
+            title = f"{arch_name}  |  n_layers = {n_layers} layers (click to select, click again to dive)"
         _draw_text((int(20 * zoom), int(12 * zoom)), title, size=max(11, int(16 * zoom)), color=text_primary)
 
         # 1. Top: Input Text
@@ -1391,25 +1597,42 @@ def render_2d_diagram(
                         fill_c, bord_c = (65, 125, 90, 200), (115, 185, 145, 230)
                 if is_en():
                     if is_looped:
-                        lbl = f"Layer {item} (shared weights, click to dive)"
+                        lbl = f"Layer {item} (shared weights, double-click to dive)"
                     elif is_cross:
                         lbl = f"Layer {item} (cross-attn, reused KV)"
                     else:
-                        lbl = f"Layer {item} (click to dive)"
+                        lbl = f"Layer {item} (double-click to dive)"
                 elif is_looped and plain:
-                    lbl = f"第 {item} 层（共享同一组参数 · 点击钻入）"
+                    lbl = f"第 {item} 层（共享同一组参数 · 双击钻入）"
                 elif plain and is_cross:
                     lbl = f"第 {item} 层（交叉注意力 · 复用 KV）"
                 elif plain:
-                    lbl = f"第 {item} 层（点击钻入）"
+                    lbl = f"第 {item} 层（双击钻入）"
                 else:
                     lbl = f"Layer {item} (Dive Inside)"
                 if is_amber:
                     lbl = f"[{item:02d}] {lbl}"
                 bx = cx - box_w // 2
                 bh = int(26 * zoom)
-                _draw_centered_box(bx, y, box_w, bh, lbl, fill_c, bord_c, fs_sm)
-                clickable_rects.append((bx, y, bx + box_w, y + bh, item))
+                layer_key = f"L0:layer:{item}"
+                layer_selected = state.diagram_selected == layer_key
+                if layer_selected:
+                    # Same #FFD166 active outline as the node editor: first click
+                    # selects, the second click on the same layer dives.
+                    fill_c = _brighten(fill_c)
+                    bord_c = _selected_border(tok)
+                _draw_centered_box(
+                    bx,
+                    y,
+                    box_w,
+                    bh,
+                    lbl,
+                    fill_c,
+                    bord_c,
+                    fs_sm,
+                    thickness=2 if layer_selected else 1,
+                )
+                clickable_rects.append((bx, y, bx + box_w, y + bh, layer_key, item))
                 layer_y[item] = (y, bh)
                 y += bh + layer_gap
 
@@ -1554,42 +1777,35 @@ def render_2d_diagram(
                     c_fill = (52, 118, 86, 240) if on else (58, 66, 84, 235)
                     c_bord = (130, 220, 172, 255) if on else (126, 142, 168, 255)
                 _draw_centered_box(bx, ty, chip_w, chip_h, lbl, c_fill, c_bord, fs_sm)
-                clickable_rects.append((bx, ty, bx + chip_w, ty + chip_h, handler_id))
+                clickable_rects.append((bx, ty, bx + chip_w, ty + chip_h, None, handler_id))
                 bx += chip_w + chip_gap
 
     hit_rects = [
-        (x1 + origin_x, y1 + origin_y, x2 + origin_x, y2 + origin_y, layer_idx)
-        for x1, y1, x2, y2, layer_idx in clickable_rects
+        (x1 + origin_x, y1 + origin_y, x2 + origin_x, y2 + origin_y, key, payload)
+        for x1, y1, x2, y2, key, payload in clickable_rects
     ]
+    _register_click_target("L0-tower", state, hit_rects, on_select_layer, on_selection_changed)
 
     _LAST_DIAGRAM_BOUNDS = Bounds(0.0, 0.0, float(canvas_w) / max(0.01, zoom), float(canvas_h) / max(0.01, zoom))
 
-    if on_select_layer is not None:
-        def _on_click(sender: int | str, app_data: int) -> None:
-            try:
-                if not _item_alive(drawlist_tag):
-                    return  # rebuilt (e.g. breadcrumb jump) since this handler was bound
-                mpos = dpg.get_mouse_pos(local=False)
-                rmin = dpg.get_item_rect_min(drawlist_tag)
-            except Exception:  # noqa: BLE001 - layout not ready / item destroyed
-                return
-            if not mpos or not rmin:
-                return
-            mx, my = mpos[0] - rmin[0], mpos[1] - rmin[1]
-            for x1, y1, x2, y2, l_idx in hit_rects:
-                if x1 <= mx <= x2 and y1 <= my <= y2:
-                    on_select_layer(l_idx)
-                    break
+    # First click selects (highlight), a second click on the same layer dives.
+    _bind_diagram_click(drawlist_tag, prefix="l0_tower_click")
 
-        _safe_bind_click(drawlist_tag, _on_click, prefix="l0_tower_click")
-
-    # Re-render once into a canvas that covers the measured content box (the left-hand
-    # memory bridges / YOCO captions can extend past x=0 on a narrow window).
+    # Re-render once into a canvas that fills the host and centres the content (the
+    # left-hand memory bridges / YOCO captions can extend past x=0 on a narrow window).
     _refit_drawlist(
-        lambda: render_2d_diagram(parent_tag, state, zoom=zoom, on_select_layer=on_select_layer),
+        lambda: render_2d_diagram(
+            parent_tag,
+            state,
+            zoom=zoom,
+            on_select_layer=on_select_layer,
+            on_selection_changed=on_selection_changed,
+        ),
         layout_w=layout_w,
         layout_h=layout_h,
         kind="L0-tower",
+        container_w=container_w,
+        container_h=container_h,
     )
 
 
@@ -1599,10 +1815,12 @@ def render_module_internals(
     module_id: str,
     on_change: Callable[[], None],
     on_dive_l3: Callable[[str], None] | None = None,
+    on_selection_changed: Callable[[], None] | None = None,
 ) -> None:
     """Level 2 view: internal configurable pipeline for Attention or MoE."""
     global _LAST_MODULE_BOUNDS
     _clear_children(parent_tag)
+    container_w, container_h = _container_size(parent_tag)
     sg_id = state.nav_stack[-2][1] if len(state.nav_stack) >= 2 else "llama_block"
     sg = state.blueprint.subgraphs.get(sg_id)
     node = next((n for n in sg.nodes if n.id == module_id), None) if sg else None
@@ -1656,7 +1874,11 @@ def render_module_internals(
             with dpg.drawlist(tag=drawlist_tag, width=canvas_w, height=canvas_h, parent=parent_tag):
                 # The backdrop is canvas, not content: it is neither shifted nor measured.
                 dpg.draw_rectangle((0, 0), (canvas_w, canvas_h), fill=bg_canvas, color=border_subtle, rounding=card_rounding, thickness=1)
-                hint_txt = "提示：点击任意卡片可查看底层算子图" if plain else "提示：点击任意卡片可钻入 Level 3 张量代数图"
+                hint_txt = (
+                    "提示：点击卡片选中，再次点击选中卡片可查看底层算子图"
+                    if plain
+                    else "Hint: click to select, click the selected card again to dive into Level 3"
+                )
                 _draw_text((16, 12), hint_txt, size=13, color=text_secondary if is_amber else (198, 210, 226, 255))
 
                 mask_lbl = _MASK_TYPE_TO_ZH.get(mask_type, mask_type) if plain else mask_type
@@ -1706,27 +1928,55 @@ def render_module_internals(
                 cx_card = max(14, (layout_w - total_cards_w) // 2)
                 cy_card = 50
                 ch_card = 68
+                hit_rects: list[tuple[float, float, float, float, str | None, object]] = []
                 for c_idx, (c_lbl, c_fill, c_bord, cw) in enumerate(cards):
-                    _draw_rectangle((cx_card, cy_card), (cx_card + cw, cy_card + ch_card), fill=c_fill, color=c_bord, rounding=card_rounding, thickness=1)
+                    card_key = f"L2:{module_id}:card:{c_idx}"
+                    card_selected = state.diagram_selected == card_key
+                    draw_fill = _brighten(c_fill) if card_selected else c_fill
+                    draw_bord = _selected_border(tok) if card_selected else c_bord
+                    _draw_rectangle(
+                        (cx_card, cy_card),
+                        (cx_card + cw, cy_card + ch_card),
+                        fill=draw_fill,
+                        color=draw_bord,
+                        rounding=card_rounding,
+                        thickness=2 if card_selected else 1,
+                    )
                     lines = c_lbl.split("\n")
                     for li, ln in enumerate(lines):
                         ty = cy_card + (24 if len(lines) == 1 else 14 + li * 20)
                         _draw_text((cx_card + 10, ty), ln, size=13, color=text_primary)
+                    hit_rects.append(
+                        (
+                            cx_card + origin_x,
+                            cy_card + origin_y,
+                            cx_card + cw + origin_x,
+                            cy_card + ch_card + origin_y,
+                            card_key,
+                            module_id,
+                        )
+                    )
                     if c_idx < len(cards) - 1:
                         _draw_arrow((cx_card + cw + cgap - 4, cy_card + ch_card // 2), (cx_card + cw + 2, cy_card + ch_card // 2), color=arrow_color, thickness=2, size=5)
                     cx_card += cw + cgap
+                _register_click_target(
+                    "L2-attention", state, hit_rects, on_dive_l3, on_selection_changed
+                )
             _LAST_MODULE_BOUNDS = Bounds(0.0, 0.0, float(canvas_w), float(canvas_h))
 
         _draw_attn_flow()
-        _refit_drawlist(_draw_attn_flow, layout_w=layout_w, layout_h=layout_h, kind="L2-attention")
+        _refit_drawlist(
+            _draw_attn_flow,
+            layout_w=layout_w,
+            layout_h=layout_h,
+            kind="L2-attention",
+            container_w=container_w,
+            container_h=container_h,
+            min_height=layout_h,
+        )
 
-        if on_dive_l3 is not None:
-            _safe_bind_click(
-                drawlist_tag,
-                lambda *args: on_dive_l3(module_id),
-                user_data=module_id,
-                prefix="l2_attn_click",
-            )
+        # First click selects the card (#FFD166), a second click on the same card dives.
+        _bind_diagram_click(drawlist_tag, prefix="l2_attn_click")
 
         dpg.add_separator(parent=parent_tag)
 
@@ -1854,7 +2104,7 @@ def render_module_internals(
             ox = (layout_w - 810) // 2 - 16
             with dpg.drawlist(tag=drawlist_tag, width=canvas_w, height=canvas_h, parent=parent_tag):
                 dpg.draw_rectangle((0, 0), (canvas_w, canvas_h), fill=bg_canvas, color=border_subtle, rounding=card_rounding, thickness=1)
-                ffn_hint = "双路门控加工流（提示：点击任意卡片可查看底层算子图）" if plain else "SwiGLU 双路门控流（提示：点击任意卡片可钻入 Level 3）"
+                ffn_hint = "双路门控加工流（提示：点击选中，再次点击选中卡片可查看底层算子图）" if plain else "SwiGLU dual-gate flow (click to select, click the selected box again to dive into Level 3)"
                 _draw_text((16, 12), ffn_hint, size=13, color=text_secondary if is_amber else (198, 210, 226, 255))
 
                 if is_amber:
@@ -1870,17 +2120,43 @@ def render_module_internals(
                     f_mul, b_mul = (158, 92, 188, 235), (214, 154, 238, 255)
                     f_out, b_out = (212, 126, 56, 230), (248, 182, 116, 255)
 
-                # Input x
-                _draw_centered_box(16 + ox, 86, 76, 48, "输入" if plain else "输入 x", f_in, b_in, 13)
-                # Branch 1 (top): Gate Proj -> SiLU
-                _draw_centered_box(130 + ox, 42, 110, 46, "门控投影" if plain else "Gate 投影", f_proj, b_proj, 13)
-                _draw_centered_box(276 + ox, 42, 110, 46, "平滑激活" if plain else "SiLU 激活", f_act, b_act, 13)
-                # Branch 2 (bottom): Up Proj
-                _draw_centered_box(196 + ox, 128, 120, 46, "升维投影" if plain else "Up 投影", f_proj, b_proj, 13)
-                # Merge: Mul -> Down Proj -> Output
-                _draw_centered_box(432 + ox, 86, 126, 48, "门控相乘" if plain else "逐元素相乘 Mul", f_mul, b_mul, 13)
-                _draw_centered_box(596 + ox, 86, 116, 48, "降维投影" if plain else "Down 投影", f_proj, b_proj, 13)
-                _draw_centered_box(750 + ox, 86, 76, 48, "输出", f_out, b_out, 13)
+                # The seven pipeline boxes are individually selectable (first click
+                # selects + highlights, a second click on that box dives to Level 3).
+                ffn_boxes = [
+                    ("in", 16 + ox, 86, 76, 48, "输入" if plain else "输入 x", f_in, b_in),
+                    ("gate", 130 + ox, 42, 110, 46, "门控投影" if plain else "Gate 投影", f_proj, b_proj),
+                    ("act", 276 + ox, 42, 110, 46, "平滑激活" if plain else "SiLU 激活", f_act, b_act),
+                    ("up", 196 + ox, 128, 120, 46, "升维投影" if plain else "Up 投影", f_proj, b_proj),
+                    ("mul", 432 + ox, 86, 126, 48, "门控相乘" if plain else "逐元素相乘 Mul", f_mul, b_mul),
+                    ("down", 596 + ox, 86, 116, 48, "降维投影" if plain else "Down 投影", f_proj, b_proj),
+                    ("out", 750 + ox, 86, 76, 48, "输出", f_out, b_out),
+                ]
+                hit_rects: list[tuple[float, float, float, float, str | None, object]] = []
+                for box_id, bx, by, bw, bh, b_lbl, b_fill, b_bord in ffn_boxes:
+                    card_key = f"L2:{module_id}:box:{box_id}"
+                    card_selected = state.diagram_selected == card_key
+                    _draw_centered_box(
+                        bx,
+                        by,
+                        bw,
+                        bh,
+                        b_lbl,
+                        _brighten(b_fill) if card_selected else b_fill,
+                        _selected_border(tok) if card_selected else b_bord,
+                        13,
+                        thickness=2 if card_selected else 1,
+                    )
+                    hit_rects.append(
+                        (
+                            bx + origin_x,
+                            by + origin_y,
+                            bx + bw + origin_x,
+                            by + bh + origin_y,
+                            card_key,
+                            module_id,
+                        )
+                    )
+                _register_click_target("L2-ffn", state, hit_rects, on_dive_l3, on_selection_changed)
 
                 # Arrows
                 _draw_arrow((128 + ox, 65), (94 + ox, 102), color=arrow_color, thickness=2, size=5)
@@ -1893,15 +2169,18 @@ def render_module_internals(
             _LAST_MODULE_BOUNDS = Bounds(0.0, 0.0, float(canvas_w), float(canvas_h))
 
         _draw_ffn_flow()
-        _refit_drawlist(_draw_ffn_flow, layout_w=layout_w, layout_h=layout_h, kind="L2-ffn")
+        _refit_drawlist(
+            _draw_ffn_flow,
+            layout_w=layout_w,
+            layout_h=layout_h,
+            kind="L2-ffn",
+            container_w=container_w,
+            container_h=container_h,
+            min_height=layout_h,
+        )
 
-        if on_dive_l3 is not None:
-            _safe_bind_click(
-                drawlist_tag,
-                lambda *args: on_dive_l3(module_id),
-                user_data=module_id,
-                prefix="l2_ffn_click",
-            )
+        # First click selects a box, a second click on the same box dives to Level 3.
+        _bind_diagram_click(drawlist_tag, prefix="l2_ffn_click")
 
         dpg.add_separator(parent=parent_tag)
 
@@ -1950,7 +2229,7 @@ def render_module_internals(
             _DRAW.reset((origin_x, origin_y))
             with dpg.drawlist(tag=drawlist_tag, width=canvas_w, height=canvas_h, parent=parent_tag):
                 dpg.draw_rectangle((0, 0), (canvas_w, canvas_h), fill=bg_canvas, color=border_subtle, rounding=card_rounding, thickness=1)
-                _draw_text((16, 12), "提示：多专家路由分工流（点击任意卡片可查看底层算子图）", size=13, color=text_secondary if is_amber else (198, 210, 226, 255))
+                _draw_text((16, 12), "提示：多专家路由分工流（点击选中，再次点击选中卡片可查看底层算子图）", size=13, color=text_secondary if is_amber else (198, 210, 226, 255))
 
                 if is_amber:
                     cards = [
@@ -1982,27 +2261,44 @@ def render_module_internals(
                     ]
                 total_cw = sum(c[3] for c in cards) + 28 * (len(cards) - 1)
                 cx_c = max(14, (layout_w - total_cw) // 2)
+                hit_rects: list[tuple[float, float, float, float, str | None, object]] = []
                 for c_idx, (c_lbl, c_fill, c_bord, cw) in enumerate(cards):
-                    _draw_rectangle((cx_c, 54), (cx_c + cw, 122), fill=c_fill, color=c_bord, rounding=card_rounding, thickness=1)
+                    card_key = f"L2:{module_id}:card:{c_idx}"
+                    card_selected = state.diagram_selected == card_key
+                    _draw_rectangle(
+                        (cx_c, 54),
+                        (cx_c + cw, 122),
+                        fill=_brighten(c_fill) if card_selected else c_fill,
+                        color=_selected_border(tok) if card_selected else c_bord,
+                        rounding=card_rounding,
+                        thickness=2 if card_selected else 1,
+                    )
                     lines = c_lbl.split("\n")
                     for li, ln in enumerate(lines):
                         ty = 76 if len(lines) == 1 else 66 + li * 20
                         _draw_text((cx_c + 12, ty), ln, size=13, color=text_primary if is_amber else (245, 248, 255, 255))
+                    hit_rects.append(
+                        (cx_c + origin_x, 54 + origin_y, cx_c + cw + origin_x, 122 + origin_y, card_key, module_id)
+                    )
                     if c_idx < len(cards) - 1:
                         _draw_arrow((cx_c + cw + 24, 88), (cx_c + cw + 2, 88), color=arrow_color, thickness=2, size=5)
                     cx_c += cw + 28
+                _register_click_target("L2-moe", state, hit_rects, on_dive_l3, on_selection_changed)
             _LAST_MODULE_BOUNDS = Bounds(0.0, 0.0, float(canvas_w), float(canvas_h))
 
         _draw_moe_flow()
-        _refit_drawlist(_draw_moe_flow, layout_w=layout_w, layout_h=layout_h, kind="L2-moe")
+        _refit_drawlist(
+            _draw_moe_flow,
+            layout_w=layout_w,
+            layout_h=layout_h,
+            kind="L2-moe",
+            container_w=container_w,
+            container_h=container_h,
+            min_height=layout_h,
+        )
 
-        if on_dive_l3 is not None:
-            _safe_bind_click(
-                drawlist_tag,
-                lambda *args: on_dive_l3(module_id),
-                user_data=module_id,
-                prefix="l2_moe_click",
-            )
+        # First click selects a card, a second click on the same card dives to Level 3.
+        _bind_diagram_click(drawlist_tag, prefix="l2_moe_click")
 
         dpg.add_separator(parent=parent_tag)
 
