@@ -6,25 +6,38 @@ import ast
 import logging
 import math
 import os
+from collections import Counter
 from pathlib import Path
 
 import dearpygui.dearpygui as dpg
 
-from weasellm.registry.nodes import NODE_REGISTRY
-from weasellm.schema import NodeType
+from weasellm.compiler.weight_binding import BINDABLE_NODE_TYPES
+from weasellm.registry.nodes import NODE_REGISTRY, resolve_node_ports
+from weasellm.schema import ArchBlueprint, EdgeDef, NodeDef, NodeType
 from weasellm.runtime_caps import detect_compute_backend
 from weasellm.ui.canvas import (
+    canvas_center_graph_position,
     capture_live_sizes,
     clear_live_canvas,
+    clear_logical_selection,
+    creation_position,
+    cursor_graph_position,
+    edges_near_point,
     get_canvas_content_bounds,
     get_canvas_origin,
     get_canvas_placement,
     get_canvas_selection_bounds,
     get_selected_node_ids,
+    graph_nodes_and_edges,
     handle_canvas_click,
+    node_graph_rects,
     render_node_canvas,
     reset_click_state,
+    set_logical_selection,
+    snap_to_grid,
     sync_node_positions,
+    take_last_dragged_node_ids,
+    wire_segments,
 )
 from weasellm.ui.diagram import (
     diagram_design_bounds,
@@ -37,14 +50,16 @@ from weasellm.ui.diagram import (
     render_module_internals,
 )
 from weasellm.ui.i18n import is_en, set_lang, t
+from weasellm.ui.history import PreviewUndoRedoStack
 from weasellm.ui.inspector import render_inspector_panel
 from weasellm.ui.ledger import render_ledger_panel
-from weasellm.ui.state import AppState
+from weasellm.ui.state import AppState, blueprint_hash, split_l3_key
 from weasellm.ui.viewport import (
     CAMERA_MAX_ZOOM,
     CANVAS_PADDING,
     DIAGRAM_MIN_ZOOM,
     MAX_ZOOM,
+    MIN_ZOOM,
     NODE_EDITOR_MIN_ZOOM,
     NODE_EDITOR_MAX_ZOOM,
     ZOOM_STEP,
@@ -242,6 +257,116 @@ def _node_types_for_level(top_lvl: str, is_l3: bool | None = None) -> list[str]:
     return []
 
 
+def graph_error_messages(blueprint: ArchBlueprint) -> list[str]:
+    """Error-level diagnostics of a *candidate* blueprint (pure; never mutates it).
+
+    This is the existing shape-inference pipeline (``resolve_blueprint`` -> DAG ->
+    ``infer_shapes_and_ledger``), used to validate an insert-on-wire before anything
+    is committed.  A candidate is accepted only when it introduces no *new* error.
+    """
+    from weasellm.compiler.dag import analyze_dag
+    from weasellm.compiler.resolve import resolve_blueprint
+    from weasellm.compiler.shape_infer import infer_shapes_and_ledger
+
+    resolved = resolve_blueprint(blueprint, proxy=False)
+    dag = analyze_dag(resolved.blueprint)
+    inferred = infer_shapes_and_ledger(resolved.blueprint, dag)
+    diagnostics = list(resolved.diagnostics) + list(inferred.diagnostics)
+    return [d.message for d in diagnostics if d.level == "error"]
+
+
+def next_edge_id(edges) -> str:
+    """First free ``e_N`` edge id for ``edges`` (the registry's naming scheme)."""
+    existing = {str(e.id) for e in edges}
+    idx = len(edges) + 1
+    while f"e_{idx}" in existing:
+        idx += 1
+    return f"e_{idx}"
+
+
+def remap_endpoint(endpoint: str, id_map: dict[str, str]) -> str:
+    """Map a ``node:port`` endpoint onto a copied node id (``in:``/``out:`` untouched)."""
+    node_id, sep, port = str(endpoint).partition(":")
+    if not sep or node_id in ("in", "out"):
+        return str(endpoint)
+    return f"{id_map.get(node_id, node_id)}:{port}"
+
+
+def plan_wire_insertion(
+    blueprint: ArchBlueprint,
+    graph_key: str,
+    node_id: str,
+    edge_id: str,
+) -> tuple[dict[str, str] | None, str | None]:
+    """Decide whether ``node_id`` can be spliced into one wire.
+
+    Rewiring is ``producer -> node.<in>`` and ``node.<out> -> consumer``.  Every
+    input/output port pair is tried against the *existing shape inference*; the first
+    pair that adds no error diagnostic wins.  Nothing is mutated.
+
+    Returns ``(plan, None)`` on success or ``(None, reason)`` with an actionable
+    refusal reason (no ports, port already wired, shape mismatch).
+    """
+    nodes, edges = graph_nodes_and_edges(blueprint, graph_key)
+    node = next((n for n in nodes if n.id == node_id), None)
+    edge = next((e for e in edges if e.id == edge_id), None)
+    if node is None or edge is None:
+        return None, "找不到要插入的节点或连线"
+    in_ports, out_ports = resolve_node_ports(node, blueprint.subgraphs)
+    if not in_ports or not out_ports:
+        return None, (
+            f"{node.id} ({node.type}) 没有输入或输出端口，不能插在连线上"
+            if not is_en()
+            else f"{node.id} ({node.type}) has no input/output port, so it cannot sit on a wire"
+        )
+    used_inputs = {e.target for e in edges if e.target.split(":", 1)[0] == node_id}
+    used_outputs = {e.source for e in edges if e.source.split(":", 1)[0] == node_id}
+    try:
+        baseline = Counter(graph_error_messages(blueprint))
+    except Exception as exc:  # noqa: BLE001 - a broken graph must refuse, not crash
+        return None, f"当前图无法完成形状推断: {exc}"
+    first_reason: str | None = None
+    for in_port in in_ports:
+        if f"{node_id}:{in_port}" in used_inputs:
+            continue
+        for out_port in out_ports:
+            if f"{node_id}:{out_port}" in used_outputs:
+                continue
+            candidate = blueprint.model_copy(deep=True)
+            _c_nodes, candidate_edges = graph_nodes_and_edges(candidate, graph_key)
+            candidate_edges[:] = [e for e in candidate_edges if e.id != edge_id]
+            candidate_edges.append(
+                EdgeDef(id=next_edge_id(candidate_edges), **{"from": edge.source, "to": f"{node_id}:{in_port}"})
+            )
+            candidate_edges.append(
+                EdgeDef(id=next_edge_id(candidate_edges), **{"from": f"{node_id}:{out_port}", "to": edge.target})
+            )
+            try:
+                added = Counter(graph_error_messages(candidate)) - baseline
+            except Exception as exc:  # noqa: BLE001 - report, never guess
+                first_reason = first_reason or f"形状校验无法完成: {exc}"
+                continue
+            if not added:
+                return (
+                    {
+                        "source": edge.source,
+                        "target": edge.target,
+                        "in_port": in_port,
+                        "out_port": out_port,
+                    },
+                    None,
+                )
+            if first_reason is None:
+                first_reason = next(iter(added.elements()))
+    if first_reason is None:
+        first_reason = (
+            "该节点的输入/输出端口已经连线，无法再插入"
+            if not is_en()
+            else "the node's ports are already wired, so it cannot be inserted"
+        )
+    return None, first_reason
+
+
 def _load_cjk_font_if_available() -> None:
     font_candidates = [
         Path(r"C:\Windows\Fonts\msyh.ttc"),
@@ -272,6 +397,27 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         "pending_scroll": None,
     }
     section_heights = dict(DEFAULT_SECTION_HEIGHTS)
+
+    # RC2 node editing: per-studio clipboard + undo history for derived L3 previews.
+    # A derived L3 graph is not persisted in the blueprint, so its edits cannot be
+    # restored by the project history (that would revert the whole project).  The
+    # preview stack snapshots the SubgraphDef instead; ``preview_seen`` holds the
+    # graph as of the previous refresh and is diffed to detect preview edits made by
+    # *any* path (add / delete / link / inspector param edit / drag).
+    node_clipboard: dict[str, object] = {
+        "nodes": [],
+        "edges": [],
+        "graph": None,
+        "anchor": (0.0, 0.0),
+    }
+    preview_history: dict[str, PreviewUndoRedoStack] = {}
+    preview_seen: dict[str, str] = {}
+    preview_restoring: set[str] = set()
+
+    def _reset_preview_history() -> None:
+        preview_history.clear()
+        preview_seen.clear()
+        preview_restoring.clear()
 
     def _resize_sections(
         upper: str,
@@ -344,6 +490,16 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             with dpg.menu(label=t("menu.edit"), tag="menu_edit"):
                 dpg.add_menu_item(label=t("edit.undo"), callback=lambda: _undo())
                 dpg.add_menu_item(label=t("edit.redo"), callback=lambda: _redo())
+                dpg.add_separator()
+                dpg.add_menu_item(label=t("edit.copy_nodes"), callback=lambda: _copy_selection())
+                dpg.add_menu_item(label=t("edit.paste_nodes"), callback=lambda: _paste_nodes())
+                dpg.add_menu_item(
+                    label=t("edit.paste_shared"),
+                    callback=lambda: _paste_nodes(shared=True),
+                )
+                dpg.add_menu_item(label=t("edit.duplicate_nodes"), callback=lambda: _duplicate_selection())
+                dpg.add_menu_item(label=t("edit.select_all"), callback=lambda: _select_all())
+                dpg.add_separator()
                 dpg.add_menu_item(label=t("edit.autolayout"), callback=lambda: _auto_layout())
                 dpg.add_menu_item(label=t("edit.new_block"), callback=lambda: _new_block_subgraph())
                 dpg.add_menu_item(label=t("edit.copy_json"), callback=lambda: _copy_blueprint_json())
@@ -847,8 +1003,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if _current_view_kind() == "graph":
             # The node editor may zoom out further than a diagram, but never far
             # enough to collapse the drawing into an unreadable sliver; the ceiling is
-            # the same hard 400% as the absolute `F`/`A` camera clamp.
-            target = clamp_zoom(float(new_zoom), NODE_EDITOR_MIN_ZOOM, NODE_EDITOR_MAX_ZOOM)
+            # the same hard 400% as the absolute `F`/`A` camera clamp.  After a Fit All
+            # of a very large graph (zoom < 35 %) the interactive floor follows the
+            # current zoom, so a wheel-out is never forced to zoom *in*.
+            floor = min(NODE_EDITOR_MIN_ZOOM, float(state.graph_zoom))
+            target = clamp_zoom(float(new_zoom), floor, NODE_EDITOR_MAX_ZOOM)
             placement = get_canvas_placement() if get_canvas_origin() is not None else None
             if placement is not None:
                 viewport = placement.zoom_at_canvas_point(point, target).viewport
@@ -918,6 +1077,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         *,
         graph_bounds=None,
         selected_bounds=None,
+        min_zoom: float | None = None,
     ) -> None:
         """Install an **absolute** camera and log what changed.
 
@@ -929,13 +1089,18 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         ``(zoom, pan)`` only.  While it is installed the resize settle loop stands down
         (``camera_installing``) and the size the camera was computed from is recorded
         (``camera_view_size``) so a re-measure caused by our own rebuild is ignored.
+
+        ``min_zoom`` lets Fit All honour its contract ("every node is visible"): a
+        graph wider than the canvas needs a smaller zoom than the interactive 35 %
+        floor, so the absolute fit camera may go down to the library's 10 % floor.
         """
         view_w, view_h = _canvas_view_size()
         if _current_view_kind() == "graph":
-            # Hard node-editor clamp: Frame Selected / Fit All / Reset View may never
-            # collapse the drawing below 35% nor blow it up past 400%.
+            # Hard node-editor clamp: an interactive camera never collapses the
+            # drawing below 35 % and never blows it up past 400 %.
+            floor = NODE_EDITOR_MIN_ZOOM if min_zoom is None else float(min_zoom)
             camera = Viewport(
-                clamp_camera_zoom(camera.zoom, NODE_EDITOR_MIN_ZOOM, CAMERA_MAX_ZOOM),
+                clamp_camera_zoom(camera.zoom, floor, CAMERA_MAX_ZOOM),
                 camera.pan_x,
                 camera.pan_y,
             )
@@ -1017,6 +1182,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         """Force the next paint to re-fit (used on preset load / project open / new)."""
         zoom_state["diagram_camera_key"] = None
         zoom_state["graph_camera_key"] = None
+        # A different document has different L3 preview graphs: their edit history
+        # cannot be carried over.
+        _reset_preview_history()
 
     def _diagram_camera_key() -> tuple:
         """Identity of "which drawing is on screen" for the one-shot default camera.
@@ -1083,10 +1251,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             view_w,
             view_h,
             padding=CANVAS_PADDING + 8.0,
-            min_zoom=NODE_EDITOR_MIN_ZOOM,
+            min_zoom=MIN_ZOOM,
             max_zoom=CAMERA_MAX_ZOOM,
         )
-        _install_camera("default", camera, graph_bounds=bounds)
+        _install_camera("default", camera, graph_bounds=bounds, min_zoom=MIN_ZOOM)
 
     def _fit_all() -> None:
         """Fit every node, container, channel and label into the visible canvas."""
@@ -1095,7 +1263,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         kind = _current_view_kind()
         if kind == "graph":
             key = _current_graph_key()
-            bounds = get_canvas_content_bounds(state.blueprint, key) if key is not None else None
+            # ``view_blueprint`` injects the derived L3 preview: reading
+            # ``state.blueprint`` here made Fit All ignore every node of a preview
+            # (the graph is only in the cache) and frame the two port nodes instead.
+            bounds = get_canvas_content_bounds(state.view_blueprint(), key) if key is not None else None
             if bounds is None:
                 return
             # A small extra margin absorbs the one-pixel rounding of node rects.
@@ -1104,10 +1275,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 view_w,
                 view_h,
                 padding=CANVAS_PADDING + 8.0,
-                min_zoom=NODE_EDITOR_MIN_ZOOM,
+                min_zoom=MIN_ZOOM,
                 max_zoom=CAMERA_MAX_ZOOM,
             )
-            _install_camera("fit", camera, graph_bounds=bounds)
+            _install_camera("fit", camera, graph_bounds=bounds, min_zoom=MIN_ZOOM)
             zoom_state["pending_scroll"] = None
             _scroll_canvas_to(0.0, 0.0)
             state.last_log = (
@@ -1424,6 +1595,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right, callback=lambda: _open_diagram_ctx())
 
     def _render_active_view() -> None:
+        _track_preview_edit()
         _heal_stale_navigation()
         top_lvl, top_id = state.nav_stack[-1]
         if _current_view_kind() == "diagram":
@@ -1455,6 +1627,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     on_add_node=_add_node,
                 allowed_node_types=_node_types_for_level(state.nav_stack[-1][0]),
                     on_delete_selected=_delete_selected,
+                    on_copy=_copy_selection,
+                    on_paste=_paste_nodes,
+                    on_paste_shared=lambda: _paste_nodes(shared=True),
+                    on_duplicate=_duplicate_selection,
+                    on_select_all=_select_all,
                     on_undo=_undo,
                     on_redo=_redo,
                     on_fit_all=_fit_all,
@@ -2008,11 +2185,29 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 continue
         return None
 
+    def _over_ui_popup() -> bool:
+        """True when the cursor is over one of the studio's own popups.
+
+        A left click on a popup menu must not clear the Ctrl+A logical selection
+        before the menu item (copy / paste / delete) runs.
+        """
+        for _tag in ("canvas_context_menu", "diagram_context_menu", "tab_search_popup", "file_panel", "log_window"):
+            try:
+                if not dpg.does_item_exist(_tag):
+                    continue
+                if dpg.get_item_configuration(_tag).get("show") and dpg.is_item_hovered(_tag):
+                    return True
+            except Exception:  # noqa: BLE001 - a torn-down popup is simply not hovered
+                continue
+        return False
+
     def _on_mouse_click(sender: int | str, app_data) -> None:
         # Second click on an already-selected node dives into its subgraph/module.
         pos = dpg.get_mouse_pos(local=False)
         if pos and _current_graph_key() is not None and _mouse_over_canvas():
             handle_canvas_click((float(pos[0]), float(pos[1])))
+        if not _over_ui_popup():
+            clear_logical_selection()
         _i = _splitter_under_mouse()
         if _i is None:
             zoom_state["split"] = None
@@ -2023,6 +2218,14 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _on_mouse_release(sender: int | str, app_data) -> None:
         zoom_state["split"] = None
+        # Dropping a node on a wire inserts it between producer and consumer.  This
+        # only fires when the release follows an actual node move (the position sync
+        # records what moved), so plain clicks on panels or menus do nothing.
+        try:
+            if _current_graph_key() is not None and _drop_dragged_on_wire():
+                zoom_state["refresh_all"] = True
+        except Exception:  # noqa: BLE001 - a failed insert is reported, never fatal
+            pass
 
     def _on_splitter_drag(sender: int | str, app_data) -> None:
         _split = zoom_state.get("split")
@@ -2039,9 +2242,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.add_mouse_release_handler(button=dpg.mvMouseButton_Middle, callback=_on_middle_release)
         dpg.add_mouse_drag_handler(button=0, threshold=0.0, callback=_on_splitter_drag)
         dpg.add_mouse_drag_handler(button=dpg.mvMouseButton_Middle, threshold=0.0, callback=_on_middle_drag)
-        dpg.add_key_press_handler(dpg.mvKey_U, callback=lambda: _dive_up())
-        dpg.add_key_press_handler(dpg.mvKey_Back, callback=lambda: _dive_up())
-        dpg.add_key_press_handler(dpg.mvKey_Delete, callback=lambda: _delete_selected())
+        dpg.add_key_press_handler(dpg.mvKey_U, callback=lambda: _hotkey("dive_up"))
+        dpg.add_key_press_handler(dpg.mvKey_Back, callback=lambda: _hotkey("dive_up"))
+        dpg.add_key_press_handler(dpg.mvKey_Delete, callback=lambda: _hotkey("delete"))
         dpg.add_key_press_handler(dpg.mvKey_Z, callback=lambda: _hotkey_undo())
         dpg.add_key_press_handler(dpg.mvKey_Y, callback=lambda: _hotkey_redo())
         dpg.add_key_press_handler(dpg.mvKey_S, callback=lambda: _hotkey_save())
@@ -2049,10 +2252,60 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.add_key_press_handler(dpg.mvKey_S, callback=lambda: _hotkey_save_as())
         dpg.add_key_press_handler(dpg.mvKey_L, callback=lambda: _auto_layout())
         dpg.add_key_press_handler(dpg.mvKey_Tab, callback=lambda: _open_tab_search())
+        # Node clipboard (modifier-gated; a focused text field keeps the keys).
+        dpg.add_key_press_handler(dpg.mvKey_C, callback=lambda: _hotkey("copy"))
+        dpg.add_key_press_handler(dpg.mvKey_V, callback=lambda: _hotkey("paste"))
+        dpg.add_key_press_handler(dpg.mvKey_D, callback=lambda: _hotkey("duplicate"))
         # Maya-style unified viewport keys (identical at L0 / L1 / L2 / L3).
         dpg.add_key_press_handler(dpg.mvKey_F, callback=lambda: _viewport_hotkey("frame"))
-        dpg.add_key_press_handler(dpg.mvKey_A, callback=lambda: _viewport_hotkey("fit"))
+        dpg.add_key_press_handler(dpg.mvKey_A, callback=lambda: _hotkey_a())
         dpg.add_key_press_handler(dpg.mvKey_Home, callback=lambda: _viewport_hotkey("reset"))
+
+    def _text_editing() -> bool:
+        """True when a text/number input has keyboard focus (do not steal Ctrl+C etc.)."""
+        try:
+            item = dpg.get_focused_item()
+            if not item or not dpg.does_item_exist(item):
+                return False
+            kind = str(dpg.get_item_type(item) or "")
+        except Exception:  # noqa: BLE001 - no focused item in a fresh context
+            return False
+        return any(token in kind for token in ("InputText", "InputInt", "InputFloat"))
+
+    def _hotkey(action: str) -> bool:
+        """Keyboard entry point for node editing (modifier gated, testable seam)."""
+        action = str(action)
+        try:
+            if _text_editing() and action in ("copy", "paste", "duplicate", "select_all", "delete"):
+                return False
+            if action == "copy":
+                if _ctrl_down() and not _shift_down():
+                    return _copy_selection()
+            elif action == "paste":
+                if _ctrl_down():
+                    return _paste_nodes(shared=_shift_down())
+            elif action == "duplicate":
+                if _ctrl_down():
+                    return _duplicate_selection()
+            elif action == "select_all":
+                if _ctrl_down():
+                    return _select_all()
+            elif action == "delete":
+                _delete_selected()
+                return True
+            elif action == "dive_up":
+                _dive_up()
+                return True
+        except Exception as exc:  # noqa: BLE001 - hotkeys must never crash the studio
+            _refuse(f"Shortcut failed: {exc}" if is_en() else f"快捷键执行失败: {exc}")
+        return False
+
+    def _hotkey_a() -> None:
+        """Ctrl+A selects all; plain A is still Fit All."""
+        if _ctrl_down():
+            _hotkey("select_all")
+        else:
+            _viewport_hotkey("fit")
 
     def _hotkey_undo() -> None:
         if _ctrl_down():
@@ -2078,6 +2331,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.set_value("log_text", state.last_log)
             return
         state.project_path = Path(path)
+        _reset_preview_history()
         zoom_state["refresh_all"] = True
         dpg.set_value("log_text", state.last_log)
 
@@ -2406,8 +2660,16 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if dpg.does_item_exist(tag):
             dpg.delete_item(tag)
         pos = dpg.get_mouse_pos(local=False) or [300, 300]
+        # The palette floats under the cursor: remember the graph-space spot it was
+        # opened at so the chosen node lands there, not under the row the user clicks.
+        anchor = cursor_graph_position()
         options = _node_types_for_level(top_lvl)
         tokens = get_tokens()
+
+        def _choose(node_type: NodeType) -> None:
+            if dpg.does_item_exist(tag):
+                dpg.delete_item(tag)
+            _add_node(node_type, anchor)
 
         def _refresh_matches() -> None:
             query = str(dpg.get_value("tab_search_input") or "").strip().lower()
@@ -2419,7 +2681,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     parent="tab_search_list",
                     width=-1,
                     user_data=nt,
-                    callback=lambda s, a, u: (dpg.delete_item(tag), _add_node(u)),
+                    callback=lambda s, a, u: _choose(u),
                 )
                 if nt == matches[0]:
                     dpg.bind_item_theme(row, get_accent_button_theme())
@@ -2455,14 +2717,511 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         _refresh_matches()
         dpg.focus_item("tab_search_input")
 
+    # ------------------------------------------------------------------
+    # RC2 node editing: messages, selection, clipboard, insert-on-wire, history
+    # ------------------------------------------------------------------
+    def _log(message: str) -> None:
+        """Show a message in the status/log panel (never raises)."""
+        state.last_log = message
+        if dpg.does_item_exist("log_text"):
+            try:
+                dpg.set_value("log_text", message)
+            except Exception:  # noqa: BLE001 - the log window may be mid-rebuild
+                pass
+
+    def _refuse(reason: str) -> None:
+        """Report a refused operation with an actionable message (never a traceback)."""
+        prefix = "Refused: " if is_en() else "已拒绝："
+        _log(prefix + str(reason))
+
+    def _level_editable() -> tuple[bool, str]:
+        """Whether the current view has an editable node canvas (plus why not)."""
+        top_lvl = state.nav_stack[-1][0]
+        if top_lvl == "L0" and not state.l0_edit_mode:
+            return False, (
+                "L0 is the overview tower; switch to Graph Edit (编图模式) first"
+                if is_en()
+                else "L0 是总览视图：请先切换到编图模式，再编辑节点"
+            )
+        if top_lvl not in ("L0", "L1", "L3"):
+            return False, (
+                "This level has no editable node canvas"
+                if is_en()
+                else "当前层级没有可编辑的节点画布"
+            )
+        return True, ""
+
+    def _edit_blueprint() -> ArchBlueprint:
+        """Blueprint whose graph objects an edit must mutate (L3 preview included)."""
+        return state.view_blueprint()
+
+    # ---- derived-L3 preview history ----------------------------------
+    def _preview_info() -> dict[str, str] | None:
+        """Cache/canonical keys of the derived L3 preview on screen, else ``None``."""
+        top = state.nav_stack[-1]
+        if top[0] != "L3":
+            return None
+        raw_key = state.active_graph[3:] if state.active_graph.startswith("L3:") else str(top[1])
+        try:
+            if state.l3_state_for_key(raw_key) != "derived":
+                return None
+        except Exception:  # noqa: BLE001 - stale navigation must not raise
+            return None
+        scope, node_id = split_l3_key(raw_key)
+        if scope is None:
+            scope = state.active_subgraph_id() or None
+        return {"raw": raw_key, "cache": AppState.l3_key(scope, node_id)}
+
+    def _track_preview_edit() -> None:
+        """Record one preview-history entry whenever the drawn preview changed.
+
+        Runs on every refresh, so *any* edit path (add / delete / link / inspector
+        parameter / node drag) is captured without each of them knowing about the
+        preview stack.  A preview edit is exactly one entry: intermediate refreshes
+        with an unchanged graph are no-ops.
+        """
+        info = _preview_info()
+        if info is None:
+            return
+        try:
+            graph = state.active_l3_graph()
+        except Exception:  # noqa: BLE001 - stale navigation must not break a frame
+            return
+        if graph is None:
+            return
+        try:
+            payload = graph.model_dump_json(by_alias=True)
+        except Exception:  # noqa: BLE001 - a half-edited graph must not break a frame
+            return
+        cache_key = info["cache"]
+        previous = preview_seen.get(cache_key)
+        if previous is None:
+            preview_seen[cache_key] = payload
+            return
+        if previous == payload:
+            return
+        if cache_key in preview_restoring:
+            preview_restoring.discard(cache_key)
+            preview_seen[cache_key] = payload
+            return
+        preview_history.setdefault(cache_key, PreviewUndoRedoStack()).push_json(previous)
+        preview_seen[cache_key] = payload
+
+    def _restore_preview(graph) -> None:
+        """Put ``graph`` back into the live preview cache and remember it as seen."""
+        info = _preview_info()
+        if info is None or graph is None:
+            return
+        cache_key = info["cache"]
+        try:
+            state.l3_previews[cache_key] = (blueprint_hash(state.blueprint), graph)
+            payload = graph.model_dump_json(by_alias=True)
+        except Exception:  # noqa: BLE001 - never leave the canvas half restored
+            return
+        preview_seen[cache_key] = payload
+        preview_restoring.add(cache_key)
+
+    def _preview_undo() -> bool:
+        info = _preview_info()
+        if info is None:
+            return False
+        stack = preview_history.get(info["cache"])
+        graph = state.active_l3_graph()
+        if stack is None or graph is None or not stack.can_undo():
+            return False
+        restored = stack.undo(graph)
+        if restored is None:
+            return False
+        _restore_preview(restored)
+        _log("Undo (L3 preview)" if is_en() else "撤销（L3 预览）")
+        return True
+
+    def _preview_redo() -> bool:
+        info = _preview_info()
+        if info is None:
+            return False
+        stack = preview_history.get(info["cache"])
+        graph = state.active_l3_graph()
+        if stack is None or graph is None or not stack.can_redo():
+            return False
+        restored = stack.redo(graph)
+        if restored is None:
+            return False
+        _restore_preview(restored)
+        _log("Redo (L3 preview)" if is_en() else "重做（L3 预览）")
+        return True
+
+    def _preview_depth() -> int:
+        """Undo entries in the preview history of the L3 graph on screen (0 elsewhere)."""
+        info = _preview_info()
+        if info is None:
+            return 0
+        stack = preview_history.get(info["cache"])
+        return stack.undo_depth() if stack is not None else 0
+
+    # ---- selection / clipboard ---------------------------------------
+    def _unique_node_id(node_type: str, existing: set[str]) -> str:
+        base = str(node_type).lower()
+        idx = 1
+        while f"{base}_{idx}" in existing:
+            idx += 1
+        return f"{base}_{idx}"
+
+    def _selection_payload(ids: list[str]) -> dict[str, object] | None:
+        """Deep-copied nodes + internal edges for the selected ids (or ``None``)."""
+        key = _current_graph_key()
+        if key is None:
+            return None
+        nodes, edges = graph_nodes_and_edges(_edit_blueprint(), key)
+        wanted = set(ids)
+        chosen = [n.model_copy(deep=True) for n in nodes if n.id in wanted]
+        if not chosen:
+            return None
+        internal = [
+            e.model_copy(deep=True)
+            for e in edges
+            if e.source.split(":", 1)[0] in wanted and e.target.split(":", 1)[0] in wanted
+        ]
+        anchor = (
+            min(float(n.position[0]) for n in chosen),
+            min(float(n.position[1]) for n in chosen),
+        )
+        return {"nodes": chosen, "edges": internal, "graph": key, "anchor": anchor}
+
+    def _copy_selection() -> bool:
+        try:
+            ok, reason = _level_editable()
+            if not ok:
+                _refuse(reason)
+                return False
+            ids = get_selected_node_ids()
+            if not ids:
+                _refuse(
+                    "Nothing is selected to copy: select nodes first (box-select for many, Ctrl+A for all)"
+                    if is_en()
+                    else "没有选中节点可复制：先在画布上选择节点（框选可多选，Ctrl+A 全选）"
+                )
+                return False
+            payload = _selection_payload(ids)
+            if payload is None:
+                _refuse("The selected nodes are not in this graph" if is_en() else "选中的节点不在当前图层")
+                return False
+            node_clipboard.update(payload)
+            copied_edges = len(payload.get("edges") or [])  # type: ignore[arg-type]
+            if is_en():
+                _log(
+                    f"Copied {len(payload['nodes'])} node(s)"
+                    + (f" with {copied_edges} internal link(s)" if copied_edges else "")
+                    + " (independent parameters; Ctrl+Shift+V shares weights)"
+                )
+            else:
+                _log(
+                    f"已复制 {len(payload['nodes'])} 个节点"
+                    + (f"，含 {copied_edges} 条内部连线" if copied_edges else "")
+                    + "（参数独立；Ctrl+Shift+V 可共享权重）"
+                )
+            return True
+        except Exception as exc:  # noqa: BLE001 - a clipboard failure must not kill the UI
+            _refuse(f"复制失败: {exc}")
+            return False
+
+    def _paste_payload(payload: dict[str, object], anchor: tuple[float, float], shared: bool) -> bool:
+        """Paste a clipboard payload with its group top-left at ``anchor``."""
+        try:
+            nodes_src = list(payload.get("nodes") or [])  # type: ignore[arg-type]
+            edges_src = list(payload.get("edges") or [])  # type: ignore[arg-type]
+            if not nodes_src:
+                _refuse(
+                    "The node clipboard is empty: select nodes and press Ctrl+C first"
+                    if is_en()
+                    else "节点剪贴板为空：先选中节点按 Ctrl+C 复制"
+                )
+                return False
+            ok, reason = _level_editable()
+            if not ok:
+                _refuse(reason)
+                return False
+            top_lvl = state.nav_stack[-1][0]
+            allowed = set(_node_types_for_level(top_lvl))
+            blocked = sorted({str(n.type) for n in nodes_src if str(n.type) not in allowed})
+            if blocked:
+                _refuse(
+                    (
+                        f"Node type(s) {', '.join(blocked)} cannot exist at this level"
+                        if is_en()
+                        else f"当前层级不能放置 {', '.join(blocked)} 节点（复制来源是其他层级）"
+                    )
+                )
+                return False
+            key = _current_graph_key()
+            if key is None:
+                _refuse("No graph is on screen" if is_en() else "当前没有可粘贴的图")
+                return False
+            blueprint = _edit_blueprint()
+            live_nodes, live_edges = graph_nodes_and_edges(blueprint, key)
+            existing = {str(n.id) for n in live_nodes}
+            id_map: dict[str, str] = {}
+            for node in nodes_src:
+                new_id = _unique_node_id(str(node.type), existing)
+                existing.add(new_id)
+                id_map[str(node.id)] = new_id
+            source_anchor = payload.get("anchor") or (0.0, 0.0)
+            offset_x = float(anchor[0]) - float(source_anchor[0])
+            offset_y = float(anchor[1]) - float(source_anchor[1])
+            new_nodes: list[NodeDef] = []
+            shareable = 0
+            can_share = shared and not str(key).startswith("L3:")
+            for node in nodes_src:
+                copy = node.model_copy(deep=True)
+                copy.id = id_map[str(node.id)]
+                copy.position = (
+                    round(float(node.position[0]) + offset_x, 1),
+                    round(float(node.position[1]) + offset_y, 1),
+                )
+                # Independent parameters by default: a copied explicit weight binding
+                # would otherwise silently share weights with the *original* node.
+                copy.params.pop("weight_binding", None)
+                if can_share and str(node.type) in BINDABLE_NODE_TYPES:
+                    copy.params["weight_binding"] = {"mode": "explicit", "bind_to": str(node.id)}
+                    shareable += 1
+                new_nodes.append(copy)
+            all_edges = list(live_edges)
+            new_edges: list[EdgeDef] = []
+            for edge in edges_src:
+                src_node = str(edge.source).split(":", 1)[0]
+                dst_node = str(edge.target).split(":", 1)[0]
+                if src_node not in id_map or dst_node not in id_map:
+                    continue
+                new_edge = EdgeDef(
+                    id=next_edge_id(all_edges),
+                    **{
+                        "from": remap_endpoint(edge.source, id_map),
+                        "to": remap_endpoint(edge.target, id_map),
+                    },
+                )
+                all_edges.append(new_edge)
+                new_edges.append(new_edge)
+            # Exactly one history entry for this paste / duplicate action.
+            if _preview_info() is None:
+                state.history.push(state.blueprint)
+            live_nodes.extend(new_nodes)
+            live_edges.extend(new_edges)
+            state.dirty = True
+            state.recompute()
+            # The pasted nodes become the selection (so the inspector / Delete act on
+            # what was just pasted, like every professional node editor).
+            set_logical_selection([n.id for n in new_nodes], key)
+            zoom_state["refresh_all"] = True
+            count = len(new_nodes)
+            if is_en():
+                if shared and shareable:
+                    message = f"Pasted {count} node(s) sharing weights with their source (explicit binding)"
+                elif shared:
+                    message = f"Pasted {count} node(s) with independent parameters (nothing to share here)"
+                else:
+                    message = f"Pasted {count} node(s) with independent parameters (Ctrl+Shift+V shares weights)"
+            else:
+                if shared and shareable:
+                    message = f"已粘贴 {count} 个节点并显式共享权重（绑定到原节点）"
+                elif shared:
+                    message = f"已粘贴 {count} 个节点（这些类型没有可共享权重，已使用独立参数）"
+                else:
+                    message = f"已粘贴 {count} 个节点（参数独立；Ctrl+Shift+V 可共享权重）"
+            _log(message)
+            return True
+        except Exception as exc:  # noqa: BLE001 - report, never crash the studio
+            _refuse(f"Paste failed: {exc}" if is_en() else f"粘贴失败: {exc}")
+            return False
+
+    def _paste_nodes(shared: bool = False) -> bool:
+        """Ctrl+V: paste the node clipboard anchored at the mouse."""
+        anchor_point = cursor_graph_position()
+        if anchor_point is None:
+            anchor_point = canvas_center_graph_position()
+        if anchor_point is None:
+            _refuse("Canvas is not ready, cannot place the pasted nodes" if is_en() else "画布尚未就绪，无法确定粘贴位置")
+            return False
+        anchor = snap_to_grid((float(anchor_point[0]), float(anchor_point[1])))
+        return _paste_payload(dict(node_clipboard), anchor, shared)
+
+    def _duplicate_selection() -> bool:
+        """Ctrl+D: copy the selection and drop it a little to the right/below."""
+        try:
+            ok, reason = _level_editable()
+            if not ok:
+                _refuse(reason)
+                return False
+            ids = get_selected_node_ids()
+            if not ids:
+                _refuse(
+                    "Nothing is selected to duplicate: select nodes first"
+                    if is_en()
+                    else "没有选中节点可复制：先在画布上选择节点"
+                )
+                return False
+            payload = _selection_payload(ids)
+            if payload is None:
+                _refuse("The selected nodes are not in this graph" if is_en() else "选中的节点不在当前图层")
+                return False
+            base = payload["anchor"]
+            anchor = snap_to_grid((float(base[0]) + 24.0, float(base[1]) + 24.0))  # type: ignore[index]
+            return _paste_payload(payload, anchor, shared=False)
+        except Exception as exc:  # noqa: BLE001
+            _refuse(f"Duplicate failed: {exc}" if is_en() else f"原地复制失败: {exc}")
+            return False
+
+    def _select_all() -> bool:
+        """Ctrl+A: select every node in the current graph (observable via copy/delete)."""
+        try:
+            ok, reason = _level_editable()
+            if not ok:
+                _refuse(reason)
+                return False
+            key = _current_graph_key()
+            if key is None:
+                _refuse("No graph is on screen" if is_en() else "当前没有可全选的图")
+                return False
+            nodes, _edges = graph_nodes_and_edges(_edit_blueprint(), key)
+            ids = [n.id for n in nodes]
+            if not ids:
+                _refuse("This graph has no nodes to select" if is_en() else "当前图层没有节点可选")
+                return False
+            set_logical_selection(ids, key)
+            if is_en():
+                _log(f"Selected all {len(ids)} node(s) (Ctrl+C to copy, Delete to remove)")
+            else:
+                _log(f"已全选 {len(ids)} 个节点（Ctrl+C 复制 / Delete 删除）")
+            return True
+        except Exception as exc:  # noqa: BLE001
+            _refuse(f"Select all failed: {exc}" if is_en() else f"全选失败: {exc}")
+            return False
+
+    # ---- insert on a wire --------------------------------------------
+    def _insert_node_on_wire(node_id: str, point: tuple[float, float]) -> bool:
+        """Splice ``node_id`` into the single wire under ``point`` (validated by shapes)."""
+        try:
+            key = _current_graph_key()
+            if key is None:
+                return False
+            blueprint = _edit_blueprint()
+            nodes, edges = graph_nodes_and_edges(blueprint, key)
+            node = next((n for n in nodes if n.id == node_id), None)
+            if node is None:
+                return False
+            already_wired = any(
+                str(e.source).split(":", 1)[0] == node_id or str(e.target).split(":", 1)[0] == node_id
+                for e in edges
+            )
+            if already_wired:
+                # Only a *new* (unwired) node is a drop-on-wire candidate: moving an
+                # already wired node near another link must not attempt a rewire.
+                return False
+            near = edges_near_point(blueprint, key, point, exclude_node_ids=[node_id])
+            if not near:
+                return False  # not dropped on a wire: a normal move, nothing to refuse
+            if len(near) > 1:
+                _refuse(
+                    (
+                        f"{len(near)} wires pass near the drop point; aim at one wire to insert"
+                        if is_en()
+                        else f"光标附近有 {len(near)} 条连线，无法确定要插入哪一条；请对准一条连线再放下节点"
+                    )
+                )
+                return True
+            edge_id = near[0][1]
+            edge = next((e for e in edges if e.id == edge_id), None)
+            plan, reason = plan_wire_insertion(blueprint, key, node_id, edge_id)
+            if plan is None:
+                label = f"{edge.source} → {edge.target}" if edge is not None else edge_id
+                _refuse(
+                    (
+                        f"Cannot insert {node_id} into the wire {label}: {reason}"
+                        if is_en()
+                        else f"无法把 {node_id} 插入连线 {label}：{reason}"
+                    )
+                )
+                return True
+            # One history entry for the whole drop gesture (the node move itself is not
+            # a separate undo step).
+            if _preview_info() is None:
+                state.history.push(state.blueprint)
+            _nodes, edges = graph_nodes_and_edges(blueprint, key)
+            edges[:] = [e for e in edges if e.id != edge_id]
+            edges.append(
+                EdgeDef(
+                    id=next_edge_id(edges),
+                    **{"from": plan["source"], "to": f"{node_id}:{plan['in_port']}"},
+                )
+            )
+            edges.append(
+                EdgeDef(
+                    id=next_edge_id(edges),
+                    **{"from": f"{node_id}:{plan['out_port']}", "to": plan["target"]},
+                )
+            )
+            state.dirty = True
+            state.recompute()
+            if is_en():
+                _log(f"Inserted {node_id} on the wire {plan['source']} -> {plan['target']} (producer -> node -> consumer)")
+            else:
+                _log(f"已插入 {node_id} 到连线 {plan['source']} → {plan['target']}（生产 → 新节点 → 消费）")
+            return True
+        except Exception as exc:  # noqa: BLE001 - never let an edit escape as a traceback
+            _refuse(f"Insert on wire failed: {exc}" if is_en() else f"插入连线失败: {exc}")
+            return False
+
+    def _drop_dragged_on_wire() -> bool:
+        """Mouse-release on the canvas: insert a just-dropped node if it sits on a wire."""
+        if _current_view_kind() != "graph":
+            return False
+        _sync_positions_now()
+        dragged = take_last_dragged_node_ids()
+        if len(dragged) != 1:
+            return False  # an ordinary click, or a multi-node drag: not an insert gesture
+        key = _current_graph_key()
+        if key is None:
+            return False
+        try:
+            rects = node_graph_rects(_edit_blueprint(), key)
+        except Exception:  # noqa: BLE001 - geometry not measurable yet
+            return False
+        rect = rects.get(dragged[0])
+        if rect is None:
+            return False
+        handled = _insert_node_on_wire(dragged[0], (rect.cx, rect.cy))
+        if handled:
+            zoom_state["refresh_all"] = True
+        return handled
+
     def _delete_selected() -> None:
         _sync_positions_now()
-        if state.nav_stack[-1][0] == "L0" and not state.l0_edit_mode:
+        ok, reason = _level_editable()
+        if not ok:
+            _refuse(reason)
             return
         ids = get_selected_node_ids()
-        if ids and state.delete_nodes(ids) > 0:
-            zoom_state["refresh_all"] = True
-            dpg.set_value("log_text", state.last_log)
+        if not ids:
+            _refuse(
+                "Nothing is selected to delete: select nodes first (Ctrl+A selects all)"
+                if is_en()
+                else "没有选中节点可删除：先选择节点（Ctrl+A 全选）"
+            )
+            return
+        try:
+            removed = state.delete_nodes(ids)
+        except Exception as exc:  # noqa: BLE001
+            _refuse(f"Delete failed: {exc}" if is_en() else f"删除失败: {exc}")
+            return
+        clear_logical_selection()
+        if removed <= 0:
+            _refuse(
+                "The selected nodes are not in the current graph"
+                if is_en()
+                else "选中的节点不在当前图层，未删除任何节点"
+            )
+            return
+        zoom_state["refresh_all"] = True
+        _log(state.last_log)
 
     def _dive_up() -> None:
         if state.dive_up():
@@ -2479,6 +3238,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         _refresh_all()
 
     def _refresh_ledger_only() -> None:
+        _track_preview_edit()
         render_ledger_panel("ledger_container", state, show_header=False)
         dpg.set_value("log_text", state.last_log)
 
@@ -2514,11 +3274,16 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         Browsing L3 only derives a read-only preview; this is the single user action
         that persists a custom graph (and therefore takes over codegen).
         """
+        info = _preview_info()
         key = state.materialize_active_l3()
         if key is None:
             state.last_log = "当前模块不可转换为可编辑子图"
         else:
             state.last_log = f"已转换为可编辑子图：{key}"
+            # The preview is now the project graph: its preview history is obsolete.
+            if info is not None:
+                preview_history.pop(info["cache"], None)
+                preview_seen.pop(info["cache"], None)
         _refresh_all()
 
     def _set_lang(code: str) -> None:
@@ -2548,46 +3313,101 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         zoom_state["refresh_all"] = True
 
     def _undo() -> None:
-        _sync_positions_now()
-        if state.undo():
-            _refresh_all()
-            dpg.set_value("log_text", state.last_log)
+        try:
+            _sync_positions_now()
+            if _preview_info() is not None:
+                # A derived L3 graph is not part of the blueprint: its history is the
+                # preview stack, never the project stack (undoing the project from a
+                # read-only preview used to revert the loaded preset).
+                if _preview_undo():
+                    _refresh_all()
+                else:
+                    _refuse(
+                        "The L3 preview has no edits to undo; convert it to an editable subgraph first"
+                        if is_en()
+                        else "这个 L3 预览没有可撤销的编辑；先点『转换为可编辑子图』，编辑才会进入工程历史"
+                    )
+                return
+            if state.undo():
+                clear_logical_selection()
+                _refresh_all()
+                _log(state.last_log)
+            else:
+                _refuse("Nothing to undo" if is_en() else "没有可撤销的操作")
+        except Exception as exc:  # noqa: BLE001 - undo is a user action, not a crash
+            _refuse(f"Undo failed: {exc}" if is_en() else f"撤销失败: {exc}")
 
     def _redo() -> None:
-        _sync_positions_now()
-        if state.redo():
-            _refresh_all()
-            dpg.set_value("log_text", state.last_log)
+        try:
+            _sync_positions_now()
+            if _preview_info() is not None:
+                if _preview_redo():
+                    _refresh_all()
+                else:
+                    _refuse(
+                        "The L3 preview has no redo history"
+                        if is_en()
+                        else "这个 L3 预览没有可重做的编辑"
+                    )
+                return
+            if state.redo():
+                clear_logical_selection()
+                _refresh_all()
+                _log(state.last_log)
+            else:
+                _refuse("Nothing to redo" if is_en() else "没有可重做的操作")
+        except Exception as exc:  # noqa: BLE001
+            _refuse(f"Redo failed: {exc}" if is_en() else f"重做失败: {exc}")
 
-    def _add_node(node_type: NodeType) -> None:
-        _sync_positions_now()
-        spec = NODE_REGISTRY[node_type]
-        top_lvl = state.nav_stack[-1][0]
-        if top_lvl == "L0":
-            if not state.l0_edit_mode:
-                # L0 overview tower has no editable node canvas.
-                state.last_log = (
-                    "L0 is the overview — switch to Graph Edit or dive into a layer first."
+    def _add_node(node_type: NodeType, at: tuple[float, float] | None = None) -> str | None:
+        """Add a node at the cursor (or the canvas centre when the cursor is off-canvas).
+
+        ``at`` is the graph-space anchor captured when the Tab palette / right-click
+        menu opened, so the node lands where the user clicked instead of under the
+        menu row that finally got the click.
+        """
+        try:
+            _sync_positions_now()
+            spec = NODE_REGISTRY[node_type]
+            top_lvl = state.nav_stack[-1][0]
+            if top_lvl == "L0":
+                if not state.l0_edit_mode:
+                    # L0 overview tower has no editable node canvas.
+                    _refuse(
+                        "L0 is the overview - switch to Graph Edit or dive into a layer first"
+                        if is_en()
+                        else "模型总览层不能直接加节点：请先切换到编图模式，或点进某一层（L1）/算子图（L3）"
+                    )
+                    return None
+                if node_type not in _node_types_for_level("L0"):
+                    _refuse(
+                        f"{node_type} is not a macro L0 node; dive into L1/L3 to add it"
+                        if is_en()
+                        else f"{node_type} 不是 L0 宏观节点，请钻入 L1/L3 后再添加"
+                    )
+                    return None
+            if spec.category.startswith("L3_") and top_lvl != "L3":
+                _refuse(
+                    f"{node_type} is a Level-3 operator; dive into Level 3 to add it"
                     if is_en()
-                    else "模型总览层不能直接加节点：请先切换到编图模式，或点进某一层（L1）/算子图（L3）。"
+                    else f"{node_type} 是 Level 3 原子积木，请先钻入 Level 3 后再添加"
                 )
-                dpg.set_value("log_text", state.last_log)
-                return
-            if node_type not in _node_types_for_level("L0"):
-                state.last_log = (
-                    f"{node_type} is not a macro L0 node; dive into L1/L3 to add it."
-                    if is_en()
-                    else f"提示: {node_type} 不是 L0 宏观节点，请钻入 L1/L3 后再添加。"
-                )
-                dpg.set_value("log_text", state.last_log)
-                return
-        if spec.category.startswith("L3_") and top_lvl != "L3":
-            state.last_log = f"提示: {node_type} 是 Level 3 原子积木，请先钻入 Level 3 后再添加。"
-            dpg.set_value("log_text", state.last_log)
-            return
-        state.add_node(node_type)
-        zoom_state["refresh_all"] = True
-        dpg.set_value("log_text", state.last_log)
+                return None
+            position = creation_position(at, node_type)
+            node_id = state.add_node(node_type, position)
+            # A freshly created node becomes the selection (the inspector shows it,
+            # Delete removes it).  DearPyGui cannot set the native selection, so the
+            # logical selection is used - the same mechanism Ctrl+A needs.
+            set_logical_selection([node_id], _current_graph_key())
+            zoom_state["refresh_all"] = True
+            _log(state.last_log)
+            return node_id
+        except KeyError:
+            _refuse(f"Unknown node type: {node_type}" if is_en() else f"未知节点类型: {node_type}")
+            return None
+        except Exception as exc:  # noqa: BLE001 - report, never crash on a bad add
+            _refuse(f"Add node failed: {exc}" if is_en() else f"添加节点失败: {exc}")
+            return None
 
     def _switch_preset(name: str) -> None:
         _invalidate_camera_keys()
@@ -2694,6 +3514,27 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["nav_file_panel"] = _nav_file_panel  # type: ignore[assignment]
     tags["save_loom"] = _save_loom  # type: ignore[assignment]
     tags["on_loom_selected"] = _on_loom_selected  # type: ignore[assignment]
+    # RC2 node editing entry points (the same callbacks menus / hotkeys / the canvas
+    # context menu use, so tests and the dogfood driver drive the real code paths).
+    tags["add_node"] = _add_node  # type: ignore[assignment]
+    tags["copy_selection"] = _copy_selection  # type: ignore[assignment]
+    tags["paste"] = _paste_nodes  # type: ignore[assignment]
+    tags["paste_shared"] = lambda: _paste_nodes(shared=True)  # type: ignore[assignment]
+    tags["duplicate"] = _duplicate_selection  # type: ignore[assignment]
+    tags["select_all"] = _select_all  # type: ignore[assignment]
+    tags["delete_selected"] = _delete_selected  # type: ignore[assignment]
+    tags["selection"] = get_selected_node_ids  # type: ignore[assignment]
+    tags["drop_on_wire"] = _drop_dragged_on_wire  # type: ignore[assignment]
+    tags["insert_on_wire"] = _insert_node_on_wire  # type: ignore[assignment]
+    tags["hotkey"] = _hotkey  # type: ignore[assignment]
+    tags["undo"] = _undo  # type: ignore[assignment]
+    tags["redo"] = _redo  # type: ignore[assignment]
+    tags["history_depth"] = state.history.undo_depth  # type: ignore[assignment]
+    tags["redo_depth"] = state.history.redo_depth  # type: ignore[assignment]
+    tags["preview_depth"] = _preview_depth  # type: ignore[assignment]
+    tags["preview_identity"] = _preview_info  # type: ignore[assignment]
+    tags["auto_layout"] = _auto_layout  # type: ignore[assignment]
+    tags["clear_logical_selection"] = clear_logical_selection  # type: ignore[assignment]
     return tags
 
 

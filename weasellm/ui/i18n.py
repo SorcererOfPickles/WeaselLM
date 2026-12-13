@@ -33,6 +33,12 @@ _TABLE: dict[str, tuple[str, str]] = {
     "edit.autolayout": ("整理排版 (L)", "Auto Layout (L)"),
     "edit.copy_json": ("复制架构蓝图 (JSON)", "Copy Blueprint (JSON)"),
     "edit.new_block": ("新建模块子图", "New Block Subgraph"),
+    # node editing (RC2)
+    "edit.copy_nodes": ("复制节点 (Ctrl+C)", "Copy Nodes (Ctrl+C)"),
+    "edit.paste_nodes": ("粘贴节点 (Ctrl+V)", "Paste Nodes (Ctrl+V)"),
+    "edit.paste_shared": ("共享粘贴 (Ctrl+Shift+V)", "Paste + Share Weights (Ctrl+Shift+V)"),
+    "edit.duplicate_nodes": ("原地复制 (Ctrl+D)", "Duplicate (Ctrl+D)"),
+    "edit.select_all": ("全选当前图 (Ctrl+A)", "Select All in Graph (Ctrl+A)"),
     # actions
     "action.dry_run": ("导出并校验 (--dry-run)", "Export & Verify (--dry-run)"),
     "action.wind_tunnel": ("启动风洞测试", "Start Wind Tunnel"),

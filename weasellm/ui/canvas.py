@@ -15,7 +15,7 @@ import dearpygui.dearpygui as dpg
 
 from weasellm.registry.nodes import NODE_REGISTRY, resolve_node_ports
 from weasellm.schema import ArchBlueprint, NodeType, SymbolicDim, TensorShape
-from weasellm.ui.i18n import is_en
+from weasellm.ui.i18n import is_en, t
 from weasellm.ui.state import AppState
 from weasellm.ui.theme import (
     get_accent_button_theme,
@@ -27,10 +27,15 @@ from weasellm.ui.theme import (
 from weasellm.ui.viewport import (
     Bounds,
     CanvasPlacement,
+    DEFAULT_NODE_H,
+    DEFAULT_NODE_W,
+    REPEAT_NODE_H,
+    REPEAT_NODE_W,
     Rect,
     Viewport,
     bounds_from_rects,
     graph_content_bounds,
+    node_rects,
     selection_bounds,
 )
 
@@ -52,12 +57,32 @@ _LIVE_DRAWN_POS: dict[str, tuple[float, float]] = {}
 #: not push it around).
 _LIVE_PORT_POS: dict[tuple[str, str], tuple[float, float]] = {}
 _LIVE_DRAWN_PLACEMENT: CanvasPlacement | None = None
+#: Node ids whose widget moved since the previous ``sync_node_positions`` call.
+#: ``take_last_dragged_node_ids`` consumes it (the mouse-release handler uses it to
+#: detect "this node was just dropped" without guessing from the blueprint).
+_LIVE_LAST_DRAGGED: set[str] = set()
+#: Graph-space point of the last right-click (the context menu anchors node
+#: creation there instead of under the menu item the user finally clicks).
+_LIVE_CTX_GRAPH_ANCHOR: tuple[float, float] | None = None
+#: "Select all" fallback: DearPyGui 2.3.1 has no ``set_selected_nodes``, so Ctrl+A
+#: keeps a logical selection that every consumer (copy / delete / inspector) reads
+#: through :func:`get_selected_node_ids`.
+_LIVE_LOGICAL_SELECTION: list[str] = []
+_LIVE_LOGICAL_SELECTION_GRAPH: str | None = None
 
 #: A second click on the same already-selected node within this window dives in.
 DIVE_DOUBLE_CLICK_WINDOW = 0.45
 _CLICK_STATE: dict[str, object] = {"node_id": None, "time": 0.0}
 
 _PORT_SIZES = {"__in__": (196.0, 116.0), "__out__": (168.0, 96.0)}
+
+#: Creation snaps to this grid (graph units).  20 keeps every shipped preset's
+#: hand-authored coordinates (multiples of 20/40) valid.
+NODE_GRID = 20.0
+#: A node dropped with its centre within this graph-space distance of a wire is
+#: considered "dropped on the wire" (the node editor draws links as curves, so the
+#: straight producer→consumer segment is only an approximation of the drawn link).
+WIRE_DROP_RADIUS = 56.0
 
 
 def _item_alive(tag) -> bool:
@@ -128,6 +153,275 @@ def _graph_nodes(blueprint: ArchBlueprint, graph_key: str):
     return sg.nodes, sg.edges
 
 
+def graph_nodes_and_edges(blueprint: ArchBlueprint, graph_key: str | None):
+    """Public ``(nodes, edges)`` of one graph (empty lists for a missing graph).
+
+    The returned lists are the live blueprint lists: mutating them edits the graph.
+    """
+    if graph_key is None:
+        return [], []
+    return _graph_nodes(blueprint, graph_key)
+
+
+# ---------------------------------------------------------------------------
+# Node creation positions (cursor -> graph space, grid snapped)
+# ---------------------------------------------------------------------------
+def snap_scalar(value: float, grid: float = NODE_GRID) -> float:
+    """Snap one graph coordinate to ``grid`` (total: bad input falls back to 0)."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if number != number or number in (float("inf"), float("-inf")):
+        return 0.0
+    step = float(grid) if grid and float(grid) > 0.0 else NODE_GRID
+    return round(number / step) * step
+
+
+def snap_to_grid(pos: tuple[float, float], grid: float = NODE_GRID) -> tuple[float, float]:
+    """Snap a graph-space point to the creation grid."""
+    return (snap_scalar(pos[0], grid), snap_scalar(pos[1], grid))
+
+
+def cursor_canvas_point(mouse: tuple[float, float] | None = None) -> tuple[float, float] | None:
+    """Cursor position in canvas-local pixels, or ``None`` when it is off the canvas.
+
+    ``screen = origin + canvas`` where ``origin`` is the calibrated window position of
+    the node editor's top-left corner (see :func:`get_canvas_origin`).  A point outside
+    the visible canvas is rejected so callers can fall back to the canvas centre.
+    """
+    if _LIVE_PLACEMENT is None:
+        return None
+    origin = get_canvas_origin()
+    if origin is None:
+        return None
+    point = mouse if mouse is not None else dpg.get_mouse_pos(local=False)
+    if not point:
+        return None
+    try:
+        x = float(point[0]) - float(origin[0])
+        y = float(point[1]) - float(origin[1])
+    except (TypeError, ValueError, IndexError):
+        return None
+    view_w, view_h = _LIVE_VIEW_SIZE
+    if view_w <= 0.0 or view_h <= 0.0:
+        return None
+    if not (-6.0 <= x <= view_w + 64.0 and -6.0 <= y <= view_h + 64.0):
+        return None
+    return x, y
+
+
+def cursor_graph_position(mouse: tuple[float, float] | None = None) -> tuple[float, float] | None:
+    """Cursor position in graph space, or ``None`` when the cursor is off the canvas."""
+    point = cursor_canvas_point(mouse)
+    if point is None or _LIVE_PLACEMENT is None:
+        return None
+    return _LIVE_PLACEMENT.unplace(point)
+
+
+def canvas_center_graph_position() -> tuple[float, float] | None:
+    """Graph-space point at the centre of the visible canvas."""
+    if _LIVE_PLACEMENT is None:
+        return None
+    view_w, view_h = _LIVE_VIEW_SIZE
+    if view_w <= 0.0 or view_h <= 0.0:
+        return None
+    return _LIVE_PLACEMENT.unplace((view_w / 2.0, view_h / 2.0))
+
+
+def creation_offset(node_type: NodeType | str | None = None) -> tuple[float, float]:
+    """Half node size: new nodes are centred under the cursor, not corner-anchored."""
+    if str(node_type) == "Repeat":
+        return (REPEAT_NODE_W / 2.0, REPEAT_NODE_H / 2.0)
+    return (DEFAULT_NODE_W / 2.0, DEFAULT_NODE_H / 2.0)
+
+
+def creation_position(
+    anchor: tuple[float, float] | None = None,
+    node_type: NodeType | str | None = None,
+) -> tuple[float, float]:
+    """Graph-space top-left for a new node, centred on ``anchor`` / the cursor.
+
+    ``anchor`` is a graph-space point captured before the menu opened (Tab palette /
+    right-click menu).  When it is omitted the live cursor is used; when the cursor is
+    off the canvas the node is placed at the canvas centre.  The result is always
+    snapped to :data:`NODE_GRID`.
+    """
+    point = anchor
+    if point is None:
+        point = cursor_graph_position()
+    if point is None:
+        point = canvas_center_graph_position()
+    if point is None:
+        point = (320.0, 240.0)
+    offset_x, offset_y = creation_offset(node_type)
+    return snap_to_grid((float(point[0]) - offset_x, float(point[1]) - offset_y))
+
+
+# ---------------------------------------------------------------------------
+# Wire geometry (graph space) for insert-on-wire
+# ---------------------------------------------------------------------------
+def node_graph_rects(blueprint: ArchBlueprint, graph_key: str) -> dict[str, Rect]:
+    """Graph-space rectangle of every node in ``graph_key`` (measured size when known)."""
+    positions = graph_layout_positions(blueprint, graph_key)
+    sizes = {
+        nid: _live_size(graph_key, nid)
+        for nid in positions
+        if _live_size(graph_key, nid) is not None
+    }
+    return node_rects(
+        blueprint,
+        graph_key,
+        node_sizes={k: v for k, v in sizes.items() if v is not None},
+        node_positions=positions,
+    )
+
+
+def _endpoint_point(
+    endpoint: str,
+    rects: dict[str, Rect],
+    graph_key: str,
+    ports: dict[str, tuple[float, float]],
+    source: bool,
+) -> tuple[float, float] | None:
+    """Approximate graph-space point where a link meets its node (right/left edge).
+
+    The node editor draws a link between the port rows, not the node's vertical
+    centre; the straight-line approximation is good enough for a drop test whose
+    radius is a whole port row (~56 graph units).
+    """
+    node_id, _, _port = str(endpoint).partition(":")
+    if node_id == "in":
+        size = _live_size(graph_key, "__in__") or _PORT_SIZES["__in__"]
+        pos = ports.get("in", (12.0, 185.0))
+        rect = Rect(float(pos[0]), float(pos[1]), float(size[0]), float(size[1]))
+    elif node_id == "out":
+        size = _live_size(graph_key, "__out__") or _PORT_SIZES["__out__"]
+        pos = ports.get("out", (700.0, 185.0))
+        rect = Rect(float(pos[0]), float(pos[1]), float(size[0]), float(size[1]))
+    else:
+        rect = rects.get(node_id)
+        if rect is None:
+            return None
+    return (rect.right, rect.cy) if source else (rect.x, rect.cy)
+
+
+def wire_segments(
+    blueprint: ArchBlueprint,
+    graph_key: str,
+    exclude_node_ids: list[str] | tuple[str, ...] | set[str] = (),
+) -> list[tuple[str, str, str, tuple[float, float], tuple[float, float]]]:
+    """Straight graph-space segment approximating every drawn link.
+
+    Returns ``(edge_id, source_endpoint, target_endpoint, (x1, y1), (x2, y2))``.
+    Edges touching an excluded node are skipped (a node already wired to the graph
+    is never a candidate for "insert on wire").
+    """
+    nodes, edges = _graph_nodes(blueprint, graph_key)
+    if not nodes or not edges:
+        return []
+    excluded = {str(nid) for nid in exclude_node_ids}
+    positions = graph_layout_positions(blueprint, graph_key)
+    rects = node_graph_rects(blueprint, graph_key)
+    in_pos, out_pos = graph_port_positions(blueprint, graph_key, positions)
+    ports = {"in": in_pos, "out": out_pos}
+    segments: list[tuple[str, str, str, tuple[float, float], tuple[float, float]]] = []
+    for edge in edges:
+        src_id = str(edge.source).split(":", 1)[0]
+        dst_id = str(edge.target).split(":", 1)[0]
+        if src_id in excluded or dst_id in excluded:
+            continue
+        start = _endpoint_point(edge.source, rects, graph_key, ports, source=True)
+        end = _endpoint_point(edge.target, rects, graph_key, ports, source=False)
+        if start is None or end is None:
+            continue
+        segments.append((edge.id, edge.source, edge.target, start, end))
+    return segments
+
+
+def _point_segment_distance(
+    point: tuple[float, float],
+    start: tuple[float, float],
+    end: tuple[float, float],
+) -> float:
+    """Shortest distance from ``point`` to the segment ``start``–``end``."""
+    px, py = float(point[0]), float(point[1])
+    ax, ay = float(start[0]), float(start[1])
+    bx, by = float(end[0]), float(end[1])
+    dx, dy = bx - ax, by - ay
+    length_sq = dx * dx + dy * dy
+    if length_sq <= 1e-9:
+        return ((px - ax) ** 2 + (py - ay) ** 2) ** 0.5
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length_sq))
+    return ((px - (ax + t * dx)) ** 2 + (py - (ay + t * dy)) ** 2) ** 0.5
+
+
+def edges_near_point(
+    blueprint: ArchBlueprint,
+    graph_key: str,
+    point: tuple[float, float],
+    radius: float = WIRE_DROP_RADIUS,
+    exclude_node_ids: list[str] | tuple[str, ...] | set[str] = (),
+) -> list[tuple[float, str]]:
+    """Links whose straight segment passes within ``radius`` of ``point``.
+
+    Sorted nearest-first as ``(distance, edge_id)``; an empty list means "not on a wire".
+    """
+    hits: list[tuple[float, str]] = []
+    for edge_id, _source, _target, start, end in wire_segments(
+        blueprint, graph_key, exclude_node_ids=exclude_node_ids
+    ):
+        distance = _point_segment_distance(point, start, end)
+        if distance <= float(radius):
+            hits.append((distance, edge_id))
+    hits.sort(key=lambda item: item[0])
+    return hits
+
+
+def take_last_dragged_node_ids() -> list[str]:
+    """Node ids whose widget moved during the last position sync (consumes the set)."""
+    ids = [nid for nid in _LIVE_LAST_DRAGGED if nid in _LIVE_NODE_TAGS]
+    _LIVE_LAST_DRAGGED.clear()
+    return ids
+
+
+# ---------------------------------------------------------------------------
+# Logical selection (Ctrl+A fallback: DearPyGui 2.3.1 has no selection setter)
+# ---------------------------------------------------------------------------
+def set_logical_selection(node_ids: list[str], graph_key: str | None = None) -> None:
+    """Remember "these nodes are selected" for consumers of the selection.
+
+    The native node-editor selection is cleared first so the fallback is not shadowed
+    by a previously clicked node (``get_selected_node_ids`` prefers native ids).
+    """
+    global _LIVE_LOGICAL_SELECTION, _LIVE_LOGICAL_SELECTION_GRAPH
+    clear_native_selection()
+    _LIVE_LOGICAL_SELECTION = [str(nid) for nid in node_ids]
+    _LIVE_LOGICAL_SELECTION_GRAPH = graph_key if graph_key is not None else _LIVE_GRAPH_KEY
+
+
+def clear_native_selection() -> None:
+    """Clear the node editor's native selection (2.3.1 exposes only the clear call)."""
+    if _LIVE_EDITOR_ID is None or not dpg.does_item_exist(_LIVE_EDITOR_ID):
+        return
+    try:
+        dpg.clear_selected_nodes(_LIVE_EDITOR_ID)
+    except Exception:  # noqa: BLE001 - id recycled / older build without the call
+        pass
+
+
+def clear_logical_selection() -> None:
+    global _LIVE_LOGICAL_SELECTION, _LIVE_LOGICAL_SELECTION_GRAPH
+    _LIVE_LOGICAL_SELECTION = []
+    _LIVE_LOGICAL_SELECTION_GRAPH = None
+
+
+def get_logical_selection() -> list[str]:
+    if _LIVE_LOGICAL_SELECTION and _LIVE_LOGICAL_SELECTION_GRAPH == _LIVE_GRAPH_KEY:
+        return list(_LIVE_LOGICAL_SELECTION)
+    return []
+
+
 def _live_size(graph_key: str, key: str) -> tuple[float, float] | None:
     return _LIVE_NODE_SIZES.get((graph_key, key))
 
@@ -195,7 +489,11 @@ def sync_node_positions(blueprint: ArchBlueprint) -> None:
     placement to whole pixels, so re-deriving every position on every rebuild would
     drift the author's graph coordinates a little on each zoom / fit / resize (the
     camera must never mutate graph space).
+
+    Nodes that moved are recorded in ``_LIVE_LAST_DRAGGED`` so the mouse-release
+    handler can tell "the user just dropped node X" from an ordinary click.
     """
+    _LIVE_LAST_DRAGGED.clear()
     if _LIVE_GRAPH_KEY is None or not _LIVE_NODE_TAGS or _LIVE_PLACEMENT is None:
         return
     nodes, _edges = _graph_nodes(blueprint, _LIVE_GRAPH_KEY)
@@ -224,17 +522,26 @@ def sync_node_positions(blueprint: ArchBlueprint) -> None:
         graph_x, graph_y = placement.unplace(pos)
         node.position = (round(graph_x, 1), round(graph_y, 1))
         _LIVE_DRAWN_POS[nid] = (float(pos[0]), float(pos[1]))
+        _LIVE_LAST_DRAGGED.add(nid)
 
 
 def get_selected_node_ids() -> list[str]:
-    """Return node_ids currently selected in the active dpg.node_editor."""
-    if _LIVE_EDITOR_ID is None or not dpg.does_item_exist(_LIVE_EDITOR_ID):
-        return []
-    try:
-        selected = dpg.get_selected_nodes(_LIVE_EDITOR_ID) or []
-    except Exception:  # noqa: BLE001 - the id was recycled by another widget type
-        return []
-    return [_LIVE_TAG_TO_NODE_ID[t] for t in selected if t in _LIVE_TAG_TO_NODE_ID]
+    """Node_ids currently selected in the active dpg.node_editor.
+
+    When DearPyGui reports no native selection but Ctrl+A installed a *logical*
+    selection (2.3.1 has no ``set_selected_nodes``), that selection is returned so
+    copy / delete / the inspector all act on what the user selected.
+    """
+    native: list[str] = []
+    if _LIVE_EDITOR_ID is not None and dpg.does_item_exist(_LIVE_EDITOR_ID):
+        try:
+            selected = dpg.get_selected_nodes(_LIVE_EDITOR_ID) or []
+        except Exception:  # noqa: BLE001 - the id was recycled by another widget type
+            selected = []
+        native = [_LIVE_TAG_TO_NODE_ID[t] for t in selected if t in _LIVE_TAG_TO_NODE_ID]
+    if native:
+        return native
+    return get_logical_selection()
 
 
 def clear_live_canvas() -> None:
@@ -244,16 +551,19 @@ def clear_live_canvas() -> None:
     ``get_selected_nodes`` fail with ``[1002] Incompatible type`` after the canvas is
     torn down.  Node sizes are kept (``_LIVE_NODE_SIZES``) so Fit All stays accurate.
     """
-    global _LIVE_EDITOR_ID, _LIVE_GRAPH_KEY, _LIVE_PLACEMENT, _LIVE_CANVAS_SIZE
+    global _LIVE_EDITOR_ID, _LIVE_GRAPH_KEY, _LIVE_PLACEMENT, _LIVE_CANVAS_SIZE, _LIVE_VIEW_SIZE
     _LIVE_EDITOR_ID = None
     _LIVE_GRAPH_KEY = None
     _LIVE_PLACEMENT = None
     _LIVE_CANVAS_SIZE = (0.0, 0.0)
+    _LIVE_VIEW_SIZE = (0.0, 0.0)
     _LIVE_NODE_TAGS.clear()
     _LIVE_DRAWN_POS.clear()
     _LIVE_TAG_TO_NODE_ID.clear()
     _LIVE_PORT_TAGS.clear()
     _LIVE_DIVE_TARGETS.clear()
+    _LIVE_LAST_DRAGGED.clear()
+    clear_logical_selection()
 
 
 def get_canvas_viewport() -> Viewport:
@@ -475,17 +785,29 @@ def render_node_canvas(
     zoom: float = 1.0,
     pan: tuple[float, float] = (0.0, 0.0),
     view_size: tuple[float, float] | None = None,
-    on_add_node: Callable[[NodeType], None] | None = None,
+    on_add_node: Callable[[NodeType, tuple[float, float] | None], None] | None = None,
     allowed_node_types: list[str] | None = None,
     on_delete_selected: Callable[[], None] | None = None,
+    on_copy: Callable[[], None] | None = None,
+    on_paste: Callable[[], None] | None = None,
+    on_paste_shared: Callable[[], None] | None = None,
+    on_duplicate: Callable[[], None] | None = None,
+    on_select_all: Callable[[], None] | None = None,
     on_undo: Callable[[], None] | None = None,
     on_redo: Callable[[], None] | None = None,
     on_fit_all: Callable[[], None] | None = None,
     on_frame_selected: Callable[[], None] | None = None,
     on_reset_view: Callable[[], None] | None = None,
 ) -> None:
-    """Populate a dpg.node_editor with left-to-right flow, soft grid, and Plain/Geek mode."""
+    """Populate a dpg.node_editor with left-to-right flow, soft grid, and Plain/Geek mode.
+
+    ``on_add_node`` receives ``(node_type, anchor)`` where ``anchor`` is the
+    graph-space point the user clicked when the menu was opened (``None`` when the
+    request did not come from the canvas, e.g. the menu-bar Add Node entry).
+    """
     global _LIVE_EDITOR_ID, _LIVE_GRAPH_KEY, _LIVE_PLACEMENT, _LIVE_CANVAS_SIZE, _LIVE_VIEW_SIZE, _LIVE_JUMP
+    global _LIVE_CTX_GRAPH_ANCHOR
+    previous_graph_key = _LIVE_GRAPH_KEY
     sync_node_positions(blueprint)
     _capture_live_sizes()
     _LIVE_NODE_TAGS.clear()
@@ -494,6 +816,9 @@ def render_node_canvas(
     _LIVE_DIVE_TARGETS.clear()
     _LIVE_EDITOR_ID = None
     _LIVE_GRAPH_KEY = graph_key
+    if previous_graph_key != graph_key:
+        # "Select all" must never leak into another graph / level.
+        clear_logical_selection()
     _LIVE_JUMP = on_jump_subgraph
 
     _safe_delete_children(parent_tag)
@@ -577,15 +902,15 @@ def render_node_canvas(
 
     if graph_key != "root":
         hint = (
-            "拖拽端口连线 · 滚轮 缩放 · Alt+中键 平移 · F 聚焦选中 · A 适配全图 · Home 重置视图 · 双击已选节点钻入 · U 返回上一级"
+            "拖拽端口连线 · 把节点拖到连线上可插入 · 滚轮 缩放 · Ctrl+C/V 复制粘贴 · Delete 删除 · F 聚焦 · A 适配 · 双击已选节点钻入 · U 返回"
             if not is_en()
-            else "Drag ports to link · Wheel zoom · Alt+Middle pan · F frame · A fit all · Home reset · Double-click a selected node to dive · U to go up"
+            else "Drag ports to link · drop a node on a wire to insert · wheel zoom · Ctrl+C/V copy/paste · Del delete · F frame · A fit · double-click a selected node to dive · U up"
         )
     else:
         hint = (
-            "滚轮 缩放 (以鼠标为中心) · Alt+中键 平移 · F 聚焦选中 · A 适配全图 · Home 重置视图"
+            "滚轮 缩放 (以鼠标为中心) · 把节点拖到连线上可插入 · Ctrl+C/V 复制粘贴 · Delete 删除 · F 聚焦选中 · A 适配全图 · Home 重置视图"
             if not is_en()
-            else "Wheel zooms at the cursor · Alt+Middle pan · F frame selected · A fit all · Home reset view"
+            else "Wheel zooms at the cursor · drop a node on a wire to insert · Ctrl+C/V copy/paste · Del delete · F frame · A fit all · Home reset"
         )
     dpg.add_text(hint, parent=parent_tag, color=tok["text_secondary"])
 
@@ -804,6 +1129,16 @@ def render_node_canvas(
             if (is_l3 and (spec.category.startswith("L3_") or nt == "Linear"))
             or (not is_l3 and not spec.category.startswith("L3_") and nt != "MoD")
         ]
+
+    def _ctx_anchor() -> tuple[float, float] | None:
+        """Where the right-click happened (captured when the menu opened)."""
+        return _LIVE_CTX_GRAPH_ANCHOR
+
+    def _add_here(node_type: NodeType) -> None:
+        dpg.configure_item(ctx_tag, show=False)
+        if on_add_node is not None:
+            on_add_node(node_type, _ctx_anchor())
+
     # Explicit width: with `autosize=True` the popup animated from wide to narrow on its
     # first frames, which looked like a glitch.
     with dpg.window(tag=ctx_tag, popup=True, show=False, no_title_bar=True, no_resize=True, autosize=False, width=260):
@@ -816,12 +1151,39 @@ def render_node_canvas(
                     dpg.add_menu_item(
                         label=lbl,
                         user_data=nt,
-                        callback=lambda s, a, u: (dpg.configure_item(ctx_tag, show=False), on_add_node(u)),
+                        callback=lambda s, a, u: _add_here(u),
                     )
         if on_delete_selected is not None:
             dpg.add_menu_item(
                 label="删除选中节点 (Delete)" if plain_mode else "Delete Selected (Del)",
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_delete_selected()),
+            )
+        if any(cb is not None for cb in (on_copy, on_paste, on_paste_shared, on_duplicate, on_select_all)):
+            dpg.add_separator()
+        if on_copy is not None:
+            dpg.add_menu_item(
+                label=t("edit.copy_nodes"),
+                callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_copy()),
+            )
+        if on_paste is not None:
+            dpg.add_menu_item(
+                label=t("edit.paste_nodes"),
+                callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_paste()),
+            )
+        if on_paste_shared is not None:
+            dpg.add_menu_item(
+                label=t("edit.paste_shared"),
+                callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_paste_shared()),
+            )
+        if on_duplicate is not None:
+            dpg.add_menu_item(
+                label=t("edit.duplicate_nodes"),
+                callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_duplicate()),
+            )
+        if on_select_all is not None:
+            dpg.add_menu_item(
+                label=t("edit.select_all"),
+                callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_select_all()),
             )
         dpg.add_separator()
         if on_fit_all is not None:
@@ -861,7 +1223,11 @@ def render_node_canvas(
         pass
 
     def _open_ctx() -> None:
+        global _LIVE_CTX_GRAPH_ANCHOR
         pos = dpg.get_mouse_pos(local=False)
+        # Remember the graph-space right-click point: by the time a menu item is
+        # clicked the cursor sits over the popup, not over the original spot.
+        _LIVE_CTX_GRAPH_ANCHOR = cursor_graph_position()
         if pos and pos[0] < 920 and _item_alive(ctx_tag):
             _safe_configure(ctx_tag, show=True, pos=[int(pos[0]), int(pos[1])])
 
@@ -939,10 +1305,16 @@ def capture_live_sizes() -> None:
 
 
 __all__ = [
+    "NODE_GRID",
+    "WIRE_DROP_RADIUS",
     "render_node_canvas",
     "sync_node_positions",
     "capture_live_sizes",
     "get_selected_node_ids",
+    "set_logical_selection",
+    "clear_logical_selection",
+    "clear_native_selection",
+    "get_logical_selection",
     "get_canvas_viewport",
     "get_canvas_size",
     "get_canvas_placement",
@@ -951,6 +1323,18 @@ __all__ = [
     "get_canvas_selection_bounds",
     "graph_layout_positions",
     "graph_port_positions",
+    "graph_nodes_and_edges",
+    "node_graph_rects",
+    "wire_segments",
+    "edges_near_point",
+    "take_last_dragged_node_ids",
+    "cursor_canvas_point",
+    "cursor_graph_position",
+    "canvas_center_graph_position",
+    "creation_offset",
+    "creation_position",
+    "snap_scalar",
+    "snap_to_grid",
     "hit_test_node",
     "handle_canvas_click",
     "reset_click_state",
