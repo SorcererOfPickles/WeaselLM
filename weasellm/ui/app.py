@@ -213,6 +213,32 @@ _L0_MACRO_NODES: tuple[NodeType, ...] = (
 )
 
 
+def _node_types_for_level(top_lvl: str, is_l3: bool | None = None) -> list[str]:
+    """Node types offerable at a given level.
+
+    Levels used to share one menu, so L0 offered operator-level nodes and L3 offered
+    block-level ones.  Each level now has an explicit allow-list:
+
+    * **L0** — macro architecture only (embedding, Repeat, norms, Linear, Chunk/Unchunk,
+      Add, MTP).
+    * **L1** — block internals (norms, Attention/MLA/MoE/SwiGLU, Add, MTP).
+    * **L3** — tensor operators (L3-only registry entries + Linear).
+    """
+    from weasellm.registry.nodes import NODE_REGISTRY
+
+    if top_lvl == "L0":
+        return [nt for nt in _L0_MACRO_NODES if nt in NODE_REGISTRY]
+    if top_lvl == "L1":
+        block_types = ("RMSNorm", "Attention", "MLA", "MoE", "SwiGLU", "Add", "MTP")
+        return [nt for nt in block_types if nt in NODE_REGISTRY]
+    if top_lvl == "L3" or is_l3:
+        return [
+            nt for nt, spec in NODE_REGISTRY.items()
+            if spec.category.startswith("L3_") or nt == "Linear"
+        ]
+    return []
+
+
 def _load_cjk_font_if_available() -> None:
     font_candidates = [
         Path(r"C:\Windows\Fonts\msyh.ttc"),
@@ -932,10 +958,20 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         except Exception:  # noqa: BLE001 - a broken blueprint must not break the UI
             return None
 
+    def _invalidate_camera_keys() -> None:
+        """Force the next paint to re-fit (used on preset load / project open / new)."""
+        zoom_state["diagram_camera_key"] = None
+        zoom_state["graph_camera_key"] = None
+
     def _diagram_camera_key() -> tuple:
-        """Identity of "which drawing is on screen" for the one-shot default camera."""
+        """Identity of "which drawing is on screen" for the one-shot default camera.
+
+        Keyed on the *session* and the navigation target, never on the blueprint object:
+        editing a node handed ``recompute()`` a new blueprint instance, which changed the
+        key and silently re-fitted the camera mid-edit ("adding a node resets my view").
+        """
         top_lvl, top_id = state.nav_stack[-1]
-        return (id(state.blueprint), top_lvl, top_id, bool(state.l0_edit_mode))
+        return (id(state), getattr(state, "document_epoch", 0), top_lvl, top_id, bool(state.l0_edit_mode))
 
     def _ensure_l0_default_camera() -> None:
         """Fit+centre the L0 overview exactly once per loaded graph (P1).
@@ -1511,18 +1547,17 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     parent="add_node_menu",
                     enabled=False,
                 )
-            elif top_lvl == "L0" and state.l0_edit_mode:
-                for nt in _L0_MACRO_NODES:
-                    if nt in NODE_REGISTRY:
-                        dpg.add_menu_item(label=nt, parent="add_node_menu", user_data=nt, callback=lambda s, a, u: _add_node(u))
-            for nt, spec in NODE_REGISTRY.items():
-                is_l3_only = spec.category.startswith("L3_")
-                if top_lvl == "L3":
-                    if is_l3_only or nt == "Linear":
-                        dpg.add_menu_item(label=nt, parent="add_node_menu", user_data=nt, callback=lambda s, a, u: _add_node(u))
-                elif top_lvl == "L1":
-                    if not is_l3_only:
-                        dpg.add_menu_item(label=nt, parent="add_node_menu", user_data=nt, callback=lambda s, a, u: _add_node(u))
+            else:
+                # One allow-list per level: L0 no longer offers operator nodes and L3 no
+                # longer offers block nodes (requested after the "L0 picks other layers'
+                # nodes" report).
+                for nt in _node_types_for_level(top_lvl):
+                    dpg.add_menu_item(
+                        label=nt,
+                        parent="add_node_menu",
+                        user_data=nt,
+                        callback=lambda s, a, u: _add_node(u),
+                    )
 
         # L0 Overview / Graph Edit toggle
         if top_lvl == "L0":
@@ -1826,90 +1861,191 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.set_value("log_text", state.last_log)
 
     def _open_loom() -> None:
-        """File -> Open (Ctrl+O): pick a .loom project and load it through the app."""
-        if dpg.does_item_exist("open_loom_dialog"):
-            dpg.delete_item("open_loom_dialog")
-        try:
-            with dpg.file_dialog(
-                directory_selector=False,
-                show=True,
-                modal=True,
-                width=780,
-                height=460,
-                tag="open_loom_dialog",
-                callback=_on_loom_selected,
-            ):
-                dpg.add_file_extension(".loom", color=(245, 184, 46, 255))
-                dpg.add_file_extension(".*")
-        except Exception as exc:  # noqa: BLE001 - a broken dialog must not kill the app
-            state.last_log = f"无法打开文件对话框: {exc}"
-            dpg.set_value("log_text", state.last_log)
-
-    def _hotkey_open() -> None:
-        if _ctrl_down():
-            _open_loom()
-
-    def _hotkey_save_as() -> None:
-        # Ctrl+Shift+S: save as. (Plain Ctrl+S shares the same key code, so we must
-        # distinguish on shift and let the plain handler above run otherwise.)
-        if _ctrl_down() and _shift_down():
-            _save_loom_as()
+        """File -> Open (Ctrl+O): in-app panel with quick paths (no native browser)."""
+        _open_file_panel("open")
 
     def _set_title_from_project() -> None:
+        """Window title follows the current project (untitled before the first save)."""
         name = state.project_path.name if state.project_path else "untitled"
         try:
             dpg.set_viewport_title(f"WeaselLM — {name}")
         except Exception:  # noqa: BLE001 - headless test contexts have no viewport
             pass
 
-    def _on_save_selected(sender: int | str, app_data) -> None:
-        """File-dialog callback for Save / Save As."""
-        path = app_data.get("file_path_name") if isinstance(app_data, dict) else None
-        if not path:
-            return
+    def _save_loom_as() -> None:
+        """Ask for folder + file name in an in-app panel (Ctrl+Shift+S)."""
+        _open_file_panel("save")
+
+    def _save_to_path(path) -> None:
+        """Programmatic save used by tests/automation (same code path as the panel)."""
         target = Path(path)
         if target.suffix.lower() != ".loom":
             target = target.with_suffix(".loom")
-        try:
-            state.save_loom(target)
-        except Exception as exc:  # noqa: BLE001 - a bad path must not crash the studio
-            state.last_log = f"保存失败: {exc}"
-            dpg.set_value("log_text", state.last_log)
-            return
+        state.save_loom(target)
         _set_title_from_project()
-        dpg.set_value("log_text", f"已保存工程: {target}")
 
-    def _save_loom_as() -> None:
-        """Ask for folder + file name, then write (Ctrl+Shift+S)."""
+    def _quick_paths() -> list[tuple[str, Path]]:
+        """Shortcuts shown in the save/open panel.
+
+        No native file browser: DearPyGui's file dialog aborts the process when it lists
+        a large home directory (see ``crash_native.log``), so the panel offers the four
+        places people actually save to plus the last project folder.
+        """
         from weasellm.paths import get_projects_dir
 
-        if dpg.does_item_exist("save_loom_dialog"):
-            dpg.delete_item("save_loom_dialog")
+        home = Path.home()
+        candidates: list[tuple[str, Path]] = []
+        if state.project_path is not None and state.project_path.parent.exists():
+            candidates.append(("上次位置 Last", state.project_path.parent))
+        candidates += [
+            ("文档 Documents", home / "Documents"),
+            ("桌面 Desktop", home / "Desktop"),
+            ("工程目录 Projects", get_projects_dir()),
+            ("导出 Exports", home / "weasellm_exports"),
+            ("主目录 Home", home),
+        ]
+        out: list[tuple[str, Path]] = []
+        seen: set[Path] = set()
+        for label, path in candidates:
+            if path in seen or not path.exists():
+                continue
+            seen.add(path)
+            out.append((label, path))
+        return out
+
+    def _file_panel_body(mode: str) -> None:
+        from weasellm.paths import get_projects_dir
+
         start_dir = state.project_path.parent if state.project_path else get_projects_dir()
-        try:
-            start_dir.mkdir(parents=True, exist_ok=True)
-        except Exception:  # noqa: BLE001 - fall back to the default dir
+        if not start_dir.exists():
             start_dir = get_projects_dir()
-        default_name = state.project_path.name if state.project_path else "untitled.loom"
-        if not default_name.lower().endswith(".loom"):
-            default_name += ".loom"
+        tokens = get_tokens()
+        dpg.add_text(
+            ("保存工程 / SAVE PROJECT" if mode == "save" else "打开工程 / OPEN PROJECT"),
+            color=tokens["accent"],
+        )
+        dpg.add_text("快捷位置 / Quick paths", color=tokens["border_l1_ctrl"])
+        with dpg.group(horizontal=True):
+            for label, path in _quick_paths():
+                btn = dpg.add_button(
+                    label=label,
+                    user_data=str(path),
+                    callback=lambda s, a, u: (dpg.set_value("file_panel_dir", u), _refresh_file_panel_list()),
+                )
+                dpg.bind_item_theme(btn, get_splitter_theme())
+        dpg.add_input_text(tag="file_panel_dir", label="文件夹 Folder", default_value=str(start_dir), width=-1)
+        dpg.add_input_text(
+            tag="file_panel_name",
+            label="文件名 Name",
+            default_value=(state.project_path.name if state.project_path else "untitled.loom"),
+            width=-1,
+        )
+        if mode == "open":
+            with dpg.child_window(tag="file_panel_list", height=150, border=True):
+                pass
+        dpg.add_separator()
+        with dpg.group(horizontal=True):
+            if mode == "save":
+                ok = dpg.add_button(label="保存 Save", callback=lambda: _panel_save())
+            else:
+                ok = dpg.add_button(label="打开 Open", callback=lambda: _panel_open())
+            dpg.bind_item_theme(ok, get_accent_button_theme())
+            dpg.add_button(label="取消 Cancel", callback=lambda: dpg.delete_item("file_panel"))
+        dpg.add_text("", tag="file_panel_status", color=tokens["border_l1_ctrl"])
+
+    def _refresh_file_panel_list() -> None:
+        if not dpg.does_item_exist("file_panel_list"):
+            return
+        folder = Path(str(dpg.get_value("file_panel_dir") or "")).expanduser()
+        tokens = get_tokens()
+        dpg.delete_item("file_panel_list", children_only=True)
+        if not folder.is_dir():
+            dpg.add_text("文件夹不存在" if not is_en() else "folder does not exist",
+                         parent="file_panel_list", color=tokens["error"])
+            return
+        entries = sorted(folder.glob("*.loom"))[:200]
+        if not entries:
+            dpg.add_text("该文件夹下没有 .loom 工程" if not is_en() else "no .loom project here",
+                         parent="file_panel_list", color=tokens["border_l1_ctrl"])
+        for entry in entries:
+            dpg.add_button(
+                label=entry.name, parent="file_panel_list", width=-1, user_data=entry.name,
+                callback=lambda s, a, u: dpg.set_value("file_panel_name", u),
+            )
+
+    def _open_file_panel(mode: str) -> None:
+        if dpg.does_item_exist("file_panel"):
+            dpg.delete_item("file_panel")
+        dpg.add_window(
+            tag="file_panel",
+            label=("保存工程" if mode == "save" else "打开工程"),
+            modal=True,
+            show=True,
+            width=620,
+            height=430 if mode == "open" else 300,
+            pos=[240, 160],
+        )
+        dpg.push_container_stack("file_panel")
+        _file_panel_body(mode)
+        dpg.pop_container_stack()
+        if mode == "open":
+            _refresh_file_panel_list()
+            dpg.configure_item("file_panel_dir", callback=lambda: _refresh_file_panel_list())
+        dpg.focus_item("file_panel_name")
+
+    def _panel_target() -> Path | None:
+        folder = Path(str(dpg.get_value("file_panel_dir") or "")).expanduser()
+        name = str(dpg.get_value("file_panel_name") or "").strip()
+        if not name:
+            dpg.set_value("file_panel_status", "请填写文件名" if not is_en() else "enter a file name")
+            return None
+        target = Path(name)
+        if not target.is_absolute():
+            target = folder / name
+        if target.suffix.lower() != ".loom":
+            target = target.with_suffix(".loom")
+        return target
+
+    def _panel_save() -> None:
+        target = _panel_target()
+        if target is None:
+            return
         try:
-            with dpg.file_dialog(
-                directory_selector=False,
-                show=True,
-                modal=True,
-                width=820,
-                height=520,
-                tag="save_loom_dialog",
-                callback=_on_save_selected,
-                default_path=str(start_dir),
-                default_filename=default_name,
-            ):
-                dpg.add_file_extension(".loom", color=(245, 184, 46, 255))
-                dpg.add_file_extension(".*")
-        except Exception as exc:  # noqa: BLE001 - never kill the studio over a dialog
-            state.last_log = f"无法打开保存对话框: {exc}"
-            dpg.set_value("log_text", state.last_log)
+            state.save_loom(target)
+        except Exception as exc:  # noqa: BLE001 - a bad path must not kill the studio
+            dpg.set_value("file_panel_status", f"保存失败: {exc}")
+            return
+        _set_title_from_project()
+        if dpg.does_item_exist("file_panel"):
+            dpg.delete_item("file_panel")
+        dpg.set_value("log_text", f"已保存工程: {target}")
+
+    def _panel_open() -> None:
+        target = _panel_target()
+        if target is None:
+            return
+        if not target.is_file():
+            dpg.set_value("file_panel_status", f"文件不存在: {target}")
+            return
+        try:
+            state.load_loom(target)
+        except Exception as exc:  # noqa: BLE001
+            dpg.set_value("file_panel_status", f"打开失败: {exc}")
+            return
+        _set_title_from_project()
+        _invalidate_camera_keys()
+        if dpg.does_item_exist("file_panel"):
+            dpg.delete_item("file_panel")
+        zoom_state["refresh_all"] = True
+        dpg.set_value("log_text", state.last_log)
+
+    def _save_to_path(path) -> None:
+        """Programmatic save (tests/automation); same code path as the panel."""
+        target = Path(path)
+        if target.suffix.lower() != ".loom":
+            target = target.with_suffix(".loom")
+        state.save_loom(target)
+        _set_title_from_project()
 
     def _save_loom() -> None:
         """Ctrl+S: the first save asks for a folder + name, later saves are in place."""
@@ -1950,6 +2086,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.set_value("log_text", state.last_log)
 
     def _open_tab_search() -> None:
+        """Tab: searchable node palette for the current level (Houdini/Maya style)."""
         top_lvl = state.nav_stack[-1][0]
         if top_lvl == "L0" and not state.l0_edit_mode:
             return
@@ -1959,26 +2096,51 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if dpg.does_item_exist(tag):
             dpg.delete_item(tag)
         pos = dpg.get_mouse_pos(local=False) or [300, 300]
-        is_l3 = top_lvl == "L3"
-        with dpg.window(tag=tag, popup=True, no_title_bar=True, autosize=True, pos=[int(pos[0]), int(pos[1])]):
-            dpg.add_text("快速添加节点 (Tab)", color=(125, 195, 255))
-            if top_lvl == "L0":
-                for nt in _L0_MACRO_NODES:
-                    if nt in NODE_REGISTRY:
-                        dpg.add_menu_item(
-                            label=nt,
-                            user_data=nt,
-                            callback=lambda s, a, u: (dpg.delete_item(tag), _add_node(u)),
-                        )
-            else:
-                for nt, spec in NODE_REGISTRY.items():
-                    is_l3_only = spec.category.startswith("L3_")
-                    if (is_l3 and (is_l3_only or nt == "Linear")) or (not is_l3 and not is_l3_only):
-                        dpg.add_menu_item(
-                            label=nt,
-                            user_data=nt,
-                            callback=lambda s, a, u: (dpg.delete_item(tag), _add_node(u)),
-                        )
+        options = _node_types_for_level(top_lvl)
+        tokens = get_tokens()
+
+        def _refresh_matches() -> None:
+            query = str(dpg.get_value("tab_search_input") or "").strip().lower()
+            dpg.delete_item("tab_search_list", children_only=True)
+            matches = [nt for nt in options if query in nt.lower()] or options
+            for nt in matches:
+                row = dpg.add_button(
+                    label=nt,
+                    parent="tab_search_list",
+                    width=-1,
+                    user_data=nt,
+                    callback=lambda s, a, u: (dpg.delete_item(tag), _add_node(u)),
+                )
+                if nt == matches[0]:
+                    dpg.bind_item_theme(row, get_accent_button_theme())
+            if not matches:
+                dpg.add_text("无匹配节点" if not is_en() else "no matching node",
+                             parent="tab_search_list", color=tokens["text_muted"] if "text_muted" in tokens else tokens["border_l1_ctrl"])
+
+        with dpg.window(
+            tag=tag,
+            popup=True,
+            no_title_bar=True,
+            no_resize=True,
+            autosize=False,
+            width=280,
+            pos=[int(pos[0]), int(pos[1])],
+        ):
+            dpg.add_text(
+                ("新建节点 / NEW NODE  ·  " + top_lvl) if not is_en() else ("NEW NODE  ·  " + top_lvl),
+                color=tokens["accent"],
+            )
+            dpg.add_input_text(
+                tag="tab_search_input",
+                hint="搜索节点 / Search…",
+                width=-1,
+                callback=lambda: _refresh_matches(),
+            )
+            dpg.add_separator()
+            with dpg.group(tag="tab_search_list"):
+                pass
+        _refresh_matches()
+        dpg.focus_item("tab_search_input")
 
     def _delete_selected() -> None:
         if state.nav_stack[-1][0] == "L0" and not state.l0_edit_mode:
@@ -2099,7 +2261,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 )
                 dpg.set_value("log_text", state.last_log)
                 return
-            if node_type not in _L0_MACRO_NODES:
+            if node_type not in _node_types_for_level("L0"):
                 state.last_log = (
                     f"{node_type} is not a macro L0 node; dive into L1/L3 to add it."
                     if is_en()
@@ -2116,12 +2278,14 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.set_value("log_text", state.last_log)
 
     def _switch_preset(name: str) -> None:
+        _invalidate_camera_keys()
         state.load_preset(name)
         reset_click_state()
         _refresh_all()
         dpg.set_value("log_text", state.last_log)
 
     def _new_blank() -> None:
+        _invalidate_camera_keys()
         state.reset_blank()
         reset_click_state()
         _refresh_all()
@@ -2182,7 +2346,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     # Project I/O entry points (the same callbacks the File menu uses).
     tags["open_loom"] = _open_loom  # type: ignore[assignment]
     tags["save_loom_as"] = _save_loom_as  # type: ignore[assignment]
-    tags["on_save_selected"] = _on_save_selected  # type: ignore[assignment]
+    tags["save_to_path"] = _save_to_path  # type: ignore[assignment]
+    tags["open_file_panel"] = _open_file_panel  # type: ignore[assignment]
+    tags["tab_search"] = _open_tab_search  # type: ignore[assignment]
     tags["save_loom"] = _save_loom  # type: ignore[assignment]
     tags["on_loom_selected"] = _on_loom_selected  # type: ignore[assignment]
     return tags

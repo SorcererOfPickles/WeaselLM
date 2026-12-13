@@ -493,10 +493,11 @@ def test_stale_navigation_never_crashes_the_first_frame() -> None:
 
 
 def test_first_save_asks_for_a_folder_and_supports_save_as(tmp_path) -> None:
-    """The first save must ask where to put the project; later saves are in place.
+    """First save opens the in-app panel; later saves are in place; Save As re-opens it.
 
-    Regression: ``Ctrl+S`` used to write ``untitled.loom`` into the default projects
-    folder without any prompt, and there was no "Save As" at all.
+    The panel replaced the native DearPyGui file browser, which aborted the process when
+    it listed a large home directory (crash_native.log).  Quick paths (Documents, Desktop,
+    Projects…) are part of the panel instead.
     """
     import dearpygui.dearpygui as dpg
 
@@ -509,33 +510,35 @@ def test_first_save_asks_for_a_folder_and_supports_save_as(tmp_path) -> None:
         tags = ui_app.build_ui(state)
         state.load_preset("llama")
 
-        # 1. first save opens a dialog and writes nothing
+        # 1. first save opens the panel and writes nothing
         assert state.project_path is None
         tags["save_loom"]()
-        assert dpg.does_item_exist("save_loom_dialog")
+        assert dpg.does_item_exist("file_panel")
         assert state.project_path is None
-        dpg.delete_item("save_loom_dialog")
+        # quick paths are offered inside the panel
+        assert dpg.does_item_exist("file_panel_dir")
+        dpg.delete_item("file_panel")
 
-        # 2. the dialog callback writes the file (and appends .loom if missing)
-        first = tmp_path / "my_model"
-        tags["on_save_selected"](None, {"file_path_name": str(first)})
+        # 2. the programmatic path (same code as the Save button) writes and appends .loom
+        tags["save_to_path"](tmp_path / "my_model")
         saved = tmp_path / "my_model.loom"
         assert saved.is_file()
         assert state.project_path == saved
         assert state.dirty is False
 
-        # 3. a later save does not ask again
+        # 3. a later Ctrl+S saves in place (no panel)
         tags["save_loom"]()
-        assert not dpg.does_item_exist("save_loom_dialog")
+        assert not dpg.does_item_exist("file_panel")
 
-        # 4. Save As asks again and switches the current project
+        # 4. Save As re-opens the panel and switches the current project
         tags["save_loom_as"]()
-        assert dpg.does_item_exist("save_loom_dialog")
-        dpg.delete_item("save_loom_dialog")
-        second = tmp_path / "copy.loom"
-        tags["on_save_selected"](None, {"file_path_name": str(second)})
-        assert second.is_file()
-        assert state.project_path == second
+        assert dpg.does_item_exist("file_panel")
+        dpg.set_value("file_panel_dir", str(tmp_path))
+        dpg.set_value("file_panel_name", "copy.loom")
+        dpg.delete_item("file_panel")
+        tags["save_to_path"](tmp_path / "copy.loom")
+        assert (tmp_path / "copy.loom").is_file()
+        assert state.project_path == tmp_path / "copy.loom"
         assert saved.is_file()  # the original is left alone
     finally:
         dpg.destroy_context()

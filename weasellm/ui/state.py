@@ -101,6 +101,10 @@ class AppState:
         self.wt_seeds: str = "42,43"
         self.last_dry_run_ok: bool = False
         self.project_path: Path | None = None
+        # Bumped whenever a *new document* is loaded (preset / .loom / blank).
+        # The UI keys its one-shot Fit All camera on this, so loading a project
+        # re-frames the view while editing a node never does.
+        self.document_epoch: int = 0
         self.dirty: bool = False
         # --- Read-only L3 previews (never serialised into the blueprint) ---
         #: ``canonical l3 key -> (blueprint hash at derivation time, preview graph)``.
@@ -152,6 +156,7 @@ class AppState:
         self.set_viewport(self.viewport().panned_by(dx, dy))
 
     def load_preset(self, name: str) -> None:
+        self.document_epoch += 1
         presets = {
             "llama": build_llama_preset,
             "looped": build_looped_preset,
@@ -775,6 +780,7 @@ class AppState:
         return new_id
 
     def reset_blank(self) -> None:
+        self.document_epoch += 1
         from weasellm.schema import ArchMeta, GraphDef
 
         self.history.push(self.blueprint)
@@ -1028,6 +1034,7 @@ class AppState:
         projects keep their legacy bare keys (``"attn"``).  Nothing is rewritten
         on load, so old checkpoints/projects stay loadable.
         """
+        self.document_epoch += 1
         self.history.push(self.blueprint)
         self.blueprint = ArchBlueprint.model_validate_json(path.read_text(encoding="utf-8"))
         self.project_path = path
