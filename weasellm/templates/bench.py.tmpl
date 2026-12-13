@@ -412,8 +412,24 @@ def main() -> None:
     args = parser.parse_args()
 
     baseline_spec = json.loads(Path("baseline_spec.json").read_text(encoding="utf-8"))
-    vocab_size = int(baseline_spec["vocab_size"])
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    # The vocabulary that matters is the one the *generated proxy model* actually has: a
+    # node-level edit (or an older bundle) can make it disagree with architecture.json, and
+    # feeding ids above the model's embedding raised an opaque cross_entropy error before
+    # this check existed ("labels contain token id 4094 but this model vocabulary is 256").
+    _probe = WeaselLMModel()
+    _head_vocab = int(getattr(getattr(_probe, "lm_head", None), "out_features", 0) or 0)
+    _embed_vocab = int(getattr(getattr(_probe, "embed", None), "num_embeddings", 0) or 0)
+    model_vocab = min(v for v in (_head_vocab, _embed_vocab) if v > 0) if (_head_vocab or _embed_vocab) else 0
+    spec_vocab = int(baseline_spec["vocab_size"])
+    if model_vocab and model_vocab != spec_vocab:
+        print(
+            f"[wind tunnel] note: architecture.json declares vocab_size={spec_vocab} but the "
+            f"generated model has {model_vocab}; generating tokens in [0, {model_vocab})."
+        )
+    vocab_size = model_vocab or spec_vocab
+    del _probe
 
     if args.dry_run:
         run_dry_run(device, vocab_size)

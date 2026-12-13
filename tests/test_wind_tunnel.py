@@ -170,3 +170,21 @@ def test_wind_tunnel_proxy_and_baseline_receive_identical_batches(
         assert torch.equal(a, b)
     for a, b in zip(val_b_proxy, val_b_base):
         assert torch.equal(a, b)
+
+
+def test_bench_uses_the_model_vocabulary(tmp_path) -> None:
+    """The Wind Tunnel must generate tokens for the model it actually trains.
+
+    Reported: ``labels contain token id 4094 but this model vocabulary is 256`` -- the
+    bundle's ``architecture.json`` said 4096 while the generated model head was 256, and
+    the token stream was drawn from the former.
+    """
+    from weasellm.main import export_blueprint
+    from weasellm.presets.llama import build_llama_preset
+
+    out = tmp_path / "bundle"
+    export_blueprint(build_llama_preset(), out)
+    bench = (out / "wind_tunnel" / "bench.py").read_text(encoding="utf-8")
+    # the vocabulary now comes from the generated model, not from architecture.json alone
+    assert "num_embeddings" in bench
+    assert "generated model has" in bench
