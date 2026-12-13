@@ -393,7 +393,8 @@ class WeaselLMModel(nn.Module):
         ],
         cwd=fake, capture_output=True, text=True, timeout=180,
     )
-    assert result.returncode == 2, (result.stdout, result.stderr)
+    # Exit codes are distinct on purpose: 2 = refused configuration, 3 = numerical failure.
+    assert result.returncode == 3, (result.stdout, result.stderr)
     assert "[wind tunnel] FAILED: non-finite loss in Proxy.loss" in result.stdout
     failed = [record for record in _read_jsonl(log) if record.get("event") == "failed"]
     assert failed and failed[0]["tensor"] == "Proxy.loss"

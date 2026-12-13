@@ -1430,10 +1430,10 @@ def main() -> None:
                 "kind": getattr(exc, "kind", None),
             },
         )
-        sys.exit(2)
+        sys.exit(3)  # numerical failure, distinct from a refused configuration (2)
     except (ValueError, RuntimeError) as exc:
         print(f"[wind tunnel] FAILED: {exc}")
-        sys.exit(2)
+        sys.exit(2)  # refused configuration (e.g. no tokenizer selected)
 
 
 if __name__ == "__main__":
