@@ -1847,7 +1847,26 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
     fwd_lines.append("    return logits")
     fwd_lines.append("shift_logits = logits[:, :-1, :].contiguous()")
     fwd_lines.append("shift_labels = labels[:, 1:].contiguous()")
-    fwd_lines.append("ce_loss = F.cross_entropy(shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1))")
+    # Actionable diagnostics instead of an opaque torch stack: a Wind Tunnel failure in
+    # this line is almost always a sequence-length change (Chunk/Unchunk vs seq_len) or
+    # token ids above the model vocabulary.
+    fwd_lines.append("if shift_logits.size(1) != shift_labels.size(1):")
+    fwd_lines.append(
+        '    raise RuntimeError("loss shape mismatch: logits "'
+        ' f"{tuple(shift_logits.shape)} vs labels {tuple(shift_labels.shape)}"'
+        ' "; the model changed the sequence length (check the Chunk/Unchunk factors'
+        ' against seq_len)")'
+    )
+    fwd_lines.append("_vocab = shift_logits.size(-1)")
+    fwd_lines.append("_max_id = int(shift_labels.max()) if shift_labels.numel() else -1")
+    fwd_lines.append("if _max_id >= _vocab:")
+    fwd_lines.append(
+        '    raise RuntimeError(f"labels contain token id {_max_id} but this model vocabulary'
+        ' is {_vocab}; pass a matching tokenizer or raise vocab_size")'
+    )
+    fwd_lines.append(
+        "ce_loss = F.cross_entropy(shift_logits.reshape(-1, shift_logits.size(-1)), shift_labels.reshape(-1))"
+    )
     aux_coef = float(blueprint.global_config.aux_loss_coef)
     fwd_lines.append(f"total_aux = (sum(_aux_list) * {aux_coef}) if _aux_list else ce_loss.new_zeros(())")
     fwd_lines.append("total_loss = ce_loss + total_aux")

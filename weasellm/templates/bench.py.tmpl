@@ -49,8 +49,37 @@ class LlamaBaseline(nn.Module):
             return logits
         shift_logits = logits[:, :-1, :].contiguous()
         shift_labels = labels[:, 1:].contiguous()
-        loss = F.cross_entropy(shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1))
+        _check_loss_inputs(shift_logits, shift_labels, labels.size(1))
+        loss = F.cross_entropy(shift_logits.reshape(-1, shift_logits.size(-1)), shift_labels.reshape(-1))
         return logits, loss, {"ce_loss": loss, "aux_loss": loss.new_zeros(())}
+
+
+def _check_loss_inputs(shift_logits, shift_labels, seq_len: int) -> None:
+    """Turn an opaque ``cross_entropy`` failure into an actionable message.
+
+    The Wind Tunnel used to surface either a shape error deep inside torch or a device
+    assert; both mean the same thing and neither says what to do.  Two causes cover
+    essentially every report so far:
+
+    * the model changed the sequence length (Chunk/Unchunk factors that do not divide
+      ``seq_len``), or
+    * the token ids exceed the model vocabulary (a tokenizer or a dataset that does not
+      match this architecture).
+    """
+    if shift_logits.size(1) != shift_labels.size(1):
+        raise RuntimeError(
+            "wind tunnel loss: logits "
+            f"{tuple(shift_logits.shape)} vs labels {tuple(shift_labels.shape)} "
+            f"-- the model changed the sequence length; check the Chunk/Unchunk factors "
+            f"divide seq_len={seq_len}."
+        )
+    vocab = int(shift_logits.size(-1))
+    max_id = int(shift_labels.max()) if shift_labels.numel() else -1
+    if max_id >= vocab:
+        raise RuntimeError(
+            f"wind tunnel loss: labels contain token id {max_id} but this model's vocabulary "
+            f"is {vocab}; raise --vocab_size (>= {max_id + 1}) or use a matching tokenizer."
+        )
 
 
 def _count_body_params(model: nn.Module) -> int:
@@ -239,11 +268,12 @@ def evaluate_model(model: nn.Module, val_batches: list[torch.Tensor], device: to
                 logits = out[0] if isinstance(out, tuple) else out
                 shift_logits = logits[:, :-1, :].contiguous()
                 shift_labels = b[:, 1:].contiguous()
+                _check_loss_inputs(shift_logits, shift_labels, b.size(1))
                 valid_tokens = int((shift_labels != -100).sum().item())
                 if valid_tokens > 0:
                     ce_sum = F.cross_entropy(
-                        shift_logits.view(-1, shift_logits.size(-1)),
-                        shift_labels.view(-1),
+                        shift_logits.reshape(-1, shift_logits.size(-1)),
+                        shift_labels.reshape(-1),
                         ignore_index=-100,
                         reduction="sum",
                     )
