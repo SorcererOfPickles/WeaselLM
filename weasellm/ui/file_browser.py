@@ -357,8 +357,10 @@ class FileBrowserDialog:
         self._is_open = False
         self._tag: int | str | None = None
         self._resize_registry: int | str | None = None
+        self._key_registry: int | str | None = None
         self._overwrite_window: int | str | None = None
         self._new_folder_window: int | str | None = None
+        self._new_folder_visible = False
         self._pending_overwrite: Path | None = None
         self._window_size = (940, 660)
         self._header_width = 0
@@ -522,6 +524,10 @@ class FileBrowserDialog:
         top_h = max(0, min(max(48, int(round(34 + 32 * scale))), content_h))
         bottom_h = max(0, min(max(64, int(round(46 + 52 * scale))), content_h))
         min_middle = max(0, int(round(96 * scale)))
+        # The inline "new folder" row lives in the top bar; opening it grows the bar
+        # (never the footer or the list's minimum) so the dialog still fits.
+        if self._new_folder_visible:
+            top_h = min(content_h, top_h + self._new_folder_row_height(scale))
 
         # Never let fixed bars squeeze the list below its minimum; shrink them in
         # the order bottom -> top, keeping the footer inside the window.
@@ -569,6 +575,11 @@ class FileBrowserDialog:
         accept_w = int(_clamp(round(112 * scale), 88, max(88, footer_inner // 2)))
         cancel_w = int(_clamp(round(84 * scale), 64, max(64, footer_inner // 3)))
         status_w = max(80, footer_inner - 2 * _GAP_X)
+        new_folder_create_w = int(_clamp(round(96 * scale), 64, max(64, content_w // 3)))
+        new_folder_cancel_w = int(_clamp(round(80 * scale), 56, max(56, content_w // 4)))
+        new_folder_input_w = max(
+            60, content_w - new_folder_create_w - new_folder_cancel_w - 2 * _GAP_X
+        )
 
         return {
             "window_w": win_w,
@@ -597,8 +608,16 @@ class FileBrowserDialog:
             "nav_btn_w": nav_btn_w,
             "new_folder_w": new_folder_w,
             "address_w": address_w,
+            "new_folder_input_w": new_folder_input_w,
+            "new_folder_create_w": new_folder_create_w,
+            "new_folder_cancel_w": new_folder_cancel_w,
             "accept_label": self._accept_label(),
         }
+
+    @staticmethod
+    def _new_folder_row_height(scale: float) -> int:
+        """Height the inline new-folder row adds to the top bar."""
+        return max(22, int(round(28 * scale))) + _GAP_Y
 
     def _accept_label(self) -> str:
         if self.mode == "save":
@@ -689,6 +708,37 @@ class FileBrowserDialog:
                         _tooltip(self.tags[key], _nav_tip(key))
                     dpg.bind_item_theme(self.tags["new_folder"], get_accent_button_theme())
 
+                    # Inline "new folder" row (hidden until the top-bar button is
+                    # pressed).  It has to live *inside* this modal window: DearPyGui
+                    # silently hides any new top-level window created while a modal is
+                    # open, which is why the old modal prompt never appeared.
+                    with dpg.group(tag=f"{tag}_new_folder_row", horizontal=True, show=False):
+                        self.tags["new_folder_input"] = dpg.add_input_text(
+                            tag=f"{tag}_new_folder_name",
+                            width=plan["new_folder_input_w"],
+                            default_value="",
+                            hint=_txt(
+                                "file_browser.new_folder_hint",
+                                "输入名称后回车创建",
+                                "Type a name and press Enter",
+                            ),
+                            on_enter=True,
+                            callback=self._on_new_folder_enter,
+                        )
+                        self.tags["new_folder_create"] = dpg.add_button(
+                            tag=f"{tag}_new_folder_create",
+                            label=_txt("file_browser.create", "创建 Create", "Create"),
+                            callback=self._on_new_folder_enter,
+                            width=plan["new_folder_create_w"],
+                        )
+                        self.tags["new_folder_cancel"] = dpg.add_button(
+                            tag=f"{tag}_new_folder_cancel",
+                            label=_txt("file_browser.cancel", "取消", "Cancel"),
+                            callback=self._on_new_folder_cancel,
+                            width=plan["new_folder_cancel_w"],
+                        )
+                    dpg.bind_item_theme(self.tags["new_folder_create"], get_accent_button_theme())
+
                     # Middle: fixed left nav + the only scrolling region -------
                 with dpg.group(horizontal=True):
                     with dpg.child_window(
@@ -759,6 +809,7 @@ class FileBrowserDialog:
         self.tags["nav"] = f"{tag}_nav"
         self.tags["list"] = f"{tag}_list"
         self.tags["footer"] = f"{tag}_footer"
+        self.tags["new_folder_row"] = f"{tag}_new_folder_row"
 
         dpg.bind_item_theme(tag, get_compact_panel_theme())
         _center_window(tag, width, height, self._viewport_size())
@@ -778,6 +829,14 @@ class FileBrowserDialog:
             self._resize_registry = registry
         except Exception:  # noqa: BLE001 - older DPG builds without resize handlers
             self._resize_registry = None
+
+        # Esc cancels the inline new-folder prompt (Enter is handled by the input).
+        try:
+            with dpg.handler_registry(tag=f"{tag}_keys") as key_registry:
+                dpg.add_key_press_handler(dpg.mvKey_Escape, callback=self._on_escape_key)
+            self._key_registry = key_registry
+        except Exception:  # noqa: BLE001 - key handlers are a convenience
+            self._key_registry = None
 
         # The first frame knows the real title-bar height / content width.  Two
         # cheap callbacks settle the layout without ever rendering a frame ourselves.
@@ -814,6 +873,15 @@ class FileBrowserDialog:
                     pass
                 setattr(self, f"_{key}_window", None)
         self._pending_overwrite = None
+        self._new_folder_visible = False
+
+        if self._key_registry is not None:
+            try:
+                if dpg.does_item_exist(self._key_registry):
+                    dpg.delete_item(self._key_registry)
+            except Exception:  # noqa: BLE001
+                pass
+            self._key_registry = None
 
         if self._resize_registry is not None:
             try:
@@ -915,6 +983,8 @@ class FileBrowserDialog:
         top_y = content_y
         middle_y = content_y + top_h + _GAP_Y
         footer_y = content_y + content_h - bottom_h
+        nf_create_w = int(_clamp(round(96 * scale), 64, max(64, content_w // 3)))
+        nf_cancel_w = int(_clamp(round(80 * scale), 56, max(56, content_w // 4)))
         plan.update(
             {
                 "top_h": top_h,
@@ -929,6 +999,9 @@ class FileBrowserDialog:
                 "footer_rect": (content_x, footer_y, content_w, bottom_h),
                 "header_w": content_w,
                 "status_w": max(80, content_w - 4 - 2 * _GAP_X),
+                "new_folder_input_w": max(60, content_w - nf_create_w - nf_cancel_w - 2 * _GAP_X),
+                "new_folder_create_w": nf_create_w,
+                "new_folder_cancel_w": nf_cancel_w,
             }
         )
         return plan
@@ -952,6 +1025,9 @@ class FileBrowserDialog:
             dpg.configure_item(self.tags["cancel"], width=plan["cancel_w"])
             dpg.configure_item(self.tags["status"], wrap=plan["status_w"])
             dpg.configure_item(self.tags["accept"], label=plan["accept_label"])
+            dpg.configure_item(self.tags["new_folder_input"], width=plan["new_folder_input_w"])
+            dpg.configure_item(self.tags["new_folder_create"], width=plan["new_folder_create_w"])
+            dpg.configure_item(self.tags["new_folder_cancel"], width=plan["new_folder_cancel_w"])
         except Exception:  # noqa: BLE001 - item disappearing during close
             return
 
@@ -1665,110 +1741,177 @@ class FileBrowserDialog:
         self.close()
 
     # -- new folder ------------------------------------------------------------
-    def _on_new_folder_click(self, *args: Any) -> None:
+    def _new_folder_default_name(self) -> str:
+        """Localized placeholder that pre-fills the inline folder-name field."""
+        return _txt("file_browser.new_folder_default", "新建文件夹", "New folder")
+
+    def _focus_new_folder_input(self) -> None:
+        item = self.tags.get("new_folder_input")
         try:
-            self._open_new_folder_prompt()
-        except Exception as exc:  # noqa: BLE001
+            if item is not None and dpg.does_item_exist(item):
+                dpg.focus_item(item)
+        except Exception:  # noqa: BLE001 - no viewport / focus unavailable
+            pass
+
+    def _on_new_folder_click(self, *args: Any) -> None:
+        """Top-bar button: reveal the inline name field (never a nested modal)."""
+        try:
+            self._show_new_folder_prompt()
+        except Exception as exc:  # noqa: BLE001 - a prompt failure must not crash
             self._set_error(
                 _txt("file_browser.new_folder_failed", "无法新建文件夹: {err}", "Could not create the folder: {err}", err=exc)
             )
 
+    def _show_new_folder_prompt(self) -> None:
+        """Show the inline name row, pre-filled and focused."""
+        self._new_folder_visible = True
+        row = self.tags.get("new_folder_row")
+        if row is not None and dpg.does_item_exist(row):
+            try:
+                dpg.configure_item(row, show=True)
+            except Exception:  # noqa: BLE001
+                pass
+            # The prompt row lives in the fixed top bar, so the bar has to grow.
+            self.relayout()
+        item = self.tags.get("new_folder_input")
+        if item is not None and dpg.does_item_exist(item):
+            try:
+                dpg.set_value(item, self._new_folder_default_name())
+            except Exception:  # noqa: BLE001
+                pass
+            # Focus only works once the row is visible.
+            self._focus_new_folder_input()
+        self._set_status(
+            _txt(
+                "file_browser.new_folder_prompt_hint",
+                "输入名称后回车创建，Esc 取消",
+                "Type a name and press Enter; Esc cancels",
+            )
+        )
+
+    def _hide_new_folder_prompt(self, *, cancelled: bool = False) -> None:
+        """Hide the inline name row (the footer keeps whatever message was set)."""
+        self._new_folder_visible = False
+        row = self.tags.get("new_folder_row")
+        if row is not None and dpg.does_item_exist(row):
+            try:
+                dpg.configure_item(row, show=False)
+            except Exception:  # noqa: BLE001
+                pass
+            self.relayout()
+        if cancelled:
+            self._set_status(_txt("file_browser.cancelled", "已取消", "Cancelled"))
+
+    def _on_new_folder_enter(self, *args: Any) -> None:
+        self.create_folder()
+
+    def _on_new_folder_cancel(self, *args: Any) -> None:
+        self._hide_new_folder_prompt(cancelled=True)
+
+    def _on_escape_key(self, *args: Any) -> None:
+        """Esc closes only the inline new-folder prompt (other Esc handlers remain)."""
+        if self._new_folder_visible:
+            self._hide_new_folder_prompt(cancelled=True)
+
+    # Backwards-compatible name for callers/tests written against the old modal.
     def _open_new_folder_prompt(self) -> None:
-        if self._new_folder_window is not None:
-            try:
-                if dpg.does_item_exist(self._new_folder_window):
-                    dpg.delete_item(self._new_folder_window)
-            except Exception:  # noqa: BLE001
-                pass
-        scale = self._ui_scale()
-        width = max(340, int(round(420 * scale)))
-        height = max(120, int(round(150 * scale)))
-        tag = f"{self._tag}_new_folder"
-        with dpg.window(
-            tag=tag,
-            label=_txt("file_browser.new_folder", "新建文件夹", "New folder"),
-            modal=True,
-            width=width,
-            height=height,
-            no_resize=True,
-            no_scrollbar=True,
-            no_scroll_with_mouse=True,
-        ):
-            dpg.add_text(
-                _txt("file_browser.new_folder_prompt", "新文件夹名称：", "New folder name:"),
-                color=get_tokens()["text_secondary"],
-            )
-            dpg.add_input_text(
-                tag=f"{tag}_name",
-                width=max(180, width - 32),
-                on_enter=True,
-                callback=lambda *a: self.create_folder(),
-            )
-            with dpg.group(horizontal=True):
-                dpg.add_button(
-                    label=_txt("file_browser.create", "创建 Create", "Create"),
-                    callback=lambda *a: self.create_folder(),
-                    width=int(120 * scale),
-                )
-                dpg.add_button(
-                    label=_txt("file_browser.cancel", "取消", "Cancel"),
-                    callback=lambda *a: self._delete_new_folder_window(),
-                    width=int(90 * scale),
-                )
-        self._new_folder_window = tag
-        _center_window(tag, width, height, self._viewport_size())
-        try:
-            dpg.focus_item(f"{tag}_name")
-        except Exception:  # noqa: BLE001
-            pass
+        self._show_new_folder_prompt()
 
-    def _delete_new_folder_window(self) -> None:
-        if self._new_folder_window is not None:
-            try:
-                if dpg.does_item_exist(self._new_folder_window):
-                    dpg.delete_item(self._new_folder_window)
-            except Exception:  # noqa: BLE001
-                pass
-        self._new_folder_window = None
+    def _validate_folder_name(self, raw: object) -> tuple[str, str]:
+        """Return ``(clean_name, error)``; ``error`` is empty when the name is valid."""
+        raw_text = str(raw or "")
+        text = raw_text.strip()
+        if not text:
+            return "", _txt("file_browser.enter_folder_name", "请填写文件夹名", "Enter a folder name")
+        if text != raw_text:
+            return "", _txt(
+                "file_browser.invalid_folder_spaces",
+                "文件夹名不能以空格开头或结尾",
+                "A folder name cannot start or end with a space",
+            )
+        if text in (".", "..") or text.startswith("."):
+            return "", _txt(
+                "file_browser.invalid_folder", "文件夹名不能以点开头", "A folder name cannot start with a dot"
+            )
+        if "/" in text or "\\" in text:
+            return "", _txt(
+                "file_browser.invalid_folder",
+                "文件夹名不能包含路径分隔符",
+                "A folder name cannot contain a path separator",
+            )
+        if any(ch in text for ch in '<>:"|?*') or any(ord(ch) < 32 for ch in text):
+            return "", _txt(
+                "file_browser.invalid_folder_chars",
+                '文件夹名不能包含 < > : " | ? * 等字符',
+                'A folder name cannot contain < > : " | ? *',
+            )
+        if text.endswith("."):
+            return "", _txt(
+                "file_browser.invalid_folder_dot",
+                "文件夹名不能以点结尾",
+                "A folder name cannot end with a dot",
+            )
+        return text, ""
 
-    def create_folder(self, name: str | None = None) -> Path | None:
-        """Create a sub-folder in the current directory and enter it."""
-        try:
-            if name is None and self._new_folder_window is not None:
-                try:
-                    name = str(dpg.get_value(f"{self._new_folder_window}_name") or "")
-                except Exception:  # noqa: BLE001
-                    name = ""
-            text = str(name or "").strip()
-            if not text:
-                self._set_error(_txt("file_browser.enter_folder_name", "请填写文件夹名", "Enter a folder name"))
-                return None
-            if text in (".", "..") or "/" in text or "\\" in text:
-                self._set_error(
-                    _txt("file_browser.invalid_folder", "文件夹名不能包含路径分隔符", "A folder name cannot contain a path separator")
-                )
-                return None
-            target = self._current / text
+    def _mkdir_unique(self, base: str) -> Path:
+        """Create ``base`` in the current folder, suffixing `` (2)``, `` (3)`` … on collision."""
+        suffix = 0
+        while True:
+            name = base if suffix == 0 else f"{base} ({suffix + 1})"
+            target = self._current / name
             try:
                 target.mkdir(parents=True, exist_ok=False)
+                return target
             except FileExistsError:
-                self._set_error(
-                    _txt("file_browser.exists", "已存在: {path}", "Already exists: {path}", path=target)
-                )
+                suffix += 1
+                if suffix > 9999:
+                    raise OSError("too many folders share that name") from None
+
+    def create_folder(self, name: str | None = None) -> Path | None:
+        """Create a folder in the current directory, refresh, select it and report it.
+
+        The dialog stays in the current folder (like Explorer / Finder); creating a
+        folder never navigates, overwrites, or closes the browser.
+        """
+        try:
+            if name is None:
+                item = self.tags.get("new_folder_input")
+                if item is not None and dpg.does_item_exist(item):
+                    try:
+                        name = dpg.get_value(item)
+                    except Exception:  # noqa: BLE001
+                        name = ""
+            text, error = self._validate_folder_name(name)
+            if error:
+                # Invalid input keeps the field open and focused for a quick fix.
+                self._set_error(error)
+                self._focus_new_folder_input()
                 return None
+
+            try:
+                created = self._mkdir_unique(text)
             except OSError as exc:
+                # Windows permission/sharing errors go to the footer verbatim.
                 self._set_error(
-                    _txt("file_browser.new_folder_failed", "无法新建文件夹: {err}", "Could not create the folder: {err}", err=exc)
+                    _txt(
+                        "file_browser.new_folder_failed",
+                        "无法新建文件夹: {err}",
+                        "Could not create the folder: {err}",
+                        err=exc,
+                    )
                 )
+                self._focus_new_folder_input()
                 return None
-            self._delete_new_folder_window()
-            if self.navigate(target):
-                self._set_status(
-                    _txt("file_browser.folder_created", "已新建文件夹: {name}", "Created folder: {name}", name=text)
-                )
-                return target.resolve(strict=False)
-            return target.resolve(strict=False)
-        except Exception as exc:  # noqa: BLE001
+
+            self._hide_new_folder_prompt()
+            resolved = created.resolve(strict=False)
+            self.refresh()
+            self._select_entry(resolved, self._entry_rows.get(created.name))
+            self._set_status(
+                _txt("file_browser.folder_created", "已新建文件夹: {name}", "Created folder: {name}", name=created.name)
+            )
+            return resolved
+        except Exception as exc:  # noqa: BLE001 - a filesystem surprise must stay visible
             self._set_error(
                 _txt("file_browser.new_folder_failed", "无法新建文件夹: {err}", "Could not create the folder: {err}", err=exc)
             )

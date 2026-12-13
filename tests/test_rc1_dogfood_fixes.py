@@ -698,8 +698,10 @@ def test_save_browser_can_create_a_folder_and_save_into_it(tmp_path) -> None:
         created = dialog.create_folder("nested")
         assert created == (tmp_path / "nested").resolve()
         assert created.is_dir()
-        # the browser follows the new folder
-        assert dialog.current_dir == created
+        # the browser stays put and selects the new folder (Explorer/Finder behaviour)
+        assert dialog.current_dir == tmp_path.resolve()
+        assert dialog.selected_path == created
+        assert dialog.navigate(created)
 
         dpg.set_value(dialog.tags["name"], "model")
         dialog.accept()

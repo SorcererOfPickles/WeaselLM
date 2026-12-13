@@ -2558,6 +2558,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if _ctrl_down():
             _redo()
 
+    def _hotkey_save() -> None:
+        """Ctrl+S: save in place, or open the shared browser for the first save."""
+        if _ctrl_down() and not _shift_down():
+            _save_loom()
+
     def _load_loom_path(path) -> None:
         """Load a ``.loom`` project picked in the file browser and refresh the studio."""
         target = Path(path)

@@ -296,13 +296,145 @@ def test_open_mode_accepts_a_typed_file_and_adds_the_extension(dpg, make_dialog,
     assert accepted == [project.resolve()]
 
 
-def test_new_folder_is_created_and_entered(dpg, make_dialog, tmp_path) -> None:
-    dialog, _accepted = make_dialog(start_dir=tmp_path)
-    created = dialog.create_folder("新建 文件夹")
-    assert created is not None
+@pytest.mark.parametrize("mode", ["save", "open", "directory"])
+def test_new_folder_button_creates_and_selects_in_every_mode(dpg, make_dialog, tmp_path, mode) -> None:
+    dialog, _accepted = make_dialog(mode=mode, start_dir=tmp_path)
+    before = dialog.current_dir
+    button = dialog.tags["new_folder"]
+    _run(dpg, dpg.get_item_configuration(button)["callback"], button, None)
+
+    assert dialog._new_folder_visible is True
+    assert dpg.get_item_configuration(dialog.tags["new_folder_row"])["show"] is True
+    assert dpg.get_value(dialog.tags["new_folder_input"]) == dialog._new_folder_default_name()
+
+    name = "新建 文件夹"
+    dpg.set_value(dialog.tags["new_folder_input"], name)
+    field = dialog.tags["new_folder_input"]
+    _run(dpg, dpg.get_item_configuration(field)["callback"], field, name)
+
+    created = tmp_path / name
     assert created.is_dir()
-    assert dialog.current_dir == created
+    # Creating never navigates: the folder is created *in* the current folder.
+    assert dialog.current_dir == before
+    assert name in dialog.entries
+    assert dialog.selected_path == created.resolve()
     assert _has(dialog.status_message, "已新建", "created")
+    assert dialog.last_error == ""
+    assert dialog._new_folder_visible is False
+    assert dpg.get_item_configuration(dialog.tags["new_folder_row"])["show"] is False
+
+
+def test_new_folder_collision_gets_a_suffix(dpg, make_dialog, tmp_path) -> None:
+    (tmp_path / "docs").mkdir()
+    dialog, _accepted = make_dialog(start_dir=tmp_path)
+    dialog._on_new_folder_click()
+
+    dpg.set_value(dialog.tags["new_folder_input"], "docs")
+    assert dialog.create_folder() == (tmp_path / "docs (2)").resolve()
+    assert (tmp_path / "docs (2)").is_dir()
+    assert list((tmp_path / "docs").iterdir()) == []  # the original is untouched
+
+    dpg.set_value(dialog.tags["new_folder_input"], "docs")
+    assert dialog.create_folder() == (tmp_path / "docs (3)").resolve()
+    assert (tmp_path / "docs (3)").is_dir()
+    assert dialog.selected_path == (tmp_path / "docs (3)").resolve()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "   ",
+        "a/b",
+        "a\\b",
+        "bad:name",
+        "bad*name",
+        "bad?name",
+        'bad"name',
+        "bad<name",
+        "bad>name",
+        "bad|name",
+        "trailing.",
+        "trailing ",
+    ],
+)
+def test_invalid_folder_name_is_refused_and_keeps_the_field(
+    dpg, make_dialog, tmp_path, bad: str
+) -> None:
+    dialog, _accepted = make_dialog(start_dir=tmp_path)
+    dialog._on_new_folder_click()
+    before = sorted(entry.name for entry in tmp_path.iterdir())
+
+    dpg.set_value(dialog.tags["new_folder_input"], bad)
+    assert dialog.create_folder() is None
+
+    assert dialog.last_error, "an invalid name must explain itself in the footer"
+    assert _has(dialog.last_error, "文件夹", "folder", "名字", "name")
+    assert dialog._new_folder_visible is True, "the input stays open for a quick fix"
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == before
+
+
+def test_new_folder_permission_error_is_a_message_not_a_traceback(
+    dpg, make_dialog, tmp_path, monkeypatch
+) -> None:
+    dialog, _accepted = make_dialog(start_dir=tmp_path)
+    dialog._on_new_folder_click()
+    dpg.set_value(dialog.tags["new_folder_input"], "blocked")
+
+    def denied(self, *args, **kwargs):  # noqa: ANN001, ARG001
+        raise PermissionError("denied for test")
+
+    monkeypatch.setattr(Path, "mkdir", denied)
+    assert dialog.create_folder() is None
+    assert _has(dialog.last_error, "denied for test", "无法新建", "could not")
+    assert dialog._new_folder_visible is True
+    assert not (tmp_path / "blocked").exists()
+
+
+def test_escape_cancels_the_new_folder_prompt(dpg, make_dialog, tmp_path) -> None:
+    dialog, _accepted = make_dialog(start_dir=tmp_path)
+    dialog._on_new_folder_click()
+    assert dialog._new_folder_visible is True
+
+    registry = dialog._key_registry
+    assert registry is not None
+    handlers = [
+        child
+        for child in (dpg.get_item_children(registry, 1) or [])
+        if dpg.get_item_type(child) == "mvAppItemType::mvKeyPressHandler"
+    ]
+    assert handlers
+    handler = handlers[0]
+    assert dpg.get_item_configuration(handler)["key"] == dpg.mvKey_Escape
+    _run(dpg, dpg.get_item_configuration(handler)["callback"], handler, None)
+
+    assert dialog._new_folder_visible is False
+    assert dpg.get_item_configuration(dialog.tags["new_folder_row"])["show"] is False
+    assert not (tmp_path / dialog._new_folder_default_name()).exists()
+    assert _has(dialog.status_message, "取消", "cancel")
+
+
+def test_new_folder_prompt_grows_the_top_bar_and_survives_resize(
+    dpg, make_dialog
+) -> None:
+    dialog, _accepted = make_dialog()
+    base = dialog.layout_rects(940, 660)
+    dialog._on_new_folder_click()
+
+    grown = dialog.layout_rects(940, 660)
+    assert grown["top_h"] > base["top_h"]
+    assert grown["middle_h"] < base["middle_h"]
+
+    for width, height in ((760, 520), (1000, 700), (1280, 860), (1680, 1000)):
+        plan = dialog.relayout(width, height)
+        fx, fy, fw, fh = plan["footer_rect"]
+        assert fx + fw <= width and fy + fh <= height
+        assert plan["new_folder_input_w"] > 60
+        assert plan["new_folder_create_w"] > 0 and plan["new_folder_cancel_w"] > 0
+        # The real widgets take the recomputed widths without raising.
+        dpg.configure_item(dialog.window_tag, width=width, height=height)
+        dpg.configure_item(dialog.tags["top"], width=plan["content_w"], height=plan["top_h"])
+        dpg.configure_item(dialog.tags["new_folder_input"], width=plan["new_folder_input_w"])
 
 
 # ---------------------------------------------------------------------------
@@ -479,6 +611,70 @@ def test_file_list_rows_have_a_visible_full_width_rect(
                 assert row_width > 0 and row_height > 0, (scale, row_width, row_height)
                 assert row_width >= scale_width * 0.6, (scale, row_width, scale_width)
                 assert dpg.get_item_pos(row)[0] + row_width <= scale_width + 2
+    finally:
+        with contextlib.suppress(Exception):
+            dialog.close()
+        with contextlib.suppress(Exception):
+            _render(dpg, 2)
+
+
+# ---------------------------------------------------------------------------
+# Real-viewport regression: the new-folder prompt must actually be visible.
+#
+# The old implementation opened a second top-level *modal* window.  DearPyGui
+# silently hides any window created while a modal window is already open, so the
+# button looked dead in the real studio (the headless tests could not see it).
+# ---------------------------------------------------------------------------
+def test_new_folder_prompt_is_visible_in_a_real_viewport(viewport_dpg, tmp_path, monkeypatch) -> None:
+    dpg = viewport_dpg
+    monkeypatch.setenv(file_browser.STATE_ENV, str(tmp_path / "state.json"))
+    tree = tmp_path / "tree"
+    tree.mkdir()
+
+    dialog = FileBrowserDialog(mode="save", title="New folder", start_dir=tree, on_accept=lambda path: None)
+    try:
+        dialog.open()
+        _render(dpg, 5)
+        dialog.relayout()
+        _render(dpg, 2)
+
+        button = dialog.tags["new_folder"]
+        _run(dpg, dpg.get_item_configuration(button)["callback"], button, None)
+        _render(dpg, 3)
+        dialog.relayout()
+        _render(dpg, 2)
+
+        row = dialog.tags["new_folder_row"]
+        field = dialog.tags["new_folder_input"]
+        assert dpg.is_item_shown(row) is True
+        assert dpg.get_item_configuration(row)["show"] is True
+        assert dpg.get_item_rect_size(row)[0] > 0
+        assert dpg.get_item_rect_size(field)[0] > 60
+        assert dpg.get_value(field) == dialog._new_folder_default_name()
+
+        # The inline prompt has to survive a live resize (it shares the top bar).
+        dpg.set_item_width(dialog.window_tag, 760)
+        dpg.set_item_height(dialog.window_tag, 520)
+        _render(dpg, 4)
+        dialog.relayout()
+        _render(dpg, 2)
+        assert dpg.is_item_shown(row) is True
+        assert dpg.get_item_rect_size(field)[0] > 60
+        assert dpg.get_item_rect_size(dialog.tags["top"])[1] >= dialog._new_folder_row_height(1.0)
+
+        dpg.set_value(field, "视口 新建")
+        _run(dpg, dpg.get_item_configuration(field)["callback"], field, "视口 新建")
+        _render(dpg, 4)
+        dialog.relayout()
+        _render(dpg, 3)
+
+        created = tree / "视口 新建"
+        assert created.is_dir()
+        assert "视口 新建" in dialog.entries
+        assert dialog.selected_path == created.resolve()
+        assert dpg.is_item_shown(row) is False
+        labels = [str(dpg.get_item_label(row)) for row in _selectable_rows(dpg, dialog.tags["list"])]
+        assert any("视口 新建" in label for label in labels), labels
     finally:
         with contextlib.suppress(Exception):
             dialog.close()
