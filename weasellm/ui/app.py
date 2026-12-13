@@ -281,6 +281,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         with dpg.menu_bar():
             with dpg.menu(label=t("menu.file"), tag="menu_file"):
                 dpg.add_menu_item(label=t("file.new"), callback=lambda: _new_blank())
+                dpg.add_menu_item(label=t("file.open"), callback=lambda: _open_loom())
                 dpg.add_menu_item(label=t("file.save"), callback=lambda: _save_loom())
                 dpg.add_menu_item(label=t("file.export_png"), callback=lambda: _export_png())
             with dpg.menu(label=t("menu.presets"), tag="menu_presets"):
@@ -1691,6 +1692,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.add_key_press_handler(dpg.mvKey_Z, callback=lambda: _hotkey_undo())
         dpg.add_key_press_handler(dpg.mvKey_Y, callback=lambda: _hotkey_redo())
         dpg.add_key_press_handler(dpg.mvKey_S, callback=lambda: _hotkey_save())
+        dpg.add_key_press_handler(dpg.mvKey_O, callback=lambda: _hotkey_open())
         dpg.add_key_press_handler(dpg.mvKey_L, callback=lambda: _auto_layout())
         dpg.add_key_press_handler(dpg.mvKey_Tab, callback=lambda: _open_tab_search())
         # Maya-style unified viewport keys (identical at L0 / L1 / L2 / L3).
@@ -1709,6 +1711,45 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _hotkey_save() -> None:
         if _ctrl_down():
             _save_loom()
+
+    def _on_loom_selected(sender: int | str, app_data) -> None:
+        """File-dialog callback for File -> Open."""
+        path = app_data.get("file_path_name") if isinstance(app_data, dict) else None
+        if not path:
+            return
+        try:
+            state.load_loom(Path(path))
+        except Exception as exc:  # noqa: BLE001 - report, never crash the UI
+            state.last_log = f"打开工程失败: {exc}"
+            dpg.set_value("log_text", state.last_log)
+            return
+        state.project_path = Path(path)
+        zoom_state["refresh_all"] = True
+        dpg.set_value("log_text", state.last_log)
+
+    def _open_loom() -> None:
+        """File -> Open (Ctrl+O): pick a .loom project and load it through the app."""
+        if dpg.does_item_exist("open_loom_dialog"):
+            dpg.delete_item("open_loom_dialog")
+        try:
+            with dpg.file_dialog(
+                directory_selector=False,
+                show=True,
+                modal=True,
+                width=780,
+                height=460,
+                tag="open_loom_dialog",
+                callback=_on_loom_selected,
+            ):
+                dpg.add_file_extension(".loom", color=(245, 184, 46, 255))
+                dpg.add_file_extension(".*")
+        except Exception as exc:  # noqa: BLE001 - a broken dialog must not kill the app
+            state.last_log = f"无法打开文件对话框: {exc}"
+            dpg.set_value("log_text", state.last_log)
+
+    def _hotkey_open() -> None:
+        if _ctrl_down():
+            _open_loom()
 
     def _save_loom() -> None:
         state.save_loom()
@@ -1973,6 +2014,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["apply_zoom"] = _apply_zoom  # type: ignore[assignment]
     tags["pan_by"] = _pan_by  # type: ignore[assignment]
     tags["view_kind"] = _current_view_kind  # type: ignore[assignment]
+    # Project I/O entry points (the same callbacks the File menu uses).
+    tags["open_loom"] = _open_loom  # type: ignore[assignment]
+    tags["save_loom"] = _save_loom  # type: ignore[assignment]
+    tags["on_loom_selected"] = _on_loom_selected  # type: ignore[assignment]
     return tags
 
 

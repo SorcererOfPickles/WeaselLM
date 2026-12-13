@@ -15,6 +15,7 @@ _TABLE: dict[str, tuple[str, str]] = {
     "menu.add_node": ("添加节点", "Add Node"),
     # file menu
     "file.new": ("新建空白模型", "New Blank Model"),
+    "file.open": ("打开工程 (.loom)…  [Ctrl+O]", "Open Project (.loom)…  [Ctrl+O]"),
     "file.save": ("保存工程 (.loom) [Ctrl+S]", "Save Project (.loom) [Ctrl+S]"),
     "file.export_png": ("导出当前画布图片 (PNG)", "Export Canvas as PNG"),
     # presets
