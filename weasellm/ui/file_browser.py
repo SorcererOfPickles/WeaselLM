@@ -84,6 +84,16 @@ _PAD_X = 8
 _PAD_Y = 6
 _TITLEBAR_H = 19
 
+#: Window padding either side of the list child window's content region, in pixels
+#: (the theme's ``WindowPadding`` is ``(8, 8)`` and does not scale with font size).
+_LIST_PAD_X = 16
+#: Right-hand gutter reserved for the list's vertical scrollbar so an elided label can
+#: never be wide enough to make the child window scroll horizontally.
+_SCROLLBAR_RESERVE = 14
+#: Slack subtracted from the measured content width before eliding a row label, so the
+#: rough text-width estimate never overshoots the real widget rectangle.
+_LABEL_SAFETY = 10
+
 
 # ---------------------------------------------------------------------------
 # Small helpers (DearPyGui-free so they can be unit-tested)
@@ -232,6 +242,42 @@ def _estimate_text_width(text: str, scale: float = 1.0) -> int:
     return max(1, int(round(width * scale)))
 
 
+def _glyph_width(ch: str) -> float:
+    """Unscaled estimated advance of one glyph (CJK is about twice ASCII)."""
+    return 14.0 if ord(ch) > 127 else 7.5
+
+
+def _elide_to_width(text: str, max_px: float, scale: float = 1.0) -> str:
+    """Truncate ``text`` with an ellipsis so its estimated width fits ``max_px``.
+
+    DearPyGui selectables are not clipped by the parent child window: a label wider
+    than the content region expands the row and introduces a horizontal scrollbar.
+    Eliding up front keeps every row inside the list and keeps the full name available
+    through the row tooltip.
+    """
+    text = str(text)
+    if _estimate_text_width(text, scale) <= max_px:
+        return text
+    ellipsis = "…"
+    budget = max(0.0, max_px - _glyph_width(ellipsis) * scale)
+    kept: list[str] = []
+    used = 0.0
+    for ch in text:
+        advance = _glyph_width(ch) * scale
+        if used + advance > budget:
+            break
+        kept.append(ch)
+        used += advance
+    return "".join(kept) + ellipsis if kept else ellipsis
+
+
+def _row_label(name: str, is_dir: bool, max_px: float, scale: float = 1.0) -> str:
+    """``[DIR] folder`` or ``file`` label, elided to the available row width."""
+    prefix = "[DIR] " if is_dir else ""
+    room = max(1.0, max_px - _estimate_text_width(prefix, scale))
+    return prefix + _elide_to_width(name, room, scale)
+
+
 def _clamp(value: float, low: float, high: float) -> float:
     if high < low:
         low, high = high, low
@@ -321,6 +367,12 @@ class FileBrowserDialog:
         self._entries: list[_Entry] = []
         self._entry_rows: dict[str, int | str] = {}
         self._entry_registries: list[int | str] = []
+        #: Width the current row labels were laid out for (0 before the first
+        #: render); relayout re-elides when the list width changes materially.
+        self._row_width = 0
+        #: Font scale the current row labels were elided for.  A font-scale change
+        #: keeps the pixel budget but grows every glyph, so labels must be re-elided.
+        self._row_label_scale = 0.0
         self._selected_row: int | str | None = None
         self._selected_path: Path | None = None
 
@@ -782,6 +834,8 @@ class FileBrowserDialog:
         self._entries = []
         self._entry_rows = {}
         self._entry_registries = []
+        self._row_width = 0
+        self._row_label_scale = 0.0
         self._selected_row = None
 
     # -- live layout -----------------------------------------------------------
@@ -907,6 +961,24 @@ class FileBrowserDialog:
         if int(plan["header_w"]) != self._header_width:
             self._header_width = int(plan["header_w"])
             self._redraw_header(plan)
+        # Re-elide row labels only when the list width or the font scale really moved:
+        # a drag emits a relayout every frame and re-configuring hundreds of rows is
+        # needless churn.
+        row_px = self._measure_row_width(plan)
+        scale_changed = abs(self._ui_scale() - self._row_label_scale) >= 0.01
+        if self._entry_rows and (scale_changed or abs(row_px - self._row_width) >= 8):
+            self._relabel_entries(row_px)
+            if scale_changed:
+                # The content region sampled above can still reflect the previous
+                # frame's font geometry; re-measure once the new scale has rendered.
+                self._schedule_relayout(1)
+
+    def _schedule_relayout(self, frames: int = 1) -> None:
+        """Run :meth:`_deferred_relayout` after ``frames`` frames (viewport only)."""
+        try:
+            dpg.set_frame_callback(dpg.get_frame_count() + max(1, int(frames)), self._deferred_relayout)
+        except Exception:  # noqa: BLE001 - headless tests have no viewport
+            pass
 
     def _redraw_header(self, plan: dict[str, Any]) -> None:
         slot = self.tags.get("header_slot")
@@ -1215,6 +1287,57 @@ class FileBrowserDialog:
             files=files,
         )
 
+    def _measure_row_width(self, plan: dict[str, Any] | None = None) -> int:
+        """Explicit width for one list row, measured from the live list rect.
+
+        A child window's content region is the authoritative width (it already
+        accounts for the window padding and, when present, the vertical scrollbar).
+        DearPyGui draws a selectable's frame around the configured width, so the
+        frame padding is subtracted to make the row exactly fill the content region.
+        Before the first frame - when ``get_available_content_region`` has nothing
+        useful yet - the deterministic layout plan provides a conservative estimate.
+        """
+        listing = self.tags.get("list")
+        if listing is not None and dpg.does_item_exist(listing):
+            try:
+                region = dpg.get_available_content_region(listing)
+                if region and int(region[0]) >= 80:
+                    # 8 px = the selectable's fixed frame padding.
+                    return max(40, int(region[0]) - 8)
+            except Exception:  # noqa: BLE001 - no viewport / not laid out yet
+                pass
+        active = plan if plan is not None else self.last_layout
+        list_w = int(active.get("list_w", 0)) if active else 0
+        if list_w <= 0:
+            list_w = int(self._window_size[0] * 0.7)
+        return max(40, list_w - _LIST_PAD_X - _SCROLLBAR_RESERVE - 8)
+
+    def _relabel_entries(self, row_px: int) -> None:
+        """Re-elide (and re-size) every rendered row after the list width changed."""
+        if not self._entry_rows or row_px <= 0:
+            return
+        scale = self._ui_scale()
+        label_px = max(24, row_px - _LABEL_SAFETY)
+        entries = {entry.name: entry for entry in self._visible_entries()}
+        changed = False
+        for name, row in self._entry_rows.items():
+            entry = entries.get(name)
+            if entry is None:
+                continue
+            try:
+                if dpg.does_item_exist(row):
+                    dpg.configure_item(
+                        row,
+                        label=_row_label(entry.name, entry.is_dir, label_px, scale),
+                        width=row_px,
+                    )
+                    changed = True
+            except Exception:  # noqa: BLE001 - row vanished during close
+                pass
+        if changed:
+            self._row_width = row_px
+            self._row_label_scale = scale
+
     def _render_entries(self) -> None:
         listing = self.tags.get("list")
         if listing is None or not dpg.does_item_exist(listing):
@@ -1228,6 +1351,8 @@ class FileBrowserDialog:
         self._entry_registries = []
         self._entry_rows = {}
         self._selected_row = None
+        self._row_width = 0
+        self._row_label_scale = 0.0
         try:
             dpg.delete_item(listing, children_only=True)
         except Exception:  # noqa: BLE001
@@ -1243,14 +1368,23 @@ class FileBrowserDialog:
             )
             return
 
+        scale = self._ui_scale()
+        row_px = self._measure_row_width()
+        label_px = max(24, row_px - _LABEL_SAFETY)
+        self._row_width = row_px
+        self._row_label_scale = scale
         for index, entry in enumerate(visible):
             row_tag = f"{self._tag}_row_{index}"
-            label = f"[DIR] {entry.name}" if entry.is_dir else f"      {entry.name}"
             row = dpg.add_selectable(
                 tag=row_tag,
-                label=label,
+                label=_row_label(entry.name, entry.is_dir, label_px, scale),
                 parent=listing,
-                width=-1,
+                # NOTE: ``-1`` means "fill the parent" only for *container* items.
+                # A selectable is a leaf widget: a negative width reaches ImGui as a
+                # negative size and clamps to a ~5 px sliver, which made every row
+                # invisible.  Give the row an explicit content width and re-apply it
+                # from ``_apply_layout`` whenever the list is resized.
+                width=row_px,
                 user_data=str(entry.path),
                 callback=self._on_entry_click,
             )

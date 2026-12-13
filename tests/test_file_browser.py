@@ -11,6 +11,7 @@ The remembered-directory JSON is redirected per test via
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 
@@ -354,6 +355,135 @@ def test_tiny_windows_do_not_raise_or_put_the_footer_outside(dpg, make_dialog) -
         assert fx >= 0 and fy >= 0
         assert fx + fw <= max(1, width)
         assert fy + fh <= max(1, height)
+
+
+# ---------------------------------------------------------------------------
+# Real-viewport regression: the list rows must have a visible rectangle
+# ---------------------------------------------------------------------------
+@pytest.fixture()
+def viewport_dpg(gui_available):
+    """A real DearPyGui viewport (required by ``render_dearpygui_frame``).
+
+    The plain ``dpg`` fixture deliberately has no viewport: most of this module
+    drives widget callbacks head-lessly.  Rectangle geometry, however, only exists
+    after a frame is rendered, so this fixture closes the loop with GL/DPI.  It
+    skips (like the rest of the GUI tests) when no GL context is available.
+    """
+    if not gui_available:
+        pytest.skip("GUI test skipped: no DearPyGui GL context")
+    import dearpygui.dearpygui as module
+
+    try:
+        module.create_context()
+        module.create_viewport(title="WeaselLM file-browser rows", width=1280, height=860)
+        module.setup_dearpygui()
+        module.show_viewport()
+    except Exception as exc:  # noqa: BLE001 - no GL/X context after all
+        with contextlib.suppress(Exception):
+            module.destroy_context()
+        pytest.skip(f"GUI test skipped: cannot create a DearPyGui viewport: {exc}")
+    try:
+        module.set_global_font_scale(1.0)
+        yield module
+    finally:
+        with contextlib.suppress(Exception):
+            module.set_global_font_scale(1.0)
+        with contextlib.suppress(Exception):
+            module.destroy_context()
+
+
+def _selectable_rows(module, listing) -> list[int | str]:
+    """The list's row widgets (tooltips/double-click handlers are not rows)."""
+    children = module.get_item_children(listing, 1) or []
+    return [child for child in children if module.get_item_type(child).endswith("mvSelectable")]
+
+
+def _render(module, frames: int = 3) -> None:
+    for _ in range(frames):
+        module.render_dearpygui_frame()
+
+
+@pytest.mark.parametrize("mode", ["open", "save"])
+def test_file_list_rows_have_a_visible_full_width_rect(
+    viewport_dpg, mode, tmp_path, monkeypatch
+) -> None:
+    """Regression: ``add_selectable(width=-1)`` collapsed every row to a ~5 px sliver.
+
+    Asserting ``rect_size > 0`` alone would not have caught it (the sliver was 5x16),
+    so the rows must also cover most of the list's width and expose their labels.
+    """
+    dpg = viewport_dpg
+    monkeypatch.setenv(file_browser.STATE_ENV, str(tmp_path / "state.json"))
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    folders = ["alpha", "beta", "中文 文件夹", "with space"]
+    for name in folders:
+        (tree / name).mkdir()
+    for name in ("one.loom", "two.loom"):
+        (tree / name).write_text("{}", encoding="utf-8")
+
+    dialog = FileBrowserDialog(mode=mode, title="Rows", start_dir=tree, on_accept=lambda path: None)
+    try:
+        dialog.open()
+        _render(dpg, 5)
+        dialog.relayout()
+        _render(dpg, 2)
+
+        listing = dialog.tags["list"]
+        rows = _selectable_rows(dpg, listing)
+        assert len(rows) == len(folders) + 2, [dpg.get_item_label(row) for row in rows]
+        list_width = dpg.get_item_rect_size(listing)[0]
+        assert list_width > 0
+        for row in rows:
+            row_width, row_height = dpg.get_item_rect_size(row)
+            assert row_width > 0 and row_height > 0, (row, row_width, row_height)
+            assert row_width >= list_width * 0.6, (dpg.get_item_label(row), row_width, list_width)
+            assert dpg.get_item_pos(row)[0] + row_width <= list_width + 2
+
+        labels = "\n".join(str(dpg.get_item_label(row)) for row in rows)
+        for name in [*folders, "one.loom", "two.loom"]:
+            assert name in labels
+
+        # A click selects the whole row (the value drives the selection highlight).
+        dialog._on_entry_click(rows[0], None, dpg.get_item_user_data(rows[0]))
+        _render(dpg, 2)
+        assert dpg.get_value(rows[0]) is True
+        assert dialog.selected_path is not None
+
+        # Resize to the minimum and re-check: rows must re-flow, never overflow.
+        dpg.set_item_width(dialog.window_tag, 760)
+        dpg.set_item_height(dialog.window_tag, 520)
+        _render(dpg, 4)
+        dialog.relayout()
+        _render(dpg, 2)
+        resized_width = dpg.get_item_rect_size(listing)[0]
+        resized_rows = _selectable_rows(dpg, listing)
+        assert len(resized_rows) == len(rows)
+        for row in resized_rows:
+            row_width, row_height = dpg.get_item_rect_size(row)
+            assert row_width > 0 and row_height > 0
+            assert row_width >= resized_width * 0.6
+            assert dpg.get_item_pos(row)[0] + row_width <= resized_width + 2
+
+        # 100 / 150 / 200 % simulated font scale must keep every row visible.
+        for scale in (1.0, 1.5, 2.0):
+            dpg.set_global_font_scale(scale)
+            _render(dpg, 3)
+            dialog.relayout()
+            _render(dpg, 2)
+            scale_width = dpg.get_item_rect_size(listing)[0]
+            scale_rows = _selectable_rows(dpg, listing)
+            assert len(scale_rows) == len(rows)
+            for row in scale_rows:
+                row_width, row_height = dpg.get_item_rect_size(row)
+                assert row_width > 0 and row_height > 0, (scale, row_width, row_height)
+                assert row_width >= scale_width * 0.6, (scale, row_width, scale_width)
+                assert dpg.get_item_pos(row)[0] + row_width <= scale_width + 2
+    finally:
+        with contextlib.suppress(Exception):
+            dialog.close()
+        with contextlib.suppress(Exception):
+            _render(dpg, 2)
 
 
 # ---------------------------------------------------------------------------

@@ -16,7 +16,9 @@ Run::
 from __future__ import annotations
 
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import dearpygui.dearpygui as dpg
@@ -28,6 +30,7 @@ from weasellm.ui.file_browser import FileBrowserDialog  # noqa: E402
 
 SIZES = ((760, 520), (1000, 700), (1280, 860))
 SCALES = (1.0, 1.25, 1.5, 1.75, 2.0)
+FOLDERS = ("alpha", "beta", "中文 文件夹", "with space")
 
 
 def _viewport_size() -> tuple[int, int]:
@@ -84,13 +87,43 @@ def _assert_inside(width: int, height: int) -> None:
     assert ww >= width - 0.5 and wh >= height - 0.5 or (width, height) == (0, 0)
 
 
+def _list_rows() -> list[int | str]:
+    """Selectable rows inside the middle list (tooltips are not rows)."""
+    children = dpg.get_item_children(list_tag, 1) or []
+    return [child for child in children if dpg.get_item_type(child).endswith("mvSelectable")]
+
+
+def _assert_rows_visible(width: int, height: int) -> None:
+    """Every entry must have a real rectangle covering the list width.
+
+    Regression guard: ``add_selectable(width=-1)`` produced 5 px wide rows, so the
+    list looked empty while ``items``/the footer count were correct.
+    """
+    lw, _lh = _state_size(list_tag)
+    rows = _list_rows()
+    assert len(rows) == len(FOLDERS) + 2, (width, height, "row count", len(rows))
+    for row in rows:
+        rw, rh = _state_size(row)
+        assert rw > 0 and rh > 0, (width, height, "empty row rect", dpg.get_item_label(row), rw, rh)
+        assert rw >= lw * 0.6, (width, height, "row narrower than the list", dpg.get_item_label(row), rw, lw)
+    labels = "\n".join(str(dpg.get_item_label(row)) for row in rows)
+    for name in [*FOLDERS, "one.loom", "two.loom"]:
+        assert name in labels, (width, height, "missing label", name)
+
+
 def main() -> int:
+    tree = Path(tempfile.mkdtemp(prefix="weasellm_fb_layout_"))
+    for name in FOLDERS:
+        (tree / name).mkdir()
+    for name in ("one.loom", "two.loom"):
+        (tree / name).write_text("{}", encoding="utf-8")
+
     dpg.create_context()
     dpg.create_viewport(title="WeaselLM file-browser layout check", width=VIEWPORT[0], height=VIEWPORT[1])
     dpg.setup_dearpygui()
     dpg.show_viewport()
 
-    global window_tag, root_tag, footer_tag
+    global window_tag, root_tag, footer_tag, list_tag
     failures: list[str] = []
     try:
         for scale in SCALES:
@@ -98,29 +131,39 @@ def main() -> int:
             dialog = FileBrowserDialog(
                 mode="open",
                 title="Layout check",
-                start_dir=Path.cwd(),
+                start_dir=tree,
                 on_accept=lambda path: None,
             )
             dialog.open()
             window_tag = dialog.window_tag
             root_tag = dialog.tags["root"]
             footer_tag = dialog.tags["footer"]
+            list_tag = dialog.tags["list"]
             try:
                 for width, height in SIZES:
                     dpg.configure_item(window_tag, width=width, height=height)
                     for _ in range(4):
                         dpg.render_dearpygui_frame()
                     dialog.relayout()
+                    for _ in range(2):
+                        dpg.render_dearpygui_frame()
                     wx, wy, ww, wh = _window_rect()
                     fx, fy, fw, fh = _footer_rect()
                     try:
                         _assert_inside(width, height)
                     except AssertionError as exc:
                         failures.append(f"scale={scale:.2f} size={width}x{height}: {exc}")
+                    try:
+                        _assert_rows_visible(width, height)
+                    except AssertionError as exc:
+                        failures.append(f"scale={scale:.2f} size={width}x{height}: rows: {exc}")
+                    lw, _lh = _state_size(list_tag)
+                    row_widths = [int(_state_size(row)[0]) for row in _list_rows()]
                     print(
                         f"scale={scale:.2f} requested={width}x{height} actual={ww:.0f}x{wh:.0f} "
                         f"window=({wx:.0f},{wy:.0f}) footer=({fx:.0f},{fy:.0f},{fw:.0f},{fh:.0f}) "
-                        f"inside={fy + fh <= wy + wh + 0.5}"
+                        f"inside={fy + fh <= wy + wh + 0.5} list_w={lw:.0f} "
+                        f"rows={len(row_widths)} row_w={min(row_widths, default=0)}..{max(row_widths, default=0)}"
                     )
             finally:
                 dialog.close()
@@ -134,13 +177,14 @@ def main() -> int:
         dpg.set_global_font_scale(1.0)
     finally:
         dpg.destroy_context()
+        shutil.rmtree(tree, ignore_errors=True)
 
     if failures:
         print("\nFAILURES:")
         for failure in failures:
             print("  -", failure)
         return 1
-    print("\nOK: the footer stayed inside the window at every size/scale.")
+    print("\nOK: the footer stayed inside the window and every list row is visible at every size/scale.")
     return 0
 
 
