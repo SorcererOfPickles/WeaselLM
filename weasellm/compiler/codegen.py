@@ -34,6 +34,16 @@ import torch.nn.functional as F
 
 
 class RMSNorm(nn.Module):
+    #: fp16-only cap on ``rsqrt(mean(x^2) + eps)`` (== an ``eps`` floor of 1e-2).
+    #: Guard for the ``1/rms`` singularity of exactly-zero conditioning rows -- e.g. the
+    #: chunk-0 rows PHOTON's ``Unchunk`` produces from a zero previous-chunk vector --
+    #: in a dtype whose 65,504 ceiling cannot hold the resulting gain (rsqrt(0 + 1e-6)
+    #: == 1000, so an O(300) incoming gradient overflows to inf and poisons the run).
+    #: Intentionally a no-op for normal rows (RMS >~ 0.1 => gain < 10) and only reachable
+    #: in fp16; fp32/bf16 keep fp32's exponent range and take the unclamped path, so their
+    #: forward values, logits and gradients are bit-identical to before.
+    _FP16_MAX_GAIN = 10.0
+
     def __init__(self, dim: int, eps: float = 1e-6) -> None:
         super().__init__()
         self.eps = eps
@@ -42,7 +52,10 @@ class RMSNorm(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         xf = x.float()
         norm = xf.pow(2).mean(-1, keepdim=True)
-        return (xf * torch.rsqrt(norm + self.eps) * self.weight.float()).to(x.dtype)
+        gain = torch.rsqrt(norm + self.eps)
+        if x.dtype == torch.float16:
+            gain = gain.clamp(max=self._FP16_MAX_GAIN)
+        return (xf * gain * self.weight.float()).to(x.dtype)
 
 
 def _unit_rms(z: torch.Tensor) -> torch.Tensor:
@@ -625,8 +638,15 @@ class Unchunk(nn.Module):
 
     def forward(self, x: torch.Tensor, orig_len: int | None = None) -> torch.Tensor:
         bsz, seq_c, _ = x.shape
-        # Causal PHOTON conditioning: chunk g only sees previous chunk g-1 (no future-token leakage)
+        # Causal PHOTON conditioning: chunk g only sees previous chunk g-1 (no future-token leakage).
+        # The padded row is an exact-zero vector, and its normalised value is 0 either way
+        # (0 * rsqrt(0 + eps) == 0), so the forward pass is identical -- but letting that row
+        # through RMSNorm gives its backward a rsqrt(0 + 1e-6) == 1000 gain (measured 6.18 ->
+        # 6180), which fp16's 65,504 ceiling cannot hold.  Re-attaching an exact zero row after
+        # the norm removes that singular gradient path without changing a single forward value
+        # or any fp32/bf16 gradient (the padded row's gradient was dropped by F.pad anyway).
         x_cond = self.in_norm(F.pad(x[:, :-1, :], (0, 0, 1, 0)))
+        x_cond = torch.cat((torch.zeros_like(x_cond[:, :1]), x_cond[:, 1:]), dim=1)
         if self.method == "linear_split":
             y = self.proj(x_cond).view(bsz, seq_c, self.chunk_size, self.out_dim)
         else:
