@@ -1210,9 +1210,51 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if level == "L0" and state.active_graph not in ("diagram", "root"):
             state.active_graph = "root"
 
+    def _ensure_diagram_context_menu() -> None:
+        """Right-click menu for the drawlist views, styled exactly like the node editor's.
+
+        L0 overview and L2 used to have no right-click menu at all while L0 edit / L1 / L3
+        had one, which read as "different menu styles per level".
+        """
+        tag = "diagram_context_menu"
+        if dpg.does_item_exist(tag):
+            dpg.delete_item(tag)
+        tokens = get_tokens()
+        with dpg.window(tag=tag, popup=True, show=False, no_title_bar=True,
+                        no_resize=True, autosize=False, width=260):
+            dpg.add_menu_item(label="适配全图 (Fit All)", callback=lambda: _viewport_command("fit"))
+            dpg.add_menu_item(label="聚焦选中 (Frame Selected)", callback=lambda: _viewport_command("frame"))
+            dpg.add_menu_item(label="重置视图 (Reset View)", callback=lambda: _viewport_command("reset"))
+            dpg.add_separator()
+            dpg.add_menu_item(label="撤销 Undo", callback=lambda: _undo())
+            dpg.add_menu_item(label="重做 Redo", callback=lambda: _redo())
+            dpg.add_text(
+                "该层是总览视图：编辑请先进入编图模式" if not is_en()
+                else "overview: switch to Graph Edit to modify nodes",
+                color=tokens["border_l1_ctrl"],
+            )
+        try:
+            from weasellm.ui.theme import get_compact_panel_theme
+
+            dpg.bind_item_theme(tag, get_compact_panel_theme())
+        except Exception:  # noqa: BLE001
+            pass
+
+        def _open_diagram_ctx() -> None:
+            pos = dpg.get_mouse_pos(local=False)
+            if pos and dpg.does_item_exist(tag):
+                dpg.configure_item(tag, show=True, pos=[int(pos[0]), int(pos[1])])
+
+        if dpg.does_item_exist("diagram_ctx_handler_reg"):
+            dpg.delete_item("diagram_ctx_handler_reg")
+        with dpg.handler_registry(tag="diagram_ctx_handler_reg"):
+            dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right, callback=lambda: _open_diagram_ctx())
+
     def _render_active_view() -> None:
         _heal_stale_navigation()
         top_lvl, top_id = state.nav_stack[-1]
+        if _current_view_kind() == "diagram":
+            _ensure_diagram_context_menu()
         # P1: the L0 overview opens fitted + centred.  This is a one-shot absolute
         # camera per loaded graph (see ``_ensure_l0_default_camera``), applied before
         # the drawing is built so the very first frame is already centred.
@@ -1238,6 +1280,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     pan=(viewport.pan_x, viewport.pan_y),
                     view_size=view_size,
                     on_add_node=_add_node,
+                allowed_node_types=_node_types_for_level(state.nav_stack[-1][0]),
                     on_delete_selected=_delete_selected,
                     on_undo=_undo,
                     on_redo=_redo,
@@ -1268,6 +1311,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 pan=(viewport.pan_x, viewport.pan_y),
                 view_size=view_size,
                 on_add_node=_add_node,
+                allowed_node_types=_node_types_for_level(state.nav_stack[-1][0]),
                 on_delete_selected=_delete_selected,
                 on_undo=_undo,
                 on_redo=_redo,
@@ -1310,6 +1354,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 pan=(viewport.pan_x, viewport.pan_y),
                 view_size=view_size,
                 on_add_node=_add_node,
+                allowed_node_types=_node_types_for_level(state.nav_stack[-1][0]),
                 on_delete_selected=_delete_selected,
                 on_undo=_undo,
                 on_redo=_redo,

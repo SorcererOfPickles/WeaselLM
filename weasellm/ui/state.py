@@ -913,7 +913,16 @@ class AppState:
             if preview is not None:
                 return preview
             raise KeyError(f"L3 graph {key!r} is neither materialised nor derivable")
-        return self.blueprint.subgraphs[self.active_graph]
+        # ``active_graph`` carries a level prefix for L2 ("L2:block_2"); strip it and fall
+        # back instead of raising when the target no longer exists (a block deleted while
+        # the inspector was showing it used to crash the next frame).
+        graph_id = self.active_graph[3:] if self.active_graph.startswith("L2:") else self.active_graph
+        sg = self.blueprint.subgraphs.get(graph_id)
+        if sg is None:
+            self.last_log = f"当前图 {self.active_graph} 不存在，已回到模型总览"
+            self.active_graph = "root"
+            return self.blueprint.graph
+        return sg
 
     def add_node(self, node_type: NodeType, pos: tuple[float, float] = (320.0, 240.0)) -> str:
         if not self._is_l3_preview_active():

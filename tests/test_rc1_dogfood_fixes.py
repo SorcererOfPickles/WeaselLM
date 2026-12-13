@@ -542,3 +542,64 @@ def test_first_save_asks_for_a_folder_and_supports_save_as(tmp_path) -> None:
         assert saved.is_file()  # the original is left alone
     finally:
         dpg.destroy_context()
+
+
+def test_context_menu_only_offers_nodes_of_its_level() -> None:
+    """Right-click must offer only the current level's node types, and never ``MoD``.
+
+    Reported: L1 still listed Repeat/Chunk/Unchunk, and picking ``MoD`` raised a pydantic
+    ``ValidationError`` because ``MoD`` is a wrapper modifier, not an emittable node type.
+    """
+    import dearpygui.dearpygui as dpg
+
+    from weasellm.ui import app as ui_app
+    from weasellm.ui.state import AppState
+
+    dpg.create_context()
+    try:
+        state = AppState()
+        tags = ui_app.build_ui(state)
+        state.load_preset("llama")
+
+        def addable(tag: str) -> list[str]:
+            labels: list[str] = []
+            for child in dpg.get_item_children(tag, 1) or []:
+                if dpg.get_item_type(child).endswith("mvMenu"):
+                    labels += [dpg.get_item_configuration(i).get("label")
+                               for i in dpg.get_item_children(child, 1) or []]
+            return labels
+
+        state.l0_edit_mode = True
+        state.active_graph = "root"
+        tags["refresh_all"]()
+        l0 = addable("canvas_context_menu")
+        state.l0_edit_mode = False
+        state.dive_into("L1", "llama_block")
+        tags["refresh_all"]()
+        l1 = addable("canvas_context_menu")
+
+        assert "MoD" not in l0 and "MoD" not in l1
+        assert len(l0) == len(ui_app._node_types_for_level("L0"))
+        assert len(l1) == len(ui_app._node_types_for_level("L1"))
+        # L1 must not offer L0-only macro nodes
+        for banned in ("Repeat", "Chunk", "Unchunk", "TokenEmbedding"):
+            assert banned not in l1
+        # the menu width is fixed, so it cannot animate wide -> narrow on first open
+        assert dpg.get_item_configuration("canvas_context_menu").get("width") == 260
+    finally:
+        dpg.destroy_context()
+
+
+def test_active_graph_survives_a_deleted_block() -> None:
+    """``_active_graph_obj`` used to raise ``KeyError: 'L2:block_2'`` for L2 keys."""
+    from weasellm.ui.state import AppState
+
+    state = AppState()
+    state.load_preset("llama")
+    state.dive_into("L1", "llama_block")
+    state.dive_into("L2", "attn")
+    assert state.active_graph.startswith("L2:")
+    state.blueprint.subgraphs.clear()
+    graph = state._active_graph_obj()  # must not raise
+    assert graph is state.blueprint.graph
+    assert state.active_graph == "root"

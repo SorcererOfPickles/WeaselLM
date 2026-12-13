@@ -458,6 +458,7 @@ def render_node_canvas(
     pan: tuple[float, float] = (0.0, 0.0),
     view_size: tuple[float, float] | None = None,
     on_add_node: Callable[[NodeType], None] | None = None,
+    allowed_node_types: list[str] | None = None,
     on_delete_selected: Callable[[], None] | None = None,
     on_undo: Callable[[], None] | None = None,
     on_redo: Callable[[], None] | None = None,
@@ -742,18 +743,32 @@ def render_node_canvas(
     ctx_tag = "canvas_context_menu"
     _safe_delete(ctx_tag)
     is_l3 = graph_key.startswith("L3:")
-    with dpg.window(tag=ctx_tag, popup=True, show=False, no_title_bar=True, autosize=True):
+    # One allow-list for every level, supplied by app.py (`_node_types_for_level`), so the
+    # right-click menu can no longer offer nodes that this level cannot create -- including
+    # `MoD`, which is a wrapper modifier rather than an emittable node type and made
+    # NodeDef validation raise.
+    if allowed_node_types is not None:
+        addable = [nt for nt in allowed_node_types if nt in NODE_REGISTRY]
+    else:  # legacy callers: fall back to the registry categories
+        addable = [
+            nt for nt, spec in NODE_REGISTRY.items()
+            if (is_l3 and (spec.category.startswith("L3_") or nt == "Linear"))
+            or (not is_l3 and not spec.category.startswith("L3_") and nt != "MoD")
+        ]
+    # Explicit width: with `autosize=True` the popup animated from wide to narrow on its
+    # first frames, which looked like a glitch.
+    with dpg.window(tag=ctx_tag, popup=True, show=False, no_title_bar=True, no_resize=True, autosize=False, width=260):
         if on_add_node is not None:
             with dpg.menu(label="添加节点" if plain_mode else "Add Node"):
-                for nt, spec in NODE_REGISTRY.items():
-                    is_l3_only = spec.category.startswith("L3_")
-                    if (is_l3 and (is_l3_only or nt == "Linear")) or (not is_l3 and not is_l3_only):
-                        lbl = _PLAIN_NAMES.get(nt, nt) if plain_mode else nt
-                        dpg.add_menu_item(
-                            label=lbl,
-                            user_data=nt,
-                            callback=lambda s, a, u: (dpg.configure_item(ctx_tag, show=False), on_add_node(u)),
-                        )
+                if not addable:
+                    dpg.add_menu_item(label="本层无可用节点" if plain_mode else "no node available here", enabled=False)
+                for nt in addable:
+                    lbl = _PLAIN_NAMES.get(nt, nt) if plain_mode else nt
+                    dpg.add_menu_item(
+                        label=lbl,
+                        user_data=nt,
+                        callback=lambda s, a, u: (dpg.configure_item(ctx_tag, show=False), on_add_node(u)),
+                    )
         if on_delete_selected is not None:
             dpg.add_menu_item(
                 label="删除选中节点 (Delete)" if plain_mode else "Delete Selected (Del)",
@@ -787,6 +802,14 @@ def render_node_canvas(
                 label="重做" if plain_mode else "Redo",
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_redo()),
             )
+
+    try:
+        from weasellm.ui.theme import get_compact_panel_theme
+
+        if _item_alive(ctx_tag):
+            dpg.bind_item_theme(ctx_tag, get_compact_panel_theme())
+    except Exception:  # noqa: BLE001 - cosmetics must never break a frame
+        pass
 
     def _open_ctx() -> None:
         pos = dpg.get_mouse_pos(local=False)
