@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-13T03:12:47.295423+00:00",
-  "git_sha": "bcac55f033b1b49195a3dff8578366011a46e95e",
-  "duration_s": 26.5,
+  "generated_at": "2026-12-13T07:14:07.855132+00:00",
+  "git_sha": "241abc68fd014e77da6956a3ea4c6fa47e70fd81",
+  "duration_s": 26.8,
   "viewport": "1680x1000",
   "workflows": [
     {
@@ -69,17 +69,17 @@
         {
           "label": "File menu is reachable",
           "ok": true,
-          "evidence": "file menu labels=['新建空白模型', '打开工程 (.loom)…  [Ctrl+O]', '保存工程 (.loom) [Ctrl+S]', '导出当前画布图片 (PNG)']"
+          "evidence": "file menu labels=['新建空白模型', '打开工程 (.loom)…  [Ctrl+O]', '保存工程 (.loom) [Ctrl+S]', '另存为 (.loom)…  [Ctrl+Shift+S]', '导出当前画布图片 (PNG)', '导出代码到… / Export Code to…']"
         },
         {
           "label": "File menu offers Open Project (.loom)",
           "ok": true,
-          "evidence": "file menu labels=['新建空白模型', '打开工程 (.loom)…  [Ctrl+O]', '保存工程 (.loom) [Ctrl+S]', '导出当前画布图片 (PNG)']"
+          "evidence": "file menu labels=['新建空白模型', '打开工程 (.loom)…  [Ctrl+O]', '保存工程 (.loom) [Ctrl+S]', '另存为 (.loom)…  [Ctrl+Shift+S]', '导出当前画布图片 (PNG)', '导出代码到… / Export Code to…']"
         },
         {
           "label": "blank-project label is the shipped '新建空白模型'",
           "ok": true,
-          "evidence": "file.new='新建空白模型'; file menu labels=['新建空白模型', '打开工程 (.loom)…  [Ctrl+O]', '保存工程 (.loom) [Ctrl+S]', '导出当前画布图片 (PNG)']"
+          "evidence": "file.new='新建空白模型'; file menu labels=['新建空白模型', '打开工程 (.loom)…  [Ctrl+O]', '保存工程 (.loom) [Ctrl+S]', '另存为 (.loom)…  [Ctrl+Shift+S]', '导出当前画布图片 (PNG)', '导出代码到… / Export Code to…']"
         }
       ],
       "notes": [
@@ -253,7 +253,7 @@
         {
           "label": "blank -> new block -> Repeat -> connect exports successfully",
           "ok": true,
-          "evidence": "DRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\weasellm_exports"
         },
         {
           "label": "Repeat deleted",
@@ -529,12 +529,12 @@
         {
           "label": "head-override L3 conversion is offered (not silently disabled)",
           "ok": true,
-          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x00000173B8F4DF80>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
+          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x000001E73B3BC900>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
         },
         {
           "label": "head-override L3 export verifies (no reshape crash)",
           "ok": true,
-          "evidence": "last_dry_run_ok=True; log='DRY-RUN OK: logits shape=(2, 16, 32000)'"
+          "evidence": "last_dry_run_ok=True; log='[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\\n目录: C:\\\\Users\\\\Zian Xu\\\\weasellm_exports'"
         },
         {
           "label": "K/V projections use literal widths that match SDPA_Core",
@@ -584,7 +584,7 @@
         {
           "label": "convert button is enabled",
           "ok": true,
-          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x00000173B8F4E0C0>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
+          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x000001E73B44F420>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
         },
         {
           "label": "L3 graph is custom after conversion",
@@ -609,7 +609,7 @@
         {
           "label": "export after the L3 edit succeeded",
           "ok": true,
-          "evidence": "DRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\weasellm_exports"
         },
         {
           "label": "emitted model code changed",
@@ -789,7 +789,7 @@
         {
           "label": "MoD export verified",
           "ok": true,
-          "evidence": "DRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\weasellm_exports"
         },
         {
           "label": "emitted code contains the MoD wrapper",
@@ -843,7 +843,7 @@
         },
         {
           "layer": "Callback",
-          "action": "file-dialog callback on_loom_selected({'file_path_name': 'C:\\\\Users\\\\Zian Xu\\\\.weasellm\\\\projects\\\\untitled.loom'})"
+          "action": "file-dialog callback on_loom_selected({'file_path_name': 'C:\\\\Users\\\\ZIANXU~1\\\\AppData\\\\Local\\\\Temp\\\\weasellm_dogfood_save_165uzt_w\\\\dogfood_project.loom'})"
         }
       ],
       "screenshots": [
@@ -898,14 +898,19 @@
           "evidence": "redone=4"
         },
         {
+          "label": "first save opens the in-app panel",
+          "ok": true,
+          "evidence": "panel=True project_path=None"
+        },
+        {
           "label": "project file written",
           "ok": true,
-          "evidence": "project_path=C:\\Users\\Zian Xu\\.weasellm\\projects\\untitled.loom"
+          "evidence": "project_path=C:\\Users\\ZIANXU~1\\AppData\\Local\\Temp\\weasellm_dogfood_save_165uzt_w\\dogfood_project.loom"
         },
         {
           "label": "saved file is a .loom",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\.weasellm\\projects\\untitled.loom"
+          "evidence": "C:\\Users\\ZIANXU~1\\AppData\\Local\\Temp\\weasellm_dogfood_save_165uzt_w\\dogfood_project.loom"
         },
         {
           "label": "project is clean after save",
@@ -920,7 +925,7 @@
         {
           "label": "File menu offers Open Project",
           "ok": true,
-          "evidence": "['新建空白模型', '打开工程 (.loom)…  [Ctrl+O]', '保存工程 (.loom) [Ctrl+S]', '导出当前画布图片 (PNG)']"
+          "evidence": "['新建空白模型', '打开工程 (.loom)…  [Ctrl+O]', '保存工程 (.loom) [Ctrl+S]', '另存为 (.loom)…  [Ctrl+Shift+S]', '导出当前画布图片 (PNG)', '导出代码到… / Export Code to…']"
         },
         {
           "label": "restored blueprint_hash equals the saved one",
@@ -939,7 +944,7 @@
         }
       ],
       "notes": [
-        "Save has no file picker: with no project_path yet it silently writes C:\\Users\\Zian Xu\\.weasellm\\projects\\untitled.loom (a Save-As dialog does not exist)."
+        "Save has no file picker: with no project_path yet it silently writes C:\\Users\\ZIANXU~1\\AppData\\Local\\Temp\\weasellm_dogfood_save_165uzt_w\\dogfood_project.loom (a Save-As dialog does not exist)."
       ],
       "error": null
     },
@@ -1013,7 +1018,7 @@
         {
           "label": "wind tunnel finished",
           "ok": true,
-          "evidence": "log='[Smoke Test] seed=42 val_hash=d9c5adaae6c5f2c1\\nmod_routing_mode=ema_threshold mod_active_rate=0.5531\\nmod_routing_mode=N/A mod_active_rate=N/A\\n\\nModel | Body Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | - | 8.2581+-0.0000 | 3858.82 | 0.0 | 2059 | 256 | 0.12\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 5719 | 256 | 0.04'"
+          "evidence": "log='[Smoke Test] seed=42 val_hash=d9c5adaae6c5f2c1\\nmod_routing_mode=ema_threshold mod_active_rate=0.5531\\nmod_routing_mode=N/A mod_active_rate=N/A\\n\\nModel | Body Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | 16,259,056 | 8.2581+-0.0000 | 3858.82 | 0.0 | 4799 | 256 | 0.05\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 5682 | 256 | 0.05'"
         },
         {
           "label": "wind tunnel produced loss points",
@@ -1033,22 +1038,22 @@
         {
           "label": "val_ppl produced for both models",
           "ok": true,
-          "evidence": "run output tail='080 | 6.4833+-0.0000 | 654.15 | 0.0 | 5719 | 256 | 0.04\\n[Smoke Test] seed=42 val_hash=d9c5adaae6c5f2c1\\nmod_routing_mode=ema_threshold mod_active_rate=0.5531\\nmod_routing_mode=N/A mod_active_rate=N/A\\n\\nModel | Body Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | - | 8.2581+-0.0000 | 3858.82 | 0.0 | 2059 | 256 | 0.12\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 5719 | 256 | 0.04'; record keys=['final', 'loss', 'model', 'seed', 'step', 'tokens', 'train_aux_loss', 'train_ce_loss', 'train_total_loss', 'val_loss', 'val_ppl']"
+          "evidence": "run output tail='833+-0.0000 | 654.15 | 0.0 | 5682 | 256 | 0.05\\n[Smoke Test] seed=42 val_hash=d9c5adaae6c5f2c1\\nmod_routing_mode=ema_threshold mod_active_rate=0.5531\\nmod_routing_mode=N/A mod_active_rate=N/A\\n\\nModel | Body Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | 16,259,056 | 8.2581+-0.0000 | 3858.82 | 0.0 | 4799 | 256 | 0.05\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 5682 | 256 | 0.05'; record keys=['device', 'dtype', 'event', 'mode', 'models', 'seeds', 'vocab_size']"
         },
         {
           "label": "per-step JSONL carries the training loss",
           "ok": true,
-          "evidence": "records=4 keys=['loss', 'model', 'seed', 'step', 'tokens', 'train_aux_loss', 'train_ce_loss', 'train_total_loss']"
+          "evidence": "records=5 step_records=4 keys=['loss', 'model', 'seed', 'step', 'tokens', 'train_aux_loss', 'train_ce_loss', 'train_total_loss']"
         },
         {
           "label": "JSONL carries measured validation metrics (one final record per run)",
           "ok": true,
-          "evidence": "val_records=2 keys=['final', 'loss', 'model', 'seed', 'step', 'tokens', 'train_aux_loss', 'train_ce_loss', 'train_total_loss', 'val_loss', 'val_ppl']"
+          "evidence": "val_records=2 keys=['device', 'dtype', 'event', 'mode', 'models', 'seeds', 'vocab_size']"
         },
         {
           "label": "wind tunnel reported a measured MoD activation rate",
           "ok": true,
-          "evidence": "run output tail='s (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | - | 8.2581+-0.0000 | 3858.82 | 0.0 | 2059 | 256 | 0.12\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 5719 | 256 | 0.04'"
+          "evidence": "run output tail='std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | 16,259,056 | 8.2581+-0.0000 | 3858.82 | 0.0 | 4799 | 256 | 0.05\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 5682 | 256 | 0.05'"
         },
         {
           "label": "state.mod_actual_rate captured the measured rate",
@@ -1068,12 +1073,12 @@
         {
           "label": "non-synthetic run really used the local corpus",
           "ok": true,
-          "evidence": "log='odel | Body Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | - | 8.2581+-0.0000 | 3858.82 | 0.0 | 2059 | 256 | 0.12\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 5719 | 256 | 0.04'"
+          "evidence": "log='dy Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | 16,259,056 | 8.2581+-0.0000 | 3858.82 | 0.0 | 4799 | 256 | 0.05\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 5682 | 256 | 0.05'"
         },
         {
           "label": "export action verified the model",
           "ok": true,
-          "evidence": "DRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\weasellm_exports"
         },
         {
           "label": "bundle contains full_model/model.py",
@@ -1108,7 +1113,7 @@
         {
           "label": "exported bench.py --dry-run passes",
           "ok": true,
-          "evidence": "rc=0 out='bench.py --dry-run OK on cpu: loss=8.4175\\n'"
+          "evidence": "rc=0 out='bench.py --dry-run OK on cpu: loss=8.5142\\n'"
         }
       ],
       "notes": [
@@ -1125,6 +1130,6 @@
     "manifest": null,
     "loom": null
   },
-  "bench_dry_run": "bench.py --dry-run OK on cpu: loss=8.4175",
+  "bench_dry_run": "bench.py --dry-run OK on cpu: loss=8.5142",
   "failed": []
 }

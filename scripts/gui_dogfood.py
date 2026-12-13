@@ -1507,7 +1507,22 @@ def wf7_undo_save_reload(gui: Gui, rec: Recording) -> None:
     save_item = gui.find(label=t("file.save"), parent="menu_file", kinds=(MENU_ITEM,))
     if save_item is None:
         raise AssertionError(f"Save menu item missing: {gui.find_all_labels('menu_file')}")
+    # Since RC1 the first Save opens the in-app panel; drive the same callback the
+    # panel's Save button uses, and assert the panel appeared (no silent write).
     gui.fire(save_item, rec=rec, describe="File menu -> 保存工程 (.loom)")
+    rec.check(
+        "first save opens the in-app panel",
+        dpg.does_item_exist("file_panel") and st.project_path is None,
+        f"panel={dpg.does_item_exist('file_panel')} project_path={st.project_path}",
+    )
+    if dpg.does_item_exist("file_panel"):
+        dpg.delete_item("file_panel")
+    import tempfile as _tempfile
+    _save_dir = Path(_tempfile.mkdtemp(prefix="weasellm_dogfood_save_"))
+    _save_cb = (gui.tags or {}).get("save_to_path")
+    if _save_cb is not None:
+        _save_cb(_save_dir / "dogfood_project")
+    gui.frame(1)
     gui.frame(1)
     loom = st.project_path
     rec.check("project file written", loom is not None and Path(loom).exists(), f"project_path={loom}")
@@ -1618,10 +1633,12 @@ def wf8_analysis_windtunnel_export(gui: Gui, rec: Recording, corpus: Path) -> di
         and any("loss" in r for r in records),
         f"run output tail={run_output[-500:]!r}; record keys={sorted(records[-1])}",
     )
+    step_records = [r for r in records if r.get("event") != "summary"]
     rec.check(
         "per-step JSONL carries the training loss",
-        all("loss" in r for r in records) and len(records) >= 2,
-        f"records={len(records)} keys={sorted(records[0]) if records else []}",
+        len(step_records) >= 2 and all("loss" in r for r in step_records),
+        f"records={len(records)} step_records={len(step_records)} "
+        f"keys={sorted(step_records[0]) if step_records else []}",
     )
     val_records = [r for r in records if "val_loss" in r and "val_ppl" in r]
     rec.check(

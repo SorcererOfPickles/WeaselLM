@@ -1,6 +1,6 @@
 # GUI dogfood raw results
 
-git: `bcac55f033b1b49195a3dff8578366011a46e95e`  |  duration: 26.5s
+git: `241abc68fd014e77da6956a3ea4c6fa47e70fd81`  |  duration: 26.8s
 
 ## 1. Blank project -> L0 Graph Edit — **PASS**
 layers: Callback
@@ -121,6 +121,7 @@ layers: Callback
 - [PASS] undo count matches the four edits
 - [PASS] redo restored every edit
 - [PASS] redo count matches
+- [PASS] first save opens the in-app panel
 - [PASS] project file written
 - [PASS] saved file is a .loom
 - [PASS] project is clean after save
