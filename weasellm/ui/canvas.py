@@ -45,6 +45,13 @@ _LIVE_CANVAS_SIZE: tuple[float, float] = (0.0, 0.0)
 _LIVE_VIEW_SIZE: tuple[float, float] = (0.0, 0.0)
 _LIVE_DIVE_TARGETS: dict[str, str] = {}
 _LIVE_JUMP: Callable[[str], None] | None = None
+#: widget position we drew each node at, and the placement used at that moment.
+#: A node counts as dragged only when its widget moved away from this baseline.
+_LIVE_DRAWN_POS: dict[str, tuple[float, float]] = {}
+#: pinned position of the synthetic terminal node, per graph (so adding nodes does
+#: not push it around).
+_LIVE_PORT_POS: dict[tuple[str, str], tuple[float, float]] = {}
+_LIVE_DRAWN_PLACEMENT: CanvasPlacement | None = None
 
 #: A second click on the same already-selected node within this window dives in.
 DIVE_DOUBLE_CLICK_WINDOW = 0.45
@@ -193,7 +200,6 @@ def sync_node_positions(blueprint: ArchBlueprint) -> None:
         return
     nodes, _edges = _graph_nodes(blueprint, _LIVE_GRAPH_KEY)
     node_map = {n.id: n for n in nodes}
-    rendered = graph_layout_positions(blueprint, _LIVE_GRAPH_KEY)
     for nid, (tag, _zoom) in list(_LIVE_NODE_TAGS.items()):
         node = node_map.get(nid)
         if node is None or not dpg.does_item_exist(tag):
@@ -204,11 +210,20 @@ def sync_node_positions(blueprint: ArchBlueprint) -> None:
             continue
         if not pos:
             continue
-        expected_x, expected_y = _LIVE_PLACEMENT.place(rendered.get(nid, node.position))
-        if abs(float(pos[0]) - expected_x) <= 0.75 and abs(float(pos[1]) - expected_y) <= 0.75:
-            continue  # not dragged: pixel snapping only, keep the exact graph coordinates
-        graph_x, graph_y = _LIVE_PLACEMENT.unplace(pos)
+        # Compare against the spot *we* drew the node at, not against a recomputed
+        # expectation: the expectation moves whenever the camera or the graph content
+        # changes, which made panning / adding a node look like a drag and rewrote the
+        # author's coordinates (nodes snapped back, output nodes jumped).
+        baseline = _LIVE_DRAWN_POS.get(nid)
+        if baseline is None:
+            _LIVE_DRAWN_POS[nid] = (float(pos[0]), float(pos[1]))
+            continue
+        if abs(float(pos[0]) - baseline[0]) <= 0.75 and abs(float(pos[1]) - baseline[1]) <= 0.75:
+            continue  # untouched since we drew it: keep the exact graph coordinates
+        placement = _LIVE_DRAWN_PLACEMENT or _LIVE_PLACEMENT
+        graph_x, graph_y = placement.unplace(pos)
         node.position = (round(graph_x, 1), round(graph_y, 1))
+        _LIVE_DRAWN_POS[nid] = (float(pos[0]), float(pos[1]))
 
 
 def get_selected_node_ids() -> list[str]:
@@ -235,6 +250,7 @@ def clear_live_canvas() -> None:
     _LIVE_PLACEMENT = None
     _LIVE_CANVAS_SIZE = (0.0, 0.0)
     _LIVE_NODE_TAGS.clear()
+    _LIVE_DRAWN_POS.clear()
     _LIVE_TAG_TO_NODE_ID.clear()
     _LIVE_PORT_TAGS.clear()
     _LIVE_DIVE_TARGETS.clear()
@@ -311,14 +327,16 @@ def _canvas_geometry(
 
 
 def graph_layout_positions(blueprint: ArchBlueprint, graph_key: str) -> dict[str, tuple[float, float]]:
-    """Graph-space position used to render each node (macro root graphs use a tidy row)."""
+    """Graph-space position used to render each node.
+
+    Always the author's stored ``node.position``.  This used to fall back to a computed
+    tidy row whenever the graph had five nodes or fewer, which silently discarded every
+    drag the user made in a small graph (the "nodes spring back" report).
+    """
     nodes, _edges = _graph_nodes(blueprint, graph_key)
     positions: dict[str, tuple[float, float]] = {}
-    for idx, node in enumerate(nodes):
-        if graph_key == "root" and len(nodes) <= 5:
-            positions[node.id] = (float(200 + idx * 210), 180.0)
-        else:
-            positions[node.id] = (float(node.position[0]), float(node.position[1]))
+    for node in nodes:
+        positions[node.id] = (float(node.position[0]), float(node.position[1]))
     return positions
 
 
@@ -330,15 +348,15 @@ def graph_port_positions(
     """Graph-space positions of the synthetic input/output port nodes."""
     in_y = 200.0 if graph_key.startswith("L3:") else 185.0
     in_pos = (12.0, in_y)
-    nodes, _edges = _graph_nodes(blueprint, graph_key)
+    # The terminal node is placed once per graph and then pinned: deriving it from the
+    # current node count / max x made it jump right every time a node was added.
+    cached = _LIVE_PORT_POS.get((graph_key, "out"))
+    if cached is not None:
+        return in_pos, cached
     max_x = max((p[0] for p in positions.values()), default=550.0)
-    if graph_key == "root" and len(nodes) <= 5:
-        out_x = 200 + len(nodes) * 210
-    elif graph_key.startswith("L3:"):
-        out_x = int(max_x + 150)
-    else:
-        out_x = int(max_x + 125)
+    out_x = int(max_x + (150 if graph_key.startswith("L3:") else 125))
     out_pos = (float(out_x), in_y)
+    _LIVE_PORT_POS[(graph_key, "out")] = out_pos
     return in_pos, out_pos
 
 
@@ -593,6 +611,8 @@ def render_node_canvas(
         else:
             in_label = "输入 (INPUT)"
         with dpg.node(label=in_label, pos=_screen(in_pos)) as in_tag:
+            _LIVE_DRAWN_POS[f"__in__:{graph_key}"] = tuple(_screen(in_pos))
+            _LIVE_DRAWN_PLACEMENT = _LIVE_PLACEMENT
             _LIVE_PORT_TAGS["__in__"] = in_tag
             for p in in_ports:
                 shp = "" if plain_mode else out_shape_by_port.get(f"in:{p}", "")
@@ -641,6 +661,8 @@ def render_node_canvas(
             is_shared_weight = isinstance(wb, dict) and wb.get("mode", "unique") != "unique"
 
             with dpg.node(label=label, pos=_screen((nx, ny))) as nid_tag:
+                _LIVE_DRAWN_POS[node.id] = tuple(_screen((nx, ny)))
+                _LIVE_DRAWN_PLACEMENT = _LIVE_PLACEMENT
                 _LIVE_NODE_TAGS[node.id] = (nid_tag, viewport.zoom)
                 _LIVE_TAG_TO_NODE_ID[nid_tag] = node.id
                 _safe_bind_theme(nid_tag, get_node_theme(node.type, shared_weight=is_shared_weight))
@@ -722,6 +744,8 @@ def render_node_canvas(
         else:
             out_label = "输出 (OUTPUT)"
         with dpg.node(label=out_label, pos=_screen(out_pos)) as out_tag:
+            _LIVE_DRAWN_POS[f"__out__:{graph_key}"] = tuple(_screen(out_pos))
+            _LIVE_DRAWN_PLACEMENT = _LIVE_PLACEMENT
             _LIVE_PORT_TAGS["__out__"] = out_tag
             for p in out_ports:
                 txt = '预测: "蓝色的"' if (plain_mode and graph_key == "root") else _plain_port(p, plain_mode)

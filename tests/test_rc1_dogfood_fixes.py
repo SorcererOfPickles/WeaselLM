@@ -603,3 +603,62 @@ def test_active_graph_survives_a_deleted_block() -> None:
     graph = state._active_graph_obj()  # must not raise
     assert graph is state.blueprint.graph
     assert state.active_graph == "root"
+
+
+def test_dragged_node_position_survives_pan_add_and_fit() -> None:
+    """A dragged node must keep its coordinates through pan / zoom / add / Fit All.
+
+    Reported: dragged nodes sprang back when the canvas was panned or a node was created,
+    and the terminal node jumped right on every add.  Causes: (a) small graphs were laid
+    out by index instead of using stored positions, (b) the drag write-back compared the
+    widget against a *recomputed* expectation, so any camera change looked like a drag,
+    (c) the synthetic output node was derived from the node count.
+
+    No frame loop here: DearPyGui aborts when `render_dearpygui_frame` runs without a
+    configured viewport, and the code under test does not need one.
+    """
+    import dearpygui.dearpygui as dpg
+
+    from weasellm.ui import app as ui_app
+    from weasellm.ui import canvas as canvas_mod
+    from weasellm.ui.state import AppState
+
+    dpg.create_context()
+    try:
+        state = AppState()
+        tags = ui_app.build_ui(state)
+        state.load_preset("llama")
+        state.l0_edit_mode = True
+        state.active_graph = "root"
+        tags["refresh_all"]()
+
+        node = state.blueprint.graph.nodes[1]
+        tag = canvas_mod._LIVE_NODE_TAGS[node.id][0]
+        x, y = dpg.get_item_pos(tag)
+        dpg.set_item_pos(tag, [x + 120, y + 60])
+
+        # graph_layout_positions must honour stored coordinates (no index-based layout)
+        layout = canvas_mod.graph_layout_positions(state.blueprint, "root")
+        assert layout[node.id] == (float(node.position[0]), float(node.position[1]))
+
+        tags["refresh_all"]()
+        dragged = node.position
+        assert dragged != (240.0, 220.0)
+
+        out_before = canvas_mod.graph_port_positions(
+            state.blueprint, "root", canvas_mod.graph_layout_positions(state.blueprint, "root")
+        )[1]
+
+        tags["pan_by"](80, 40)
+        tags["apply_zoom"](1.3)
+        state.add_node("RMSNorm")
+        tags["refresh_all"]()
+        tags["fit_all"]()
+
+        assert node.position == dragged
+        out_after = canvas_mod.graph_port_positions(
+            state.blueprint, "root", canvas_mod.graph_layout_positions(state.blueprint, "root")
+        )[1]
+        assert out_after == out_before  # terminal node pinned
+    finally:
+        dpg.destroy_context()

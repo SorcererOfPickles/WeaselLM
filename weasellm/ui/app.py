@@ -787,8 +787,22 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         view_w, view_h = _canvas_view_size()
         return clamp_pan_to_bounds(viewport, bounds, view_w, view_h)
 
+    def _sync_positions_now() -> None:
+        """Persist node drags while the current placement still matches the screen.
+
+        Every camera command has to call this *first*: ``sync_node_positions`` compares the
+        widget position against the placement it used when the node was drawn.  Changing
+        pan/zoom first made that comparison look like a drag, so panning the canvas rewrote
+        the graph coordinates and the nodes snapped back to their old spots.
+        """
+        try:
+            sync_node_positions(state.blueprint if not state.active_graph.startswith("L3:") else state.view_blueprint())
+        except Exception:  # noqa: BLE001 - a broken canvas must not break the camera
+            pass
+
     def _apply_zoom(new_zoom: float, anchor: tuple[float, float] | None = None) -> None:
         """Zoom around ``anchor`` so the graph point under the cursor stays fixed."""
+        _sync_positions_now()
         point = anchor if anchor is not None else _canvas_anchor()
         if _current_view_kind() == "graph":
             # The node editor may zoom out further than a diagram, but never far
@@ -826,6 +840,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _pan_by(dx: float, dy: float) -> None:
         """Pan the view by a screen-space drag delta at *every* level."""
+        _sync_positions_now()
         if _current_view_kind() == "graph":
             state.set_viewport(_clamp_node_editor_pan(state.viewport().panned_by(dx, dy)))
             zoom_state["dirty"] = True
@@ -1035,6 +1050,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _fit_all() -> None:
         """Fit every node, container, channel and label into the visible canvas."""
+        _sync_positions_now()
         view_w, view_h = _canvas_view_size()
         kind = _current_view_kind()
         if kind == "graph":
@@ -1093,6 +1109,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         installed once as an absolute ``(zoom, pan)`` - it is never derived from the
         current zoom and never resizes a panel.
         """
+        _sync_positions_now()
         kind = _current_view_kind()
         view_w, view_h = _canvas_view_size()
         if kind == "diagram":
@@ -1157,6 +1174,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _reset_view() -> None:
         """Absolute 100% camera + centred scroll (never accumulates)."""
+        _sync_positions_now()
         kind = _current_view_kind()
         if kind == "diagram":
             _install_camera("reset", Viewport(), graph_bounds=_diagram_design_bounds())
@@ -2188,6 +2206,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.focus_item("tab_search_input")
 
     def _delete_selected() -> None:
+        _sync_positions_now()
         if state.nav_stack[-1][0] == "L0" and not state.l0_edit_mode:
             return
         ids = get_selected_node_ids()
@@ -2284,16 +2303,19 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         zoom_state["refresh_all"] = True
 
     def _undo() -> None:
+        _sync_positions_now()
         if state.undo():
             _refresh_all()
             dpg.set_value("log_text", state.last_log)
 
     def _redo() -> None:
+        _sync_positions_now()
         if state.redo():
             _refresh_all()
             dpg.set_value("log_text", state.last_log)
 
     def _add_node(node_type: NodeType) -> None:
+        _sync_positions_now()
         spec = NODE_REGISTRY[node_type]
         top_lvl = state.nav_stack[-1][0]
         if top_lvl == "L0":
