@@ -8,10 +8,13 @@ from dataclasses import dataclass, field
 from weasellm.compiler.dag import CompiledDAG
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.registry.nodes import (
+    EMBEDDING_ROLE,
     NODE_REGISTRY,
+    ModelSemantics,
     ParamIdentity,
     ResourceContext,
     StatValue,
+    derive_model_semantics,
     l3_migration_hint,
     l3_scope_owners,
     parse_wrangle_init_params,
@@ -346,6 +349,7 @@ def _infer_graph(
     seen_binding_keys: set[str] | None = None,
     emitted_diag_keys: set[str] | None = None,
     binding_scope: str = "root",
+    semantics: ModelSemantics | None = None,
 ) -> dict[str, TensorShape]:
     if param_registry is None:
         param_registry = {}
@@ -374,7 +378,11 @@ def _infer_graph(
     eff_flops_mult = flops_mult if flops_mult > 1.0 else float(multiplier)
     seq_len = blueprint.global_config.max_seq_len
     vocab_size = blueprint.global_config.vocab_size
-    has_embed = any(n.type == "TokenEmbedding" for n in blueprint.graph.nodes)
+    has_embed = (
+        bool(semantics.embedding)
+        if semantics is not None
+        else any(n.type == "TokenEmbedding" for n in blueprint.graph.nodes)
+    )
     # Codegen wraps every SwiGLU of a subgraph reached by a ffn_only MoD Repeat in
     # MoDWrapper; mirror that here so the router parameters are counted.
     ffn_mod_cap = 1.0
@@ -399,6 +407,9 @@ def _infer_graph(
         node = node_map[nid]
         p = node.params
         out_shapes: dict[str, TensorShape] = {}
+        # Canonical role of this node (derived from graph topology by ModelSemantics),
+        # so the ledger's embed/head vs body split follows semantics, not node names.
+        node_role = semantics.role_of(nid, subgraph_id) if semantics is not None else None
         # Param totals before this node: an L3 takeover rolls the native module's
         # contribution back and counts the materialized graph instead.
         params_before = (
@@ -454,9 +465,14 @@ def _infer_graph(
             if node.type == "TokenEmbedding":
                 dim_e = int(eff_p.get("dim", blueprint.global_config.d_model))
                 v_size_e = int(eff_p.get("vocab_size", vocab_size))
-                param_registry["embed"] = ParamIdentity(param_id="embed", shape=(v_size_e, dim_e))
-                param_registry[nid] = ParamIdentity(param_id=nid, shape=(v_size_e, dim_e))
-                seen_param_ids.add("embed")
+                # Role-tagged identity: MTP tie detection finds the output embedding by
+                # role, so renaming `embed` -> `zz1` cannot make the tied heads look
+                # untied (the old code registered the literal key "embed").
+                param_registry[nid] = ParamIdentity(
+                    param_id=nid,
+                    shape=(v_size_e, dim_e),
+                    role=node_role or EMBEDDING_ROLE,
+                )
                 seen_param_ids.add(nid)
 
             if node.type == "Add":
@@ -516,6 +532,7 @@ def _infer_graph(
                 n_kv_heads=blueprint.global_config.n_kv_heads,
                 param_registry=param_registry,
                 seen_param_ids=seen_param_ids,
+                param_role=node_role,
             )
             if spec.validate_config is not None:
                 for diag in spec.validate_config(nid, eff_p, subgraph_id):
@@ -547,6 +564,7 @@ def _infer_graph(
                             n_kv_heads=ctx.n_kv_heads,
                             param_registry=ctx.param_registry,
                             seen_param_ids=ctx.seen_param_ids,
+                            param_role=ctx.param_role,
                         )
                     if (
                         not skip_count
@@ -867,6 +885,7 @@ def _infer_graph(
                     seen_binding_keys=seen_binding_keys,
                     emitted_diag_keys=emitted_diag_keys,
                     binding_scope=f"{binding_scope}/{nid}" if binding_scope else nid,
+                    semantics=semantics,
                 )
                 out_shapes.update(sg_out)
 
@@ -1107,6 +1126,9 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
     param_registry: dict[str, ParamIdentity] = {}
     seen_param_ids: set[str] = set()
     binding_plan = resolve_weight_bindings(blueprint)
+    semantics = derive_model_semantics(
+        blueprint, binding_plan=binding_plan, total_layers=dag.total_residual_layers
+    )
     diagnostics.extend(binding_plan.diagnostics)
     diagnostics.extend(_duplicate_input_edge_diagnostics(blueprint))
     seen_binding_keys: set[str] = set()
@@ -1127,6 +1149,7 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
         binding_plan=binding_plan,
         seen_binding_keys=seen_binding_keys,
         emitted_diag_keys=emitted_diag_keys,
+        semantics=semantics,
     )
 
     ledger.total_params = ledger.body_params + ledger.embed_head_params

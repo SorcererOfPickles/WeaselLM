@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field
-from typing import Any, Callable, Literal
+from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from weasellm.schema import (
     ArchBlueprint,
@@ -16,15 +16,24 @@ from weasellm.schema import (
     TensorShape,
 )
 
+if TYPE_CHECKING:  # pragma: no cover - typing only (weight_binding imports schema only)
+    from weasellm.compiler.weight_binding import WeightBindingPlan
+
 
 @dataclass(frozen=True)
 class ParamIdentity:
-    """Identity and shape metadata for a registered parameter tensor."""
+    """Identity and shape metadata for a registered parameter tensor.
+
+    ``role`` is the canonical semantic role (see :class:`ModelSemantics`); it lets
+    accounting handlers classify a tensor by *meaning* instead of by the node id a
+    user happened to type (``embed`` today, ``zz1`` after a rename).
+    """
 
     param_id: str
     shape: tuple[int, ...]
     dtype: str = "fp16"
     tied_to: str | None = None
+    role: str | None = None
 
 
 @dataclass(frozen=True)
@@ -43,6 +52,300 @@ class ResourceContext:
     n_kv_heads: int = 1
     param_registry: dict[str, ParamIdentity] = field(default_factory=dict)
     seen_param_ids: set[str] = field(default_factory=set)
+    #: Canonical role of the node currently being accounted (``embedding`` / ``head`` /
+    #: ``body`` / ``extra_head``).  ``None`` keeps the pre-RC2 shape heuristic available
+    #: for direct handler unit tests that build a bare ``ResourceContext``.
+    param_role: str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Canonical model semantics: derive roles structurally, never from node names
+# ---------------------------------------------------------------------------
+
+EMBEDDING_ROLE = "embedding"
+HEAD_ROLE = "head"
+BODY_ROLE = "body"
+EXTRA_HEAD_ROLE = "extra_head"
+PARAM_CLASSIFICATION_ROLES = (EMBEDDING_ROLE, HEAD_ROLE, BODY_ROLE, EXTRA_HEAD_ROLE)
+
+#: Node types that act as an output projection when they terminate a graph.
+_OUTPUT_PROJECTION_TYPES = frozenset({"Linear", "MTP", "TokenEmbedding"})
+#: Node types that act as a (final) normalisation between the stack and the head.
+_NORM_NODE_TYPES = frozenset({"RMSNorm", "Norm"})
+
+
+@dataclass(frozen=True)
+class ModelSemantics:
+    """Canonical, name-free roles derived from a Blueprint + Node Registry.
+
+    Every generated artifact (``model.py``, ``config.json``, ``train_example.py``,
+    ``bench.py``, ``baseline_spec.json``) is produced from this object, so downstream
+    scripts never hard-code ``embed`` / ``lm_head`` / ``layers`` / ``final_norm``.
+
+    ``param_roles`` maps a *root-graph* node id to one of
+    :data:`PARAM_CLASSIFICATION_ROLES`; ``subgraph_param_roles`` does the same per
+    subgraph.  The tuples ``embedding``/``head``/``layers``/``final_norm``/
+    ``extra_heads`` are the canonical structural roles.
+    """
+
+    embedding: tuple[str, ...] = ()
+    head: tuple[str, ...] = ()
+    layers: tuple[str, ...] = ()
+    final_norm: tuple[str, ...] = ()
+    extra_heads: tuple[str, ...] = ()
+    n_layers: int = 1
+    vocab_size: int = 0
+    d_model: int = 0
+    tied: bool = False
+    tie_map: dict[str, str] = field(default_factory=dict)
+    param_roles: dict[str, str] = field(default_factory=dict)
+    subgraph_param_roles: dict[str, dict[str, str]] = field(default_factory=dict)
+    shared_groups: list[list[str]] = field(default_factory=list)
+
+    def role_of(self, node_id: str, subgraph_id: str | None = None) -> str:
+        """Canonical parameter role of one node (defaults to ``body``)."""
+        if subgraph_id is None:
+            return self.param_roles.get(node_id, BODY_ROLE)
+        return self.subgraph_param_roles.get(subgraph_id, {}).get(node_id, BODY_ROLE)
+
+    def to_public_dict(self) -> dict[str, Any]:
+        """JSON/Python-literal friendly payload emitted into generated artifacts."""
+        return {
+            "embedding": list(self.embedding),
+            "head": list(self.head),
+            "layers": list(self.layers),
+            "final_norm": list(self.final_norm),
+            "extra_heads": list(self.extra_heads),
+            "n_layers": int(self.n_layers),
+            "vocab_size": int(self.vocab_size),
+            "d_model": int(self.d_model),
+            "tied": bool(self.tied),
+            "tie_map": dict(self.tie_map),
+            "param_roles": dict(self.param_roles),
+            "subgraph_param_roles": {
+                sg_id: dict(roles) for sg_id, roles in self.subgraph_param_roles.items()
+            },
+            "shared_groups": [list(group) for group in self.shared_groups],
+        }
+
+
+def _producers_of(edges: list[Any], node_id: str) -> list[str]:
+    """Node ids feeding ``node_id`` (graph inputs are not nodes and are skipped)."""
+    out: list[str] = []
+    for edge in edges:
+        src = edge.source.split(":", 1)[0]
+        if edge.target.split(":", 1)[0] == node_id and src != "in" and src not in out:
+            out.append(src)
+    return out
+
+
+def _trace_output_projection(
+    start: str,
+    node_map: dict[str, NodeDef],
+    edges: list[Any],
+) -> str | None:
+    """Nearest parameterised projection on the path from ``start`` to a graph output.
+
+    Walks upstream through structural ops (Norm/Add/Reshape/...) and stops at a
+    ``Repeat`` boundary: a module inside the repeated stack is not the graph's output
+    head.  This is what makes the head role independent of the node's id.
+    """
+    frontier = [start]
+    visited: set[str] = set()
+    while frontier:
+        nid = frontier.pop(0)
+        if nid in visited or nid not in node_map:
+            continue
+        visited.add(nid)
+        node = node_map[nid]
+        if node.type in _OUTPUT_PROJECTION_TYPES:
+            return nid
+        if node.type == "Repeat":
+            continue
+        frontier.extend(_producers_of(edges, nid))
+    return None
+
+
+def _final_norms(
+    head_ids: tuple[str, ...],
+    node_map: dict[str, NodeDef],
+    edges: list[Any],
+) -> tuple[str, ...]:
+    """Nearest norm node(s) between the residual stack and the output head."""
+    found: list[str] = []
+    for head_id in head_ids:
+        frontier = _producers_of(edges, head_id)
+        visited: set[str] = set()
+        while frontier:
+            nid = frontier.pop(0)
+            if nid in visited:
+                continue
+            visited.add(nid)
+            node = node_map.get(nid)
+            if node is None or node.type == "Repeat":
+                # The repeated stack is a module boundary: a norm inside it is the
+                # block's pre-norm, not the model's final norm.
+                continue
+            if node.type in _NORM_NODE_TYPES:
+                if nid not in found:
+                    found.append(nid)
+                break
+            frontier.extend(_producers_of(edges, nid))
+    return tuple(found)
+
+
+def _roles_for_graph(
+    nodes: list[NodeDef],
+    edges: list[Any],
+) -> tuple[
+    dict[str, str],
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+    tuple[str, ...],
+]:
+    """Derive (param_roles, embedding, head, final_norm, extra_heads) for one graph."""
+    node_map = {n.id: n for n in nodes}
+    embedding = tuple(n.id for n in nodes if n.type == "TokenEmbedding")
+    extra_heads = tuple(n.id for n in nodes if n.type == "MTP")
+
+    output_producers: list[str] = []
+    for edge in edges:
+        if not edge.target.startswith("out:"):
+            continue
+        src = edge.source.split(":", 1)[0]
+        if src in node_map and src not in output_producers:
+            output_producers.append(src)
+
+    head: list[str] = []
+    for producer in output_producers:
+        projection = _trace_output_projection(producer, node_map, edges)
+        if projection is not None and projection in embedding:
+            # A tied model can emit logits straight from the embedding: that node keeps
+            # its embedding role (it is one tensor doing both jobs).
+            continue
+        if projection is not None and projection in extra_heads:
+            # MTP-style auxiliary heads are classified as ``extra_head``, not ``head``.
+            continue
+        if projection is not None and projection not in head:
+            head.append(projection)
+    # A tied Linear is an output head even when another node terminates the graph
+    # (e.g. an explicit transpose/reshape after it).
+    for node in nodes:
+        if (
+            node.type == "Linear"
+            and bool(node.params.get("tie_weights", False))
+            and node.id not in head
+            and node.id not in embedding
+        ):
+            head.append(node.id)
+
+    roles = {n.id: BODY_ROLE for n in nodes}
+    for nid in embedding:
+        roles[nid] = EMBEDDING_ROLE
+    for nid in head:
+        roles[nid] = HEAD_ROLE
+    for nid in extra_heads:
+        roles[nid] = EXTRA_HEAD_ROLE
+
+    return roles, embedding, tuple(head), _final_norms(tuple(head), node_map, edges), extra_heads
+
+
+def _node_vocab_size(
+    node_map: dict[str, NodeDef],
+    head: tuple[str, ...],
+    embedding: tuple[str, ...],
+    fallback: int,
+) -> int:
+    """Vocabulary of the actual output projection/embedding, not of ``global_config``."""
+    for nid in (*head, *embedding):
+        params = node_map[nid].params
+        for key in ("out_dim", "vocab_size"):
+            value = params.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                return int(value)
+    return int(fallback)
+
+
+def derive_model_semantics(
+    blueprint: ArchBlueprint,
+    *,
+    binding_plan: "WeightBindingPlan | None" = None,
+    total_layers: int | None = None,
+) -> ModelSemantics:
+    """Derive the canonical roles of a (resolved) blueprint.
+
+    This is the single source of truth used by codegen, shape inference, the export
+    writer and the generated Wind-Tunnel script.  Nothing here looks at node *names*:
+    roles come from node types, graph topology and the weight-binding plan.
+    """
+    graph = blueprint.graph
+    node_map = {n.id: n for n in graph.nodes}
+    param_roles, embedding, head, final_norm, extra_heads = _roles_for_graph(
+        graph.nodes, graph.edges
+    )
+    layers = tuple(n.id for n in graph.nodes if n.type == "Repeat")
+
+    tie_map: dict[str, str] = {}
+    for head_id in head:
+        node = node_map[head_id]
+        if node.type == "Linear" and bool(node.params.get("tie_weights", False)):
+            target = str(node.params.get("tie_to", "")).strip()
+            if target:
+                tie_map[head_id] = target
+    # MTP extra heads share the output embedding by default (DeepSeek-V3 style).
+    if embedding:
+        for mtp_id in extra_heads:
+            if bool(node_map[mtp_id].params.get("tie_weights", True)):
+                tie_map.setdefault(mtp_id, embedding[0])
+    if binding_plan is not None:
+        for (sg_id, nid), target in getattr(binding_plan, "bindings", {}).items():
+            if sg_id is not None or nid not in head:
+                continue
+            if getattr(target, "mode", "unique") != "explicit":
+                continue
+            target_ref = getattr(target, "target_ref", None)
+            if target_ref is not None and target_ref[1] in embedding:
+                tie_map.setdefault(nid, target_ref[1])
+
+    subgraph_param_roles: dict[str, dict[str, str]] = {}
+    for sg_id, sg in blueprint.subgraphs.items():
+        sg_roles, _sg_embed, _sg_head, _sg_norm, _sg_extra = _roles_for_graph(
+            sg.nodes, sg.edges
+        )
+        subgraph_param_roles[sg_id] = sg_roles
+
+    shared_groups: list[list[str]] = []
+    if binding_plan is not None:
+        groups: dict[str, list[str]] = {}
+        for (sg_id, nid), target in getattr(binding_plan, "bindings", {}).items():
+            if getattr(target, "mode", "unique") == "unique":
+                continue
+            groups.setdefault(str(getattr(target, "canonical_key", "")), []).append(
+                f"{sg_id or 'root'}:{nid}"
+            )
+        shared_groups = [sorted(members) for _key, members in sorted(groups.items()) if members]
+
+    declared_layers = blueprint.global_config.n_layers
+    n_layers = int(total_layers) if total_layers is not None else int(declared_layers)
+
+    return ModelSemantics(
+        embedding=embedding,
+        head=head,
+        layers=layers,
+        final_norm=final_norm,
+        extra_heads=extra_heads,
+        n_layers=max(1, n_layers),
+        vocab_size=_node_vocab_size(
+            node_map, head, embedding, blueprint.global_config.vocab_size
+        ),
+        d_model=int(blueprint.global_config.d_model),
+        tied=bool(tie_map),
+        tie_map=tie_map,
+        param_roles=param_roles,
+        subgraph_param_roles=subgraph_param_roles,
+        shared_groups=shared_groups,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -369,7 +672,15 @@ def _linear_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, 
     out_dim = int(p.get("out_dim", ctx.vocab_size))
     bias = bool(p.get("bias", False))
     lin_params = (in_dim * out_dim + (out_dim if bias else 0)) * ctx.param_mult
-    if out_dim == ctx.vocab_size:
+    # Classify by the canonical role derived from the graph topology.  The old
+    # ``out_dim == vocab_size`` heuristic mis-billed any mid-stack projection that
+    # happened to be vocabulary-wide, and broke as soon as the head was renamed or
+    # resized.  ``param_role=None`` keeps that heuristic for bare unit tests only.
+    if ctx.param_role is not None:
+        is_head = ctx.param_role in (HEAD_ROLE, EXTRA_HEAD_ROLE)
+    else:
+        is_head = out_dim == ctx.vocab_size
+    if is_head:
         return (0, 0, lin_params)
     return (lin_params, lin_params, 0)
 
@@ -423,12 +734,23 @@ def _mtp_infer_shape(
     return {"aux": [SymbolicDim(axis="B"), SymbolicDim(axis="S"), v_size]}
 
 
+def _embedding_param_identity(ctx: ResourceContext) -> ParamIdentity | None:
+    """The output-embedding tensor, found by *role* rather than by a fixed node id."""
+    for ident in ctx.param_registry.values():
+        if ident.role == EMBEDDING_ROLE:
+            return ident
+    # Legacy shim: ``ResourceContext`` literals built by old unit tests used the
+    # canonical alias "embed" instead of a role.  shape_infer itself no longer writes
+    # this key, so it can never shadow a renamed embedding node.
+    return ctx.param_registry.get("embed")
+
+
 def _mtp_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, int, int]:
     tie_weights = bool(p.get("tie_weights", True))
     dim = int(p.get("dim", ctx.d_model))
     v_size = int(p.get("vocab_size", ctx.vocab_size))
     if tie_weights:
-        embed_ident = ctx.param_registry.get("embed")
+        embed_ident = _embedding_param_identity(ctx)
         if embed_ident is not None:
             if embed_ident.shape in ((v_size, dim), (dim, v_size)):
                 return (0, 0, 0)

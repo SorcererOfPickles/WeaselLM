@@ -7,7 +7,7 @@ import json
 import zipfile
 from pathlib import Path
 
-from weasellm.compiler.codegen import generate_pytorch
+from weasellm.compiler.codegen import generate_pytorch, render_bench_script
 from weasellm.compiler.dag import analyze_dag
 from weasellm.compiler.proxy_scale import build_proxy_blueprint, solve_analytical_baseline
 from weasellm.compiler.resolve import resolve_blueprint
@@ -22,7 +22,10 @@ from weasellm.presets import (
 )
 from weasellm.presets.photon_mod_loop import build_photon_mod_loop_preset
 from weasellm.presets.selectively_tied import build_selectively_tied_preset
+from weasellm.registry.nodes import derive_model_semantics
 from weasellm.schema import ArchBlueprint
+
+TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 
 def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = False) -> None:
@@ -40,6 +43,11 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
         raise ValueError("Cannot export an invalid blueprint:\n" + "\n".join(msgs))
     inf_full = infer_shapes_and_ledger(res_full.blueprint, dag_full)
     art_full = generate_pytorch(res_full.blueprint, dag_full)
+    semantics_full = derive_model_semantics(
+        res_full.blueprint,
+        binding_plan=wb_plan,
+        total_layers=dag_full.total_residual_layers,
+    )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "architecture.json").write_text(
@@ -56,6 +64,11 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
     dag_proxy = analyze_dag(proxy_bp)
     inf_proxy = infer_shapes_and_ledger(proxy_bp, dag_proxy)
     art_proxy = generate_pytorch(proxy_bp, dag_proxy)
+    semantics_proxy = derive_model_semantics(
+        proxy_bp,
+        binding_plan=resolve_weight_bindings(proxy_bp),
+        total_layers=dag_proxy.total_residual_layers,
+    )
     baseline = solve_analytical_baseline(
         inf_proxy.ledger.active_body_params,
         inf_proxy.ledger.flops_per_token,
@@ -70,28 +83,22 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
     spec_payload = dict(baseline.__dict__)
     spec_payload["proxy_flops_per_token"] = int(inf_proxy.ledger.flops_per_token)
     spec_payload["proxy_body_params"] = int(inf_proxy.ledger.active_body_params)
+    # Canonical roles of the generated proxy, so tools that read the baseline spec (and
+    # bench.py itself) never have to hard-code "embed"/"lm_head".
+    spec_payload["semantics"] = semantics_proxy.to_public_dict()
     (wt_dir / "baseline_spec.json").write_text(
         json.dumps(spec_payload, indent=2), encoding="utf-8"
     )
-    tmpl_path = Path(__file__).parent / "templates" / "bench.py.tmpl"
+    tmpl_path = TEMPLATES_DIR / "bench.py.tmpl"
     if tmpl_path.exists():
-        (wt_dir / "bench.py").write_text(tmpl_path.read_text(encoding="utf-8"), encoding="utf-8")
+        # The shared template still classifies by name; render the role-based version
+        # into every exported bench.py so a renamed node produces identical numbers.
+        (wt_dir / "bench.py").write_text(
+            render_bench_script(tmpl_path.read_text(encoding="utf-8")), encoding="utf-8"
+        )
     (out_dir / "requirements.txt").write_text("torch>=2.2\ndatasets>=2.18\n", encoding="utf-8")
     (full_dir / "train_example.py").write_text(
-        '"""Minimal standalone training example for the exported WeaselLM model."""\n'
-        "import torch\n"
-        "from model import WeaselLMModel\n\n"
-        "device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')\n"
-        "model = WeaselLMModel().to(device)\n"
-        "opt = torch.optim.AdamW(model.parameters(), lr=3e-4)\n"
-        "vocab_size = model.embed.num_embeddings\n"
-        "for step in range(1, 11):\n"
-        "    x = torch.randint(0, vocab_size, (4, 64), device=device)\n"
-        "    opt.zero_grad(set_to_none=True)\n"
-        "    _, loss, _ = model(x, labels=x)\n"
-        "    loss.backward()\n"
-        "    opt.step()\n"
-        "    print(f'step {step:02d} | loss={loss.item():.4f}')\n",
+        (TEMPLATES_DIR / "train_example.py.tmpl").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
 
@@ -113,6 +120,11 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
         f"Body: {format_params(inf_proxy.ledger.body_params)} | "
         f"Baseline Match: d={baseline.d_model}, L={baseline.n_layers}, "
         f"Body={format_params(baseline.body_params)}"
+    )
+    print(
+        f"  Roles | embedding={list(semantics_full.embedding)} head={list(semantics_full.head)} "
+        f"layers={list(semantics_full.layers)} final_norm={list(semantics_full.final_norm)} "
+        f"extra_heads={list(semantics_full.extra_heads)} tied={semantics_full.tied}"
     )
 
 
