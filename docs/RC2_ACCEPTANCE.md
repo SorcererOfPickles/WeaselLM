@@ -287,6 +287,8 @@ checks the *default* llama/photon fidelity rows explicitly.
 
 * Base: `main` @ `0108ff8` (RC2 Phase A/B/C merged).
 * Deliverable: branch `rc2/acceptance`, **not merged**.
+* Acceptance commit (all fixes, results, this document):
+  `1b41f8087d07f7b514e11718fcfdddaa7c29fc32`.
 * The acceptance run itself was made at `0108ff8` (the run records this SHA in
-  `RC2_ACCEPTANCE.json`); the commit that carries this document and the fixes is the
-  tip of `rc2/acceptance` — `git log -1 --format=%H` on that branch.
+  `RC2_ACCEPTANCE.json`); a docs-only follow-up records the acceptance commit SHA above.
+  The final branch tip is `git log -1 --format=%H` on `rc2/acceptance`.
