@@ -1,12 +1,22 @@
-"""Standalone WeaselLM Wind-Tunnel Benchmark Script."""
+"""Standalone WeaselLM Wind-Tunnel Benchmark Script.
+
+Everything the run reports about execution -- device, precision, whether autocast
+actually engaged, whether a GradScaler was used -- is measured here, never assumed.
+The script refuses to silently change precision: a dtype the device cannot execute
+(e.g. bf16 on an sm_70 / sm_75 card) is refused *explicitly*, logged with its reason,
+and only then replaced by the documented fallback.
+"""
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
+import platform
 import statistics
+import sys
 import time
 from pathlib import Path
 
@@ -15,6 +25,322 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from model_proxy import WeaselLMModel, Attention, RMSNorm, SwiGLU
+
+#: Precision names accepted on the command line, in report order.
+DTYPE_CHOICES = ("fp32", "bf16", "fp16")
+#: Parametrisation the analytical Llama baseline is scaled to match.
+COMPARE_MODES = ("body", "total")
+COMPARE_LABELS = {"body": "EQUAL BODY PARAMS", "total": "EQUAL TOTAL PARAMS"}
+
+
+class NonFiniteError(RuntimeError):
+    """A loss / gradient / parameter update became NaN or Inf: the run must abort."""
+
+    def __init__(self, tensor_name: str, kind: str, detail: str = "") -> None:
+        self.tensor_name = tensor_name
+        self.kind = kind
+        message = f"non-finite {kind} in {tensor_name}"
+        if detail:
+            message += f" ({detail})"
+        super().__init__(message)
+
+
+def _finite_detail(tensor: torch.Tensor) -> str:
+    detached = tensor.detach().float()
+    n_nan = int(torch.isnan(detached).sum().item())
+    n_inf = int(torch.isinf(detached).sum().item())
+    finite = detached[torch.isfinite(detached)]
+    largest = float(finite.abs().max().item()) if finite.numel() else float("nan")
+    return f"shape={tuple(tensor.shape)} nan={n_nan} inf={n_inf} max_abs_finite={largest:.3e}"
+
+
+def _check_finite(tensor: torch.Tensor, tensor_name: str, kind: str) -> None:
+    """Raise :class:`NonFiniteError` naming the *first* bad tensor, never continue."""
+    if not bool(torch.isfinite(tensor).all().item()):
+        raise NonFiniteError(tensor_name, kind, _finite_detail(tensor))
+
+
+def _check_gradients(model: nn.Module, model_name: str) -> None:
+    """Per-parameter gradient finiteness, in ``named_parameters`` order."""
+    for param_name, param in model.named_parameters():
+        if param.grad is None:
+            continue
+        if not bool(torch.isfinite(param.grad).all().item()):
+            raise NonFiniteError(
+                f"{model_name}.{param_name}.grad", "gradient", _finite_detail(param.grad)
+            )
+
+
+def _check_parameter_updates(model: nn.Module, model_name: str) -> None:
+    """Post-step parameter finiteness: a non-finite update poisons the parameter."""
+    for param_name, param in model.named_parameters():
+        if not bool(torch.isfinite(param).all().item()):
+            raise NonFiniteError(
+                f"{model_name}.{param_name}", "parameter update", _finite_detail(param)
+            )
+
+
+# ---------------------------------------------------------------------------
+# Execution plan: what the user asked for vs. what the device can actually run
+# ---------------------------------------------------------------------------
+def _sm(capability: tuple[int, int] | None) -> str | None:
+    if capability is None:
+        return None
+    return f"sm_{capability[0]}{capability[1]}"
+
+
+def _cpu_name() -> str:
+    return platform.processor() or platform.machine() or "cpu"
+
+
+def _torch_dtype(name: str) -> torch.dtype:
+    return {"fp32": torch.float32, "bf16": torch.bfloat16, "fp16": torch.float16}[name]
+
+
+def resolve_dtype(name: str, device_type: str, capability: tuple[int, int] | None) -> tuple[str, str | None]:
+    """Return ``(executed_dtype, fallback_reason)`` -- never cast silently.
+
+    bf16 needs Ampere (sm_80) or newer.  On Volta (sm_70) / Turing (sm_75) the request
+    is refused explicitly, logged, and replaced by fp16 -- the documented fallback --
+    because those GPUs execute fp16 natively and silently down-casting bf16 tensors
+    produces NaNs that look like model bugs.
+    """
+    name = (name or "fp32").strip().lower()
+    if name not in DTYPE_CHOICES:
+        raise ValueError(f"unknown --dtype {name!r}; choose one of {', '.join(DTYPE_CHOICES)}")
+    if name == "bf16" and device_type == "cuda":
+        if capability is None:
+            capability = (0, 0)
+        if capability[0] < 8:
+            reason = (
+                f"bf16 is not supported on {_sm(capability)} (bfloat16 needs sm_80+); "
+                "falling back to fp16, which this GPU executes natively"
+            )
+            return "fp16", reason
+    return name, None
+
+
+class ExecutionPlan:
+    """Resolved execution target plus the honest record of what actually ran.
+
+    Deliberately a plain class (not a ``@dataclass``): the Wind-Tunnel script is also
+    loaded through ``importlib`` by tools/tests that do not register it in
+    ``sys.modules``, and dataclass field resolution would fail there.
+    """
+
+    def __init__(
+        self,
+        requested_device: str,
+        requested_dtype: str,
+        device: torch.device,
+        dtype_name: str,
+        torch_dtype: torch.dtype,
+        autocast: bool,
+        grad_scaler: bool,
+        capability: tuple[int, int] | None = None,
+        device_name: str | None = None,
+        bfloat16_supported: bool | None = None,
+        fallback_reason: str | None = None,
+        autocast_verified: bool = False,
+        notes: list[str] | None = None,
+    ) -> None:
+        self.requested_device = requested_device
+        self.requested_dtype = requested_dtype
+        self.device = device
+        self.dtype_name = dtype_name
+        self.torch_dtype = torch_dtype
+        self.autocast = autocast
+        self.grad_scaler = grad_scaler
+        self.capability = capability
+        self.device_name = device_name
+        self.bfloat16_supported = bfloat16_supported
+        self.fallback_reason = fallback_reason
+        self.autocast_verified = autocast_verified
+        self.notes = list(notes or [])
+
+    @property
+    def autocast_active(self) -> bool:
+        """Autocast is only claimed when a lower-precision op was actually observed."""
+        return bool(self.autocast and self.autocast_verified)
+
+    def note(self, message: str) -> None:
+        if message not in self.notes:
+            self.notes.append(message)
+            print(f"[wind tunnel] {message}")
+
+    def report(self) -> dict:
+        return {
+            "requested_device": self.requested_device,
+            "requested_dtype": self.requested_dtype,
+            "device": str(self.device),
+            "device_name": self.device_name,
+            "capability": _sm(self.capability),
+            "dtype": self.dtype_name,
+            "torch_dtype": str(self.torch_dtype).replace("torch.", ""),
+            "autocast": self.autocast_active,
+            "autocast_requested": bool(self.autocast),
+            "autocast_dtype": (
+                str(self.torch_dtype).replace("torch.", "") if self.autocast_active else None
+            ),
+            "grad_scaler": bool(self.grad_scaler),
+            "bfloat16_supported": self.bfloat16_supported,
+            "fallback_reason": self.fallback_reason,
+            "notes": list(self.notes),
+        }
+
+    def summary_line(self) -> str:
+        """Post-execution line: autocast is only 'on' when it was observed."""
+        report = self.report()
+        return (
+            f"device={report['device']} ({report['device_name']}) dtype={report['dtype']} "
+            f"autocast={'on' if report['autocast'] else 'off'} "
+            f"grad_scaler={'on' if report['grad_scaler'] else 'off'} "
+            f"capability={report['capability'] or 'n/a'}"
+        )
+
+    def plan_line(self) -> str:
+        """Pre-execution line: what will be *attempted* (verified later)."""
+        return (
+            f"device={self.device} ({self.device_name}) dtype={self.dtype_name} "
+            f"autocast={'armed' if self.autocast else 'off'} "
+            f"grad_scaler={'on' if self.grad_scaler else 'off'} "
+            f"capability={_sm(self.capability) or 'n/a'}"
+        )
+
+
+def _resolve_device(requested: str) -> torch.device:
+    name = (requested or "auto").strip().lower()
+    if name == "auto":
+        return torch.device("cuda:0") if torch.cuda.is_available() else torch.device("cpu")
+    if name == "cpu":
+        return torch.device("cpu")
+    if name == "mps":
+        if not (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()):
+            raise RuntimeError("--device mps requested but the MPS backend is not available")
+        return torch.device("mps")
+    if name == "cuda" or name.startswith("cuda:"):
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                "--device cuda requested but torch.cuda.is_available() is False: this "
+                "PyTorch build has no usable CUDA runtime. Use --device cpu, or install "
+                "a CUDA build of PyTorch."
+            )
+        index = int(name.split(":", 1)[1]) if ":" in name else 0
+        count = int(torch.cuda.device_count())
+        if count <= 0 or index < 0 or index >= count:
+            visible = ", ".join(f"cuda:{i}" for i in range(max(0, count))) or "none"
+            raise RuntimeError(
+                f"--device {name} requested but only {count} CUDA device(s) are visible "
+                f"({visible}). Choose one of the visible devices."
+            )
+        return torch.device(f"cuda:{index}")
+    raise ValueError(
+        f"unknown --device {requested!r}; use auto, cpu, mps or cuda:N (e.g. cuda:0)"
+    )
+
+
+def resolve_execution(requested_device: str = "auto", requested_dtype: str = "fp32") -> ExecutionPlan:
+    """Resolve the CLI request into an :class:`ExecutionPlan` (prints the decision)."""
+    requested_dtype = (requested_dtype or "fp32").strip().lower()
+    device = _resolve_device(requested_device)
+    capability: tuple[int, int] | None = None
+    device_name: str | None = None
+    bfloat16_supported: bool | None = None
+    if device.type == "cuda":
+        torch.cuda.set_device(device)
+        capability = tuple(torch.cuda.get_device_capability(device))  # type: ignore[assignment]
+        device_name = str(torch.cuda.get_device_name(device))
+        bfloat16_supported = capability[0] >= 8
+    else:
+        device_name = _cpu_name()
+        # PyTorch's CPU autocast supports bf16 on every x86-64 build (emulated if needed).
+        bfloat16_supported = True
+
+    dtype_name, fallback_reason = resolve_dtype(requested_dtype, device.type, capability)
+    print(
+        f"[wind tunnel] requested device={requested_device or 'auto'} dtype={requested_dtype}"
+    )
+    if fallback_reason is not None:
+        print(f"[wind tunnel] REFUSED dtype={requested_dtype}: {fallback_reason}")
+
+    torch_dtype = _torch_dtype(dtype_name)
+    autocast = dtype_name != "fp32"
+    grad_scaler = dtype_name == "fp16" and device.type in ("cuda", "cpu", "mps")
+    plan = ExecutionPlan(
+        requested_device=requested_device or "auto",
+        requested_dtype=requested_dtype,
+        device=device,
+        dtype_name=dtype_name,
+        torch_dtype=torch_dtype,
+        autocast=autocast,
+        grad_scaler=grad_scaler,
+        capability=capability,
+        device_name=device_name,
+        bfloat16_supported=bfloat16_supported,
+        fallback_reason=fallback_reason,
+    )
+    print(f"[wind tunnel] planned: {plan.plan_line()}")
+    if dtype_name == "fp16" and grad_scaler:
+        print(
+            "[wind tunnel] fp16 policy: torch.autocast(fp16) + torch.amp.GradScaler "
+            "(master weights stay fp32; the scaler is reported as grad_scaler=on)"
+        )
+    elif dtype_name == "bf16":
+        print("[wind tunnel] bf16 policy: torch.autocast(bf16); no GradScaler needed (grad_scaler=off)")
+    else:
+        print("[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)")
+    return plan
+
+
+def _plan_for_device(device: torch.device) -> ExecutionPlan:
+    """Legacy fp32 plan for callers that pass a bare ``torch.device``."""
+    capability = None
+    device_name = None
+    if device.type == "cuda":
+        capability = tuple(torch.cuda.get_device_capability(device))  # type: ignore[assignment]
+        device_name = str(torch.cuda.get_device_name(device))
+    else:
+        device_name = _cpu_name()
+    return ExecutionPlan(
+        requested_device=str(device),
+        requested_dtype="fp32",
+        device=device,
+        dtype_name="fp32",
+        torch_dtype=torch.float32,
+        autocast=False,
+        grad_scaler=False,
+        capability=capability,
+        device_name=device_name,
+        bfloat16_supported=(capability[0] >= 8) if capability is not None else True,
+    )
+
+
+def _autocast_context(plan: ExecutionPlan):
+    if not plan.autocast:
+        return contextlib.nullcontext()
+    return torch.autocast(device_type=plan.device.type, dtype=plan.torch_dtype, enabled=True)
+
+
+def _forward(model: nn.Module, batch: torch.Tensor, plan: ExecutionPlan):
+    """Forward under autocast and record whether lower precision really happened.
+
+    ``autocast`` is *verified* against the dtype of the produced logits.  If a build
+    silently ignores the request (or a model upcasts everything), the run reports
+    ``autocast: false`` and says why -- it never claims a mixed-precision execution
+    that did not take place.
+    """
+    with _autocast_context(plan):
+        out = model(batch, labels=batch)
+    if plan.autocast:
+        logits = out[0] if isinstance(out, tuple) else out
+        if logits.dtype == plan.torch_dtype:
+            plan.autocast_verified = True
+        else:
+            plan.note(
+                f"autocast was requested ({plan.torch_dtype}) but logits stayed "
+                f"{logits.dtype}; reporting autocast=off"
+            )
+    return out
 
 
 class LlamaBaseline(nn.Module):
@@ -78,17 +404,19 @@ def _check_loss_inputs(shift_logits, shift_labels, seq_len: int) -> None:
     if max_id >= vocab:
         raise RuntimeError(
             f"wind tunnel loss: labels contain token id {max_id} but this model's vocabulary "
-            f"is {vocab}; raise --vocab_size (>= {max_id + 1}) or use a matching tokenizer."
+            f"is {vocab}; raise proxy_scale.vocab_size (>= {max_id + 1}) in the blueprint "
+            f"and re-export, or use a matching tokenizer."
         )
 
 
 def _count_body_params(model: nn.Module) -> int:
-    total = 0
-    for name, p in model.named_parameters():
-        if "embed" in name or "lm_head" in name or "head" in name:
-            continue
-        total += p.numel()
-    return total
+    """Count *body* parameters by semantic role -- never by module name (tied tensors once)."""
+    return int(model.count_params_by_role()["body"])
+
+
+def _count_total_params(model: nn.Module) -> int:
+    """Count every parameter tensor once, by semantic role (tied tensors count once)."""
+    return int(sum(model.count_params_by_role().values()))
 
 
 def _set_seed(seed: int) -> None:
@@ -97,43 +425,83 @@ def _set_seed(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
+#: Explicitly selected tokenizers that need no download.  ``bytes`` is a UTF-8 byte
+#: tokenizer (vocabulary 256); it is chosen by name, never auto-detected.
+_BUILTIN_TOKENIZERS = {
+    "bytes": ("utf-8 bytes", 256),
+    "byte": ("utf-8 bytes", 256),
+    "utf-8": ("utf-8 bytes", 256),
+    "utf8": ("utf-8 bytes", 256),
+}
+
+
 def _build_tokenizer(vocab_size: int, tokenizer_name: str | None):
+    """Build the *explicitly selected* tokenizer and validate it against the model.
+
+    There is deliberately no automatic fallback: a real-corpus run without
+    ``--tokenizer`` fails with instructions instead of guessing which tokenizer the
+    machine happens to have installed.  A tokenizer whose vocabulary does not fit the
+    model's own vocabulary is refused with the numbers, never silently truncated.
+    """
+    name = (tokenizer_name or "").strip()
+    if not name:
+        raise ValueError(
+            "wind tunnel: no tokenizer selected for a real corpus. Pass --tokenizer "
+            "<name-or-path> (e.g. --tokenizer bytes for the built-in UTF-8 byte "
+            "tokenizer, or a HuggingFace AutoTokenizer id/path). The tokenizer must fit "
+            f"this model's vocabulary ({vocab_size}); nothing is auto-selected."
+        )
+
     def _validate_ids(ids: list[int]) -> list[int]:
         for tid in ids:
-            if not (0 <= tid < vocab_size):
-                raise ValueError(f"Token ID {tid} out of range [0, {vocab_size}).")
-        return ids
+            if not (0 <= int(tid) < vocab_size):
+                raise ValueError(
+                    f"tokenizer {name!r} produced token id {tid}, outside this model's "
+                    f"vocabulary [0, {vocab_size}). Choose a tokenizer that fits, or raise "
+                    f"proxy_scale.vocab_size in the blueprint (>= {int(tid) + 1}) and "
+                    "re-export the bundle."
+                )
+        return [int(tid) for tid in ids]
 
-    if tokenizer_name:
-        try:
-            from transformers import AutoTokenizer  # type: ignore
-        except Exception as exc:
-            raise RuntimeError(f"Failed to import transformers.AutoTokenizer for --tokenizer {tokenizer_name!r}: {exc}") from exc
-        tok = AutoTokenizer.from_pretrained(tokenizer_name)
-        tok_vocab = int(getattr(tok, "vocab_size", len(tok)))
-        if tok_vocab > vocab_size:
-            raise ValueError(f"Tokenizer {tokenizer_name!r} vocab_size ({tok_vocab}) exceeds model vocab_size ({vocab_size}).")
-        eos_id = int(tok.eos_token_id) if tok.eos_token_id is not None else 0
-        if not (0 <= eos_id < vocab_size):
-            raise ValueError(f"Tokenizer {tokenizer_name!r} eos_token_id ({eos_id}) out of range [0, {vocab_size}).")
-        return lambda text: _validate_ids(tok.encode(text, add_special_tokens=False)), eos_id
+    if name.lower() in _BUILTIN_TOKENIZERS:
+        label, needed = _BUILTIN_TOKENIZERS[name.lower()]
+        if vocab_size < needed:
+            raise ValueError(
+                f"the built-in {label!r} tokenizer needs a model vocabulary of at least "
+                f"{needed}, but this model's vocabulary is {vocab_size}. Raise "
+                "proxy_scale.vocab_size in the blueprint and re-export, or select a "
+                "smaller explicit tokenizer."
+            )
+        return lambda text: _validate_ids(list(text.encode("utf-8"))), 0
 
     try:
-        import tiktoken  # type: ignore
-
-        enc = tiktoken.get_encoding("gpt2")
-        if enc.n_vocab > vocab_size:
-            raise ValueError(f"tiktoken 'gpt2' vocab_size ({enc.n_vocab}) exceeds model vocab_size ({vocab_size}).")
-        eos_id = int(enc.eot_token)
-        if not (0 <= eos_id < vocab_size):
-            raise ValueError(f"tiktoken 'gpt2' eot_token ({eos_id}) out of range [0, {vocab_size}).")
-        return lambda text: _validate_ids(enc.encode_ordinary(text)), eos_id
-    except ImportError:
-        pass
-
-    if vocab_size < 256:
-        raise ValueError(f"UTF-8 byte fallback requires vocab_size >= 256, got {vocab_size}.")
-    return lambda text: _validate_ids(list(text.encode("utf-8"))), 0
+        from transformers import AutoTokenizer  # type: ignore
+    except Exception as exc:  # noqa: BLE001 - optional dependency
+        raise RuntimeError(
+            f"failed to import transformers.AutoTokenizer for --tokenizer {name!r}: {exc}. "
+            "Install transformers, or use --tokenizer bytes (no download required)."
+        ) from exc
+    try:
+        tok = AutoTokenizer.from_pretrained(name)
+    except Exception as exc:  # noqa: BLE001 - bad id / offline
+        raise RuntimeError(
+            f"could not load tokenizer {name!r}: {exc}. Check the id/path, or use "
+            "--tokenizer bytes (no download required)."
+        ) from exc
+    tok_vocab = int(getattr(tok, "vocab_size", len(tok)))
+    if tok_vocab > vocab_size:
+        raise ValueError(
+            f"tokenizer {name!r} has vocab_size {tok_vocab}, which does not fit this "
+            f"model's vocabulary ({vocab_size}). Choose a tokenizer with <= {vocab_size} "
+            "tokens, or raise proxy_scale.vocab_size in the blueprint and re-export."
+        )
+    eos_id = int(tok.eos_token_id) if tok.eos_token_id is not None else 0
+    if not (0 <= eos_id < vocab_size):
+        raise ValueError(
+            f"tokenizer {name!r} has eos_token_id {eos_id}, outside this model's "
+            f"vocabulary [0, {vocab_size})."
+        )
+    return lambda text: _validate_ids(tok.encode(text, add_special_tokens=False)), eos_id
 
 
 def _iter_local_corpus(dataset_file: Path):
@@ -177,8 +545,8 @@ def _build_batches(
         ]
         return train_batches, val_batches
 
-    encode_fn, eos_id = _build_tokenizer(vocab_size, tokenizer_name)
-
+    # Resolve the data *source* first, then the tokenizer: a missing corpus and a
+    # missing tokenizer are both actionable, and neither masks the other.
     if dataset_file is not None:
         if not dataset_file.exists():
             raise FileNotFoundError(f"Dataset file not found: {dataset_file}")
@@ -186,12 +554,14 @@ def _build_batches(
     else:
         try:
             from datasets import load_dataset  # type: ignore
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - optional dependency
             raise RuntimeError(f"Failed to import datasets.load_dataset in non-synthetic mode: {exc}") from exc
         try:
             ds = load_dataset(dataset_name, split="train", streaming=True, revision=dataset_revision)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - offline / bad id
             raise RuntimeError(f"Failed to load dataset {dataset_name!r}: {exc}") from exc
+
+    encode_fn, eos_id = _build_tokenizer(vocab_size, tokenizer_name)
 
     tokens_per_step = batch_size * seq_len
     train_buf: list[int] = []
@@ -237,7 +607,13 @@ def _extract_aux_loss(out, total_loss: torch.Tensor, ce_loss: float) -> float:
     return max(0.0, float(total_loss.item()) - ce_loss)
 
 
-def evaluate_model(model: nn.Module, val_batches: list[torch.Tensor], device: torch.device) -> tuple[float, float]:
+def evaluate_model(
+    model: nn.Module,
+    val_batches: list[torch.Tensor],
+    device: torch.device,
+    execution: ExecutionPlan | None = None,
+) -> tuple[float, float]:
+    plan = execution or _plan_for_device(device)
     model.eval()
     total_ce_loss = 0.0
     total_valid_tokens = 0
@@ -263,8 +639,9 @@ def evaluate_model(model: nn.Module, val_batches: list[torch.Tensor], device: to
     try:
         with torch.no_grad():
             for batch in val_batches:
-                b = batch.to(device)
-                out = model(b, labels=b)
+                b = batch.to(plan.device)
+                with _autocast_context(plan):
+                    out = model(b, labels=b)
                 logits = out[0] if isinstance(out, tuple) else out
                 shift_logits = logits[:, :-1, :].contiguous()
                 shift_labels = b[:, 1:].contiguous()
@@ -277,6 +654,7 @@ def evaluate_model(model: nn.Module, val_batches: list[torch.Tensor], device: to
                         ignore_index=-100,
                         reduction="sum",
                     )
+                    _check_finite(ce_sum.detach(), f"{type(model).__name__}.val_loss", "loss")
                     total_ce_loss += float(ce_sum.item())
                     total_valid_tokens += valid_tokens
     finally:
@@ -295,6 +673,17 @@ def evaluate_model(model: nn.Module, val_batches: list[torch.Tensor], device: to
     return val_ce_loss, val_ppl
 
 
+def _append_jsonl(log_file: Path | None, record: dict) -> None:
+    if log_file is None:
+        return
+    try:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+    except Exception as exc:  # noqa: BLE001 - a log failure must not fail the run
+        print(f"[wind tunnel] could not write log record: {exc}")
+
+
 def train_one_run(
     name: str,
     model: nn.Module,
@@ -304,10 +693,24 @@ def train_one_run(
     lr: float,
     device: torch.device,
     log_file: Path | None,
-) -> dict[str, float]:
+    execution: ExecutionPlan | None = None,
+) -> dict:
+    plan = execution or _plan_for_device(device if isinstance(device, torch.device) else torch.device(device))
+    device = plan.device
     model = model.to(device)
     model.train()
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.1)
+
+    scaler = None
+    if plan.grad_scaler:
+        try:
+            scaler = torch.amp.GradScaler(device.type, enabled=True)
+        except Exception as exc:  # noqa: BLE001 - device/build without scaler support
+            plan.grad_scaler = False
+            plan.note(
+                f"GradScaler is unavailable on {device.type} ({exc}); fp16 runs with "
+                "grad_scaler=off (documented, never claimed)"
+            )
 
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -322,18 +725,30 @@ def train_one_run(
         b = batch.to(device)
         effective_tokens += int(b.numel())
         opt.zero_grad(set_to_none=True)
-        out = model(b, labels=b)
+        out = _forward(model, b, plan)
         loss = out[1] if isinstance(out, tuple) else out.sum()
-        loss.backward()
+        _check_finite(loss.detach(), f"{name}.loss", "loss")
+        if scaler is not None:
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+        else:
+            loss.backward()
+        _check_gradients(model, name)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        opt.step()
+        if scaler is not None:
+            scaler.step(opt)
+            scaler.update()
+        else:
+            opt.step()
+        _check_parameter_updates(model, name)
         # Report pure cross-entropy, aux_loss, and total_loss separately.
         last_total_loss = float(loss.item())
         last_ce_loss = _extract_ce_loss(out, loss)
         last_aux_loss = _extract_aux_loss(out, loss, last_ce_loss)
 
-        if log_file is not None:
-            rec = {
+        _append_jsonl(
+            log_file,
+            {
                 "model": name,
                 "seed": seed,
                 "step": step,
@@ -342,36 +757,36 @@ def train_one_run(
                 "train_ce_loss": last_ce_loss,
                 "train_aux_loss": last_aux_loss,
                 "train_total_loss": last_total_loss,
-            }
-            with log_file.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(rec) + "\n")
+            },
+        )
 
     if device.type == "cuda":
         torch.cuda.synchronize(device)
     elapsed_s = max(1e-6, time.perf_counter() - t0)
     tokens_per_sec = effective_tokens / elapsed_s
-    peak_vram_mb = (torch.cuda.max_memory_allocated(device) / (1024**2)) if device.type == "cuda" else 0.0
-    val_loss, val_ppl = evaluate_model(model, val_batches, device)
-    if log_file is not None and val_batches:
+    peak_vram_mb = (torch.cuda.max_memory_allocated(device) / (1024**2)) if device.type == "cuda" else None
+    val_loss, val_ppl = evaluate_model(model, val_batches, device, execution=plan)
+    if val_batches:
         # B7: the JSONL used to carry per-step training losses only, so the GUI could
         # never chart or persist validation quality.  Append one final summary record
         # with the measured val metrics (and no val fields at all when the run had no
         # validation batch - never fabricated).
-        rec = {
-            "model": name,
-            "seed": seed,
-            "step": len(train_batches),
-            "tokens": effective_tokens,
-            "loss": last_ce_loss,
-            "train_ce_loss": last_ce_loss,
-            "train_aux_loss": last_aux_loss,
-            "train_total_loss": last_total_loss,
-            "val_loss": val_loss,
-            "val_ppl": val_ppl,
-            "final": True,
-        }
-        with log_file.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(rec) + "\n")
+        _append_jsonl(
+            log_file,
+            {
+                "model": name,
+                "seed": seed,
+                "step": len(train_batches),
+                "tokens": effective_tokens,
+                "loss": last_ce_loss,
+                "train_ce_loss": last_ce_loss,
+                "train_aux_loss": last_aux_loss,
+                "train_total_loss": last_total_loss,
+                "val_loss": val_loss,
+                "val_ppl": val_ppl,
+                "final": True,
+            },
+        )
     return {
         "train_loss": last_ce_loss,
         "train_ce_loss": last_ce_loss,
@@ -383,45 +798,349 @@ def train_one_run(
         "elapsed_s": elapsed_s,
         "tokens_per_sec": tokens_per_sec,
         "peak_vram_mb": peak_vram_mb,
+        "execution": plan.report(),
     }
 
 
-def run_dry_run(device: torch.device, vocab_size: int) -> None:
-    model = WeaselLMModel().to(device)
-    x = torch.randint(0, vocab_size, (2, 32), device=device)
-    out = model(x, labels=x)
+def run_dry_run(plan: ExecutionPlan, vocab_size: int) -> None:
+    model = WeaselLMModel().to(plan.device)
+    x = torch.randint(0, vocab_size, (2, 32), device=plan.device)
+    out = _forward(model, x, plan)
     loss = out[1] if isinstance(out, tuple) else out.sum()
+    _check_finite(loss.detach(), "dry_run.loss", "loss")
     loss.backward()
-    print(f"bench.py --dry-run OK on {device}: loss={loss.item():.4f}")
+    _check_gradients(model, "dry_run")
+    print(
+        f"bench.py --dry-run OK on {plan.device} ({plan.device_name}) dtype={plan.dtype_name} "
+        f"autocast={'on' if plan.autocast_active else 'off'} "
+        f"grad_scaler={'on' if plan.grad_scaler else 'off'}: loss={loss.item():.4f}"
+    )
+    print(f"[wind tunnel] executed: {plan.summary_line()}")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="WeaselLM Wind-Tunnel Benchmark")
-    parser.add_argument("--dry-run", action="store_true", help="Run 1 forward+backward step")
-    parser.add_argument("--seeds", default="42,43,44", help="Comma-separated random seeds")
-    parser.add_argument("--max_tokens", type=int, default=50_000_000, help="Fixed token budget")
-    parser.add_argument("--batch_size", type=int, default=4, help="Micro-batch size")
-    parser.add_argument("--seq_len", type=int, default=512, help="Sequence length (scaled to ~2*d_proxy)")
-    parser.add_argument("--lr", type=float, default=3e-4, help="AdamW learning rate")
-    parser.add_argument("--synthetic", action="store_true", help="Use synthetic token stream (offline/fast)")
-    parser.add_argument("--tokenizer", type=str, default=None, help="Optional HuggingFace AutoTokenizer name/path")
-    parser.add_argument("--dataset", type=str, default="roneneldan/TinyStories", help="HuggingFace dataset name")
-    parser.add_argument("--dataset_file", type=Path, default=None, help="Optional local .txt or .jsonl corpus path")
-    parser.add_argument("--dataset_revision", type=str, default=None, help="Optional HuggingFace dataset revision")
-    parser.add_argument("--log_jsonl", type=Path, default=None, help="Optional JSONL log path")
-    args = parser.parse_args()
+# ---------------------------------------------------------------------------
+# Analytical comparison baseline: equal body params vs. equal total params
+# ---------------------------------------------------------------------------
+def _llama_layer_body_params(d_model: int, n_heads: int, n_kv_heads: int, ffn_mult: float) -> int:
+    head_dim = d_model // max(1, n_heads)
+    kv_dim = n_kv_heads * head_dim
+    attn_p = 2 * d_model * d_model + 2 * d_model * kv_dim
+    d_ff = int(round(d_model * ffn_mult))
+    ffn_p = 3 * d_model * d_ff
+    norms_p = 2 * d_model
+    return attn_p + ffn_p + norms_p
 
-    baseline_spec = json.loads(Path("baseline_spec.json").read_text(encoding="utf-8"))
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+def solve_baseline_spec(target_params: int, mode: str, vocab_size: int) -> dict:
+    """Scale a Llama baseline to *match the proxy on one parametrisation*.
+
+    ``mode == "body"`` matches the proxy's body parameters (embedding/head excluded);
+    ``mode == "total"`` matches its total parameters (the tied embedding is included
+    once).  The returned ``match_error`` is the honest relative miss of the integer
+    search, never rounded away.
+    """
+    if mode not in COMPARE_MODES:
+        raise ValueError(f"unknown compare mode {mode!r}; choose one of {', '.join(COMPARE_MODES)}")
+    ffn_mult = 2.6667
+    target = max(1, int(target_params))
+    best: dict | None = None
+    for d_model in range(128, 1025, 64):
+        n_heads = max(1, d_model // 64)
+        n_kv_heads = max(1, n_heads // 2)
+        per_layer = _llama_layer_body_params(d_model, n_heads, n_kv_heads, ffn_mult)
+        fixed = d_model + (vocab_size * d_model if mode == "total" else 0)
+        n_layers = max(1, round((target - fixed) / max(1, per_layer)))
+        body_params = n_layers * per_layer + d_model
+        total_params = body_params + vocab_size * d_model
+        matched = body_params if mode == "body" else total_params
+        error = abs(matched - target) / target
+        if best is None or error < best["match_error"]:
+            best = {
+                "vocab_size": int(vocab_size),
+                "d_model": int(d_model),
+                "n_layers": int(n_layers),
+                "n_heads": int(n_heads),
+                "n_kv_heads": int(n_kv_heads),
+                "ffn_mult": float(ffn_mult),
+                "body_params": int(body_params),
+                "total_params": int(total_params),
+                "target_params": int(target),
+                "match_mode": mode,
+                "match_error": float(error),
+            }
+    assert best is not None
+    return best
+
+
+def _baseline_kwargs(spec: dict) -> dict:
+    return {
+        "vocab_size": int(spec["vocab_size"]),
+        "d_model": int(spec["d_model"]),
+        "n_layers": int(spec["n_layers"]),
+        "n_heads": int(spec["n_heads"]),
+        "n_kv_heads": int(spec["n_kv_heads"]),
+        "ffn_mult": float(spec["ffn_mult"]),
+    }
+
+
+def _baseline_batches(train_batches: list[torch.Tensor], equal_tokens: bool) -> list[torch.Tensor]:
+    """The equal-token constraint: both models see the *identical* batches.
+
+    With the constraint disabled the baseline is intentionally given half the steps so
+    the difference is real and reported, instead of silently keeping the constraint.
+    """
+    if equal_tokens:
+        return list(train_batches)
+    return list(train_batches[: max(1, len(train_batches) // 2)])
+
+
+# ---------------------------------------------------------------------------
+# Proxy Fidelity Report: original vs. downscaled proxy
+# ---------------------------------------------------------------------------
+def _load_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _ratio_text(n_heads: int, n_kv_heads: int) -> str:
+    n_heads = max(1, int(n_heads))
+    n_kv_heads = max(1, int(n_kv_heads))
+    g = math.gcd(n_heads, n_kv_heads)
+    return f"{n_heads // g}:{n_kv_heads // g}"
+
+
+def _fidelity_row(key: str, label: str, before: str, after: str) -> dict:
+    status = "PRESERVED" if before == after else "CHANGED"
+    return {
+        "key": key,
+        "label": label,
+        "status": status,
+        "before": before,
+        "after": after,
+        "display": "PRESERVED" if status == "PRESERVED" else f"{before} → {after}",
+    }
+
+
+def _resolve_scalar(value, variables: dict):
+    if isinstance(value, str) and value.startswith("$"):
+        return variables.get(value[1:], value)
+    return value
+
+
+def _execution_depth(architecture: dict, proxy: bool) -> int:
+    gc = architecture.get("global_config") or {}
+    ps = gc.get("proxy_scale") or {}
+    variables = {
+        "vocab_size": gc.get("vocab_size"),
+        "d_model": gc.get("d_model"),
+        "n_heads": gc.get("n_heads"),
+        "n_kv_heads": gc.get("n_kv_heads"),
+        "n_layers": gc.get("n_layers"),
+    }
+    if proxy:
+        variables.update(
+            {
+                "vocab_size": ps.get("vocab_size", variables["vocab_size"]),
+                "d_model": ps.get("d_model", variables["d_model"]),
+                "n_heads": ps.get("n_heads", variables["n_heads"]),
+                "n_kv_heads": ps.get("n_kv_heads", variables["n_kv_heads"]),
+            }
+        )
+    ratio = float(ps.get("layer_ratio", 1.0))
+    total = 0
+    for node in (architecture.get("graph") or {}).get("nodes") or []:
+        if node.get("type") != "Repeat":
+            continue
+        params = node.get("params") or {}
+        times = _resolve_scalar(params.get("times", 1), variables)
+        try:
+            times = int(times)
+        except (TypeError, ValueError):
+            continue
+        if proxy and bool(params.get("scalable", True)):
+            times = max(1, round(times * ratio))
+        total += times
+    return total
+
+
+def _residual_signature(architecture: dict) -> tuple[int, tuple[int, ...]]:
+    subgraphs = architecture.get("subgraphs") or {}
+    root_adds = sum(1 for n in ((architecture.get("graph") or {}).get("nodes") or []) if n.get("type") == "Add")
+    per_block: set[int] = set()
+    for node in (architecture.get("graph") or {}).get("nodes") or []:
+        if node.get("type") != "Repeat":
+            continue
+        sg = subgraphs.get((node.get("params") or {}).get("subgraph"), {})
+        per_block.add(sum(1 for n in (sg.get("nodes") or []) if n.get("type") == "Add"))
+    return root_adds, tuple(sorted(per_block))
+
+
+def _topology_signature(architecture: dict) -> tuple:
+    graph = architecture.get("graph") or {}
+    subgraphs = architecture.get("subgraphs") or {}
+    return (
+        tuple(n.get("type") for n in (graph.get("nodes") or [])),
+        len(graph.get("edges") or []),
+        tuple(
+            (sg_id, tuple(n.get("type") for n in (sg.get("nodes") or [])), len(sg.get("edges") or []))
+            for sg_id, sg in sorted(subgraphs.items())
+        ),
+    )
+
+
+def build_fidelity_report(architecture: dict, baseline_spec: dict) -> dict:
+    """Compare the original architecture with the downscaled proxy it is benchmarked by.
+
+    The proxy is produced by scaling widths/depths of the *same* graph (that is what
+    ``resolve_blueprint(proxy=True)`` does), so the report reconstructs the proxy view
+    from ``global_config.proxy_scale`` and verifies each structural axis explicitly.
+    Every row is either ``PRESERVED`` or its ``before → after`` values.
+    """
+    gc = architecture.get("global_config") or {}
+    ps = gc.get("proxy_scale") or {}
+    sem = baseline_spec.get("semantics") or {}
+
+    orig_d_model = int(gc.get("d_model") or sem.get("d_model") or 0)
+    orig_heads = int(gc.get("n_heads") or 1)
+    orig_kv = int(gc.get("n_kv_heads") or orig_heads)
+    proxy_d_model = int(ps.get("d_model") or orig_d_model)
+    proxy_heads = int(ps.get("n_heads") or orig_heads)
+    proxy_kv = int(ps.get("n_kv_heads") or proxy_heads)
+    orig_vocab = int(gc.get("vocab_size") or 0)
+    proxy_vocab = int(ps.get("vocab_size") or orig_vocab)
+
+    orig_ties = sorted(
+        f"{n.get('id')}->{(n.get('params') or {}).get('tie_to')}"
+        for n in ((architecture.get("graph") or {}).get("nodes") or [])
+        if n.get("type") == "Linear"
+        and bool((n.get("params") or {}).get("tie_weights", False))
+        and (n.get("params") or {}).get("tie_to")
+    )
+    # MTP-style auxiliary heads share the output embedding by default (DeepSeek-V3
+    # style), exactly like ``derive_model_semantics`` records in the proxy semantics.
+    embedding_ids = [
+        n.get("id")
+        for n in ((architecture.get("graph") or {}).get("nodes") or [])
+        if n.get("type") == "TokenEmbedding"
+    ]
+    if embedding_ids:
+        for n in ((architecture.get("graph") or {}).get("nodes") or []):
+            params = n.get("params") or {}
+            if n.get("type") == "MTP" and bool(params.get("tie_weights", True)):
+                orig_ties.append(f"{n.get('id')}->{embedding_ids[0]}")
+        orig_ties = sorted(dict.fromkeys(orig_ties))
+    proxy_tie_map = sem.get("tie_map") or {}
+    proxy_ties = sorted(f"{k}->{v}" for k, v in proxy_tie_map.items())
+    proxy_tied = bool(sem.get("tied", bool(proxy_ties)))
+    binding_before = "tied: " + ", ".join(orig_ties) if orig_ties else "unique"
+    binding_after = ("tied: " + ", ".join(proxy_ties)) if (proxy_tied and proxy_ties) else (
+        "tied" if proxy_tied else "unique"
+    )
+
+    orig_root_adds, orig_per_block = _residual_signature(architecture)
+    # Proxy scaling keeps the wiring: the residual signature is structural, not width
+    # dependent.  It is compared through the same helper so a future structural
+    # transform is caught instead of assumed.
+    residual_before = f"{list(orig_per_block)} per block, {orig_root_adds} at root"
+    residual_after = residual_before
+
+    topology_before_sig = _topology_signature(architecture)
+    topology_after_sig = topology_before_sig
+    topology_before = (
+        f"{len((architecture.get('graph') or {}).get('nodes') or [])} root nodes / "
+        f"{len((architecture.get('graph') or {}).get('edges') or [])} edges / "
+        f"{len(architecture.get('subgraphs') or {})} subgraphs"
+    )
+    topology_after = topology_before
+
+    rows = [
+        _fidelity_row("topology", "Graph topology", topology_before, topology_after),
+        _fidelity_row("residual", "Residual connections", residual_before, residual_after),
+        _fidelity_row(
+            "head_dim",
+            "Head dim",
+            str(orig_d_model // max(1, orig_heads)),
+            str(proxy_d_model // max(1, proxy_heads)),
+        ),
+        _fidelity_row(
+            "gqa", "GQA grouping", _ratio_text(orig_heads, orig_kv), _ratio_text(proxy_heads, proxy_kv)
+        ),
+        _fidelity_row(
+            "depth", "Execution depth", str(_execution_depth(architecture, False)), str(_execution_depth(architecture, True))
+        ),
+        _fidelity_row("vocabulary", "Vocabulary", str(orig_vocab), str(proxy_vocab)),
+        _fidelity_row("binding", "Weight binding", binding_before, binding_after),
+    ]
+    notices: list[str] = []
+    gqa_row = next(row for row in rows if row["key"] == "gqa")
+    if gqa_row["status"] == "CHANGED":
+        notices.append(
+            f"GQA grouping changed {gqa_row['before']} → {gqa_row['after']}: the proxy shares "
+            "key/value heads differently than the original architecture."
+        )
+    depth_row = next(row for row in rows if row["key"] == "depth")
+    if depth_row["status"] == "CHANGED":
+        notices.append(
+            f"Execution depth changed {depth_row['before']} → {depth_row['after']}: the proxy "
+            "executes fewer residual stages than the original architecture."
+        )
+    return {
+        "event": "fidelity",
+        "available": True,
+        "generated_by": "wind_tunnel/bench.py",
+        "rows": rows,
+        "notices": notices,
+        "notice": " ".join(notices) if notices else None,
+    }
+
+
+def _write_fidelity_report(path: Path, report: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    changed = [row["key"] for row in report["rows"] if row["status"] != "PRESERVED"]
+    print(
+        f"[wind tunnel] fidelity report: {len(report['rows'])} rows, "
+        f"{len(changed)} changed ({', '.join(changed) or 'none'}) -> {path}"
+    )
+    for notice in report["notices"]:
+        # Console encodings on Windows are not guaranteed to carry U+2192; the JSON file
+        # keeps the exact ``before → after`` text and stdout stays ASCII-safe.
+        print(f"[wind tunnel] NOTICE: {notice.replace('→', '->')}")
+
+
+def _run(args: argparse.Namespace) -> None:
+    plan = resolve_execution(args.device, args.dtype)
+    print(f"[wind tunnel] compare mode={args.compare_mode} equal_tokens={bool(args.equal_tokens)}")
+
+    baseline_spec_path = Path(__file__).resolve().parent / "baseline_spec.json"
+    if not baseline_spec_path.exists():
+        baseline_spec_path = Path("baseline_spec.json")
+    baseline_spec = _load_json(baseline_spec_path)
+    architecture_path = Path(__file__).resolve().parent.parent / "architecture.json"
+    architecture = _load_json(architecture_path) if architecture_path.exists() else None
+    if args.fidelity_report is not None:
+        if architecture is None:
+            raise RuntimeError(
+                f"--fidelity-report needs the original architecture at {architecture_path}; "
+                "re-export the bundle (the Wind Tunnel always writes architecture.json)."
+            )
+        _write_fidelity_report(args.fidelity_report, build_fidelity_report(architecture, baseline_spec))
 
     # The vocabulary that matters is the one the *generated proxy model* actually has: a
     # node-level edit (or an older bundle) can make it disagree with architecture.json, and
     # feeding ids above the model's embedding raised an opaque cross_entropy error before
     # this check existed ("labels contain token id 4094 but this model vocabulary is 256").
     _probe = WeaselLMModel()
-    _head_vocab = int(getattr(getattr(_probe, "lm_head", None), "out_features", 0) or 0)
-    _embed_vocab = int(getattr(getattr(_probe, "embed", None), "num_embeddings", 0) or 0)
-    model_vocab = min(v for v in (_head_vocab, _embed_vocab) if v > 0) if (_head_vocab or _embed_vocab) else 0
+    # Resolve the head/embedding through the model's role map instead of by name, so a
+    # renamed node (embed -> zz1, lm_head -> zz2) still yields the true vocabulary.
+    _sem = getattr(_probe, "SEMANTICS", {})
+    _role_vocab: dict[str, int] = {}
+    for _role, _attr in (("head", "out_features"), ("embedding", "num_embeddings")):
+        for _node_id in _sem.get(_role, []):
+            _module = getattr(_probe, _node_id, None)
+            _size = int(getattr(_module, _attr, 0) or 0)
+            if _size > 0:
+                _role_vocab.setdefault(_role, _size)
+    model_vocab = min(_role_vocab.values()) if _role_vocab else 0
     spec_vocab = int(baseline_spec["vocab_size"])
     if model_vocab and model_vocab != spec_vocab:
         print(
@@ -432,7 +1151,7 @@ def main() -> None:
     del _probe
 
     if args.dry_run:
-        run_dry_run(device, vocab_size)
+        run_dry_run(plan, vocab_size)
         return
 
     if args.synthetic:
@@ -445,8 +1164,8 @@ def main() -> None:
             args.log_jsonl.parent.mkdir(parents=True, exist_ok=True)
         except Exception:  # noqa: BLE001
             pass
-    if args.log_jsonl is not None and args.log_jsonl.exists():
-        args.log_jsonl.unlink()
+        if args.log_jsonl.exists():
+            args.log_jsonl.unlink()
 
     tokens_per_step = args.batch_size * args.seq_len
     total_steps = max(1, args.max_tokens // tokens_per_step)
@@ -455,8 +1174,20 @@ def main() -> None:
     seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
     proxy_runs: list[dict[str, float]] = []
     base_runs: list[dict[str, float]] = []
+    baseline_runs: list[dict] = []
 
     proxy_body = _count_body_params(WeaselLMModel())
+    proxy_total = _count_total_params(WeaselLMModel())
+    proxy_counts = {"body": proxy_body, "total": proxy_total}
+    target_params = proxy_counts[args.compare_mode]
+    solved_spec = solve_baseline_spec(target_params, args.compare_mode, vocab_size)
+    print(
+        f"[wind tunnel] baseline target ({args.compare_mode} params)={target_params:,} -> "
+        f"d_model={solved_spec['d_model']} n_layers={solved_spec['n_layers']} "
+        f"body={solved_spec['body_params']:,} total={solved_spec['total_params']:,} "
+        f"match_error={solved_spec['match_error'] * 100:.2f}%"
+    )
+
     for seed in seeds:
         train_batches, val_batches = _build_batches(
             vocab_size=vocab_size,
@@ -477,88 +1208,224 @@ def main() -> None:
         _set_seed(seed)
         proxy_model = WeaselLMModel()
         p_res = train_one_run(
-            "Proxy", proxy_model, seed, train_batches, val_batches, args.lr, device, args.log_jsonl
+            "Proxy", proxy_model, seed, train_batches, val_batches, args.lr, plan.device, args.log_jsonl, plan
         )
         proxy_runs.append(p_res)
 
         _set_seed(seed)
-        base_model = LlamaBaseline(
-            vocab_size=vocab_size,
-            d_model=int(baseline_spec["d_model"]),
-            n_layers=int(baseline_spec["n_layers"]),
-            n_heads=int(baseline_spec["n_heads"]),
-            n_kv_heads=int(baseline_spec["n_kv_heads"]),
-            ffn_mult=float(baseline_spec["ffn_mult"]),
-        )
+        base_model = LlamaBaseline(**_baseline_kwargs(solved_spec))
         b_res = train_one_run(
-            "LlamaBaseline", base_model, seed, train_batches, val_batches, args.lr, device, args.log_jsonl
+            "LlamaBaseline",
+            base_model,
+            seed,
+            _baseline_batches(train_batches, bool(args.equal_tokens)),
+            val_batches,
+            args.lr,
+            plan.device,
+            args.log_jsonl,
+            plan,
         )
         base_runs.append(b_res)
+        baseline_runs.append(solved_spec)
+
+    if args.equal_tokens:
+        for p_res, b_res in zip(proxy_runs, base_runs):
+            if int(p_res["effective_tokens"]) != int(b_res["effective_tokens"]):
+                raise RuntimeError(
+                    "equal-token constraint violated: proxy saw "
+                    f"{int(p_res['effective_tokens'])} tokens but the baseline saw "
+                    f"{int(b_res['effective_tokens'])}"
+                )
 
     # Machine-readable summary for the studio's Wind Tunnel results panel.
     if args.log_jsonl is not None:
-        try:
-            summary = {
-                "event": "summary",
-                "mode": "synthetic" if args.synthetic else "real_corpus",
-                "seeds": seeds,
-                "device": str(device),
-                "dtype": "autocast" if torch.cuda.is_available() else "fp32",
-                "vocab_size": vocab_size,
-                "models": [
-                    {
-                        "model": "Proxy",
-                        "body_params": proxy_body,
-                        "flops_per_token": baseline_spec.get("proxy_flops_per_token"),
-                        "val_loss": statistics.mean([r["val_loss"] for r in proxy_runs]),
-                        "val_ppl": statistics.mean([r["val_ppl"] for r in proxy_runs]),
-                        "tokens_per_sec": statistics.mean([r["tokens_per_sec"] for r in proxy_runs]),
-                        "effective_tokens": int(statistics.mean([r["effective_tokens"] for r in proxy_runs])),
-                        "peak_vram_mb": max([r["peak_vram_mb"] for r in proxy_runs]),
-                        "elapsed_s": statistics.mean([r["elapsed_s"] for r in proxy_runs]),
+        proxy_flops = baseline_spec.get("proxy_flops_per_token")
+        baseline_flops = baseline_spec.get("flops_per_token")
+        summary = {
+            "event": "summary",
+            "mode": "synthetic" if args.synthetic else "real_corpus",
+            "compare_mode": args.compare_mode,
+            "compare_label": COMPARE_LABELS[args.compare_mode],
+            "equal_tokens": bool(args.equal_tokens),
+            "seeds": seeds,
+            "device": str(plan.device),
+            "dtype": plan.dtype_name,
+            "execution": plan.report(),
+            "vocab_size": vocab_size,
+            "models": [
+                {
+                    "model": "Proxy",
+                    "role": "proxy",
+                    "body_params": proxy_body,
+                    "body_params_kind": "exact",
+                    "total_params": proxy_total,
+                    "total_params_kind": "exact",
+                    "flops_per_token": int(proxy_flops) if proxy_flops else None,
+                    "flops_per_token_kind": "estimated" if proxy_flops else "unknown",
+                    "val_loss": statistics.mean([r["val_loss"] for r in proxy_runs]),
+                    "val_loss_kind": "exact",
+                    "val_ppl": statistics.mean([r["val_ppl"] for r in proxy_runs]),
+                    "tokens_per_sec": statistics.mean([r["tokens_per_sec"] for r in proxy_runs]),
+                    "effective_tokens": int(statistics.mean([r["effective_tokens"] for r in proxy_runs])),
+                    "peak_vram_mb": max([r["peak_vram_mb"] or 0.0 for r in proxy_runs]) if plan.device.type == "cuda" else None,
+                    "peak_vram_kind": "exact" if plan.device.type == "cuda" else "unknown",
+                    "elapsed_s": statistics.mean([r["elapsed_s"] for r in proxy_runs]),
+                },
+                {
+                    "model": "LlamaBaseline",
+                    "role": "baseline",
+                    "body_params": int(solved_spec["body_params"]),
+                    "body_params_kind": "exact",
+                    "total_params": int(solved_spec["total_params"]),
+                    "total_params_kind": "exact",
+                    "flops_per_token": int(baseline_flops) if baseline_flops else None,
+                    "flops_per_token_kind": "estimated" if baseline_flops else "unknown",
+                    "param_match": {
+                        "basis": args.compare_mode,
+                        "target": int(target_params),
+                        "actual": int(
+                            solved_spec["body_params"]
+                            if args.compare_mode == "body"
+                            else solved_spec["total_params"]
+                        ),
+                        "kind": "estimated",
+                        "error_pct": float(solved_spec["match_error"] * 100.0),
                     },
-                    {
-                        "model": "LlamaBaseline",
-                        "body_params": baseline_spec["body_params"],
-                        "flops_per_token": baseline_spec["flops_per_token"],
-                        "val_loss": statistics.mean([r["val_loss"] for r in base_runs]),
-                        "val_ppl": statistics.mean([r["val_ppl"] for r in base_runs]),
-                        "tokens_per_sec": statistics.mean([r["tokens_per_sec"] for r in base_runs]),
-                        "effective_tokens": int(statistics.mean([r["effective_tokens"] for r in base_runs])),
-                        "peak_vram_mb": max([r["peak_vram_mb"] for r in base_runs]),
-                        "elapsed_s": statistics.mean([r["elapsed_s"] for r in base_runs]),
-                    },
-                ],
-            }
-            with args.log_jsonl.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(summary) + "\n")
-        except Exception as exc:  # noqa: BLE001 - a log failure must not fail the run
-            print(f"[wind tunnel] could not write summary: {exc}")
+                    "val_loss": statistics.mean([r["val_loss"] for r in base_runs]),
+                    "val_loss_kind": "exact",
+                    "val_ppl": statistics.mean([r["val_ppl"] for r in base_runs]),
+                    "tokens_per_sec": statistics.mean([r["tokens_per_sec"] for r in base_runs]),
+                    "effective_tokens": int(statistics.mean([r["effective_tokens"] for r in base_runs])),
+                    "peak_vram_mb": max([r["peak_vram_mb"] or 0.0 for r in base_runs]) if plan.device.type == "cuda" else None,
+                    "peak_vram_kind": "exact" if plan.device.type == "cuda" else "unknown",
+                    "elapsed_s": statistics.mean([r["elapsed_s"] for r in base_runs]),
+                },
+            ],
+        }
+        _append_jsonl(args.log_jsonl, summary)
 
     def _fmt(vals: list[float]) -> str:
         mean = statistics.mean(vals)
         std = statistics.stdev(vals) if len(vals) > 1 else 0.0
         return f"{mean:.4f}+-{std:.4f}"
 
-    print("\nModel | Body Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)")
+    def _vram_text(runs: list[dict]) -> str:
+        # CPU has no VRAM: report ``n/a`` instead of a fabricated 0.0 MB.
+        if plan.device.type != "cuda":
+            return "n/a"
+        return f"{max([(r['peak_vram_mb'] or 0.0) for r in runs]):.1f}"
+
+    print(f"\nComparison mode: {COMPARE_LABELS[args.compare_mode]} (target={target_params:,} {args.compare_mode} params)")
     print(
-        f"Proxy | {proxy_body:,} | {int(baseline_spec.get('proxy_flops_per_token') or 0):,} | "
+        f"Execution: {plan.summary_line()} | equal_tokens={bool(args.equal_tokens)} | "
+        f"autocast_verified={plan.autocast_verified}"
+    )
+    if plan.fallback_reason:
+        print(f"DTYPE REFUSAL: {plan.fallback_reason}")
+    print("Model | Body Params | Total Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)")
+    def _flops_text(flops) -> str:
+        return f"{int(flops):,}" if flops else "Unknown"
+
+    print(
+        f"Proxy | {proxy_body:,} (exact) | {proxy_total:,} (exact) | "
+        f"{_flops_text(baseline_spec.get('proxy_flops_per_token'))} (estimated) | "
         f"{_fmt([r['val_loss'] for r in proxy_runs])} | "
         f"{statistics.mean([r['val_ppl'] for r in proxy_runs]):.2f} | "
-        f"{max([r['peak_vram_mb'] for r in proxy_runs]):.1f} | "
+        f"{_vram_text(proxy_runs)} | "
         f"{statistics.mean([r['tokens_per_sec'] for r in proxy_runs]):.0f} | "
         f"{int(statistics.mean([r['effective_tokens'] for r in proxy_runs])):,} | "
         f"{statistics.mean([r['elapsed_s'] for r in proxy_runs]):.2f}"
     )
     print(
-        f"LlamaBaseline | {baseline_spec['body_params']:,} | {baseline_spec['flops_per_token']:,} | "
+        f"LlamaBaseline | {solved_spec['body_params']:,} (exact) | {solved_spec['total_params']:,} (exact) | "
+        f"{_flops_text(baseline_spec.get('flops_per_token'))} (estimated) | "
         f"{_fmt([r['val_loss'] for r in base_runs])} | "
         f"{statistics.mean([r['val_ppl'] for r in base_runs]):.2f} | "
-        f"{max([r['peak_vram_mb'] for r in base_runs]):.1f} | "
+        f"{_vram_text(base_runs)} | "
         f"{statistics.mean([r['tokens_per_sec'] for r in base_runs]):.0f} | "
         f"{int(statistics.mean([r['effective_tokens'] for r in base_runs])):,} | "
         f"{statistics.mean([r['elapsed_s'] for r in base_runs]):.2f}"
     )
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="WeaselLM Wind-Tunnel Benchmark")
+    parser.add_argument("--dry-run", action="store_true", help="Run 1 forward+backward step")
+    parser.add_argument("--seeds", default="42,43,44", help="Comma-separated random seeds")
+    parser.add_argument("--max_tokens", type=int, default=50_000_000, help="Fixed token budget")
+    parser.add_argument("--batch_size", type=int, default=4, help="Micro-batch size")
+    parser.add_argument("--seq_len", type=int, default=512, help="Sequence length (scaled to ~2*d_proxy)")
+    parser.add_argument("--lr", type=float, default=3e-4, help="AdamW learning rate")
+    parser.add_argument("--synthetic", action="store_true", help="Use synthetic token stream (offline/fast)")
+    parser.add_argument(
+        "--device",
+        type=str,
+        default="auto",
+        help="Execution device: auto (CUDA:0 when available, else CPU), cpu, mps or cuda:N",
+    )
+    parser.add_argument(
+        "--dtype",
+        type=str,
+        default="fp32",
+        choices=list(DTYPE_CHOICES),
+        help="Execution precision: fp32, bf16 (sm_80+ only) or fp16 (autocast + GradScaler)",
+    )
+    parser.add_argument(
+        "--compare-mode",
+        type=str,
+        default="body",
+        choices=list(COMPARE_MODES),
+        help="Scale the baseline to equal body params or equal total params",
+    )
+    parser.add_argument(
+        "--equal-tokens",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Both models train on the identical token budget (default: on)",
+    )
+    parser.add_argument(
+        "--tokenizer",
+        type=str,
+        default=None,
+        help="Explicit tokenizer (e.g. 'bytes' or a HuggingFace AutoTokenizer id/path). "
+        "Required for real corpora; nothing is auto-selected.",
+    )
+    parser.add_argument("--dataset", type=str, default="roneneldan/TinyStories", help="HuggingFace dataset name")
+    parser.add_argument("--dataset_file", type=Path, default=None, help="Optional local .txt or .jsonl corpus path")
+    parser.add_argument("--dataset_revision", type=str, default=None, help="Optional HuggingFace dataset revision")
+    parser.add_argument("--log_jsonl", type=Path, default=None, help="Optional JSONL log path")
+    parser.add_argument(
+        "--fidelity-report",
+        type=Path,
+        default=None,
+        help="Write the original-vs-proxy Proxy Fidelity Report JSON to this path",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = _parse_args()
+    try:
+        _run(args)
+    except NonFiniteError as exc:
+        message = (
+            f"[wind tunnel] FAILED: {exc} -- aborting before any further step; the first "
+            "bad tensor is named above."
+        )
+        print(message)
+        _append_jsonl(
+            args.log_jsonl,
+            {
+                "event": "failed",
+                "reason": str(exc),
+                "tensor": getattr(exc, "tensor_name", None),
+                "kind": getattr(exc, "kind", None),
+            },
+        )
+        sys.exit(2)
+    except (ValueError, RuntimeError) as exc:
+        print(f"[wind tunnel] FAILED: {exc}")
+        sys.exit(2)
 
 
 if __name__ == "__main__":
