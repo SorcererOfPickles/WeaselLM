@@ -419,3 +419,39 @@ def _load_model(model_py: Path):
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     return mod.WeaselLMModel()
+
+
+def test_wind_tunnel_refuses_literal_width_l3() -> None:
+    """A materialized L3 graph with literal widths cannot be proxy-scaled.
+
+    Regression for the B8 residual: the full export is exact, but the Wind Tunnel's
+    scaled proxy would fail at the first matmul. The workflow must be refused with an
+    actionable message instead of crashing.
+    """
+    from weasellm.ui.state import AppState
+
+    st = AppState()
+    st.load_preset("llama")
+    assert st.wind_tunnel_blocker() is None
+
+    st.dive_into("L1", "llama_block")
+    st.dive_into("L2", "attn")
+    st.dive_into("L3", "attn")
+    # Derived previews are not persisted and use "$vars", so they scale fine.
+    assert st.wind_tunnel_blocker() is None
+    key = st.materialize_active_l3()
+    assert key is not None
+    assert st.wind_tunnel_blocker() is None
+
+    # Force a node-level head override -> literal widths in the materialized graph.
+    node = next(n for n in st.blueprint.subgraphs["llama_block"].nodes if n.id == "attn")
+    node.params["n_heads"] = 4
+    node.params["n_kv_heads"] = 1
+    del st.blueprint.l3_graphs[key]
+    st.l3_previews.clear()
+    st.materialize_l3_graph("llama_block", "attn")
+
+    blocker = st.wind_tunnel_blocker()
+    assert blocker is not None
+    assert "风洞" in blocker or "Wind Tunnel" in blocker
+    assert "导出" in blocker or "export" in blocker

@@ -1173,9 +1173,43 @@ class AppState:
         self.last_log = output.strip() or f"Exit code: {proc.returncode}"
         return self.last_log
 
+    def wind_tunnel_blocker(self) -> str | None:
+        """Reason the Wind Tunnel cannot run on this project, or ``None``.
+
+        A materialized L3 graph may carry **literal** projection widths (that is what
+        makes a node-level ``n_heads`` override exact for the full model).  The Wind
+        Tunnel compiles a *scaled proxy*, where those literal widths do not match the
+        proxy ``d_model``, so the proxy fails at the first matmul.  Rather than emit a
+        confusing crash, the workflow is refused with an actionable message.
+        """
+        if not self.blueprint.l3_graphs:
+            return None
+        d_model = int(self.blueprint.global_config.d_model)
+        for key, graph in self.blueprint.l3_graphs.items():
+            for node in graph.nodes:
+                for param in ("in_dim", "out_dim", "dim"):
+                    value = node.params.get(param)
+                    # Derived (parameter-equivalent) graphs use "$d_model"/"$kv_dim"
+                    # strings, which scale with the proxy. A literal int cannot scale,
+                    # so any literal width makes the proxy mis-shaped -> refuse.
+                    if isinstance(value, int) and value > 0:
+                        return (
+                            f"无法运行风洞：已物化的 L3 图 `{key}` 使用了字面维度 "
+                            f"{node.id}.{param}={value}（模型 d_model={d_model}）。"
+                            "风洞会构建缩放代理模型，字面维度无法随之缩放，代理会在矩阵乘处失配。"
+                            "请改用「导出代码」训练全尺寸模型，或删除该 L3 物化图。"
+                        )
+        return None
+
     def start_wind_tunnel_subprocess(self, out_dir: Path) -> None:
         import time
         from weasellm.main import export_blueprint
+
+        blocker = self.wind_tunnel_blocker()
+        if blocker is not None:
+            self.last_log = blocker
+            self.bench_eta_text = "风洞未启动（见日志）"
+            return
 
         export_blueprint(self.blueprint, out_dir)
         wt_dir = out_dir / "wind_tunnel"
