@@ -1,6 +1,6 @@
 # GUI dogfood raw results
 
-git: `52f5f9641bc4da5d71fd04bec6c8acb3a898b776`  |  duration: 27.3s
+git: `3f802b33408c0d839a3cdc50025b7d9dccece414`  |  duration: 27.2s
 
 ## 1. Blank project -> L0 Graph Edit — **PASS**
 layers: Callback
