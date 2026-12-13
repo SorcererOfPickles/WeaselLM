@@ -1,0 +1,592 @@
+{
+  "schema_version": "0.4.0",
+  "meta": {
+    "name": "PHOTON MoD Loop",
+    "description": "PHOTON with MoD (capacity=0.5, ffn_only) on enc1 and repeat_shared SwiGLU."
+  },
+  "global_config": {
+    "vocab_size": 32000,
+    "d_model": 1024,
+    "n_heads": 16,
+    "n_kv_heads": 4,
+    "n_layers": 16,
+    "max_seq_len": 4096,
+    "aux_loss_coef": 0.01,
+    "target_profile": "auto",
+    "proxy_scale": {
+      "vocab_size": 4096,
+      "d_model": 256,
+      "n_heads": 4,
+      "n_kv_heads": 2,
+      "layer_ratio": 0.25,
+      "aspect_ratio_tol": 0.35,
+      "baseline_match": "active_body_params"
+    }
+  },
+  "subgraphs": {
+    "llama_block": {
+      "inputs": [
+        "x"
+      ],
+      "outputs": [
+        "out"
+      ],
+      "nodes": [
+        {
+          "id": "norm1",
+          "type": "RMSNorm",
+          "label": null,
+          "params": {
+            "dim": "$d_model",
+            "eps": 1e-6
+          },
+          "position": [
+            115.0,
+            70.0
+          ]
+        },
+        {
+          "id": "attn",
+          "type": "Attention",
+          "label": null,
+          "params": {
+            "dim": "$d_model",
+            "n_heads": "$n_heads",
+            "n_kv_heads": "$n_kv_heads",
+            "attn_mode": "self",
+            "rope_mode": "self",
+            "mask_type": "causal",
+            "window_size": 512
+          },
+          "position": [
+            275.0,
+            70.0
+          ]
+        },
+        {
+          "id": "res1",
+          "type": "Add",
+          "label": null,
+          "params": {
+            "mode": "add"
+          },
+          "position": [
+            345.0,
+            265.0
+          ]
+        },
+        {
+          "id": "norm2",
+          "type": "RMSNorm",
+          "label": null,
+          "params": {
+            "dim": "$d_model",
+            "eps": 1e-6
+          },
+          "position": [
+            445.0,
+            70.0
+          ]
+        },
+        {
+          "id": "ffn",
+          "type": "SwiGLU",
+          "label": null,
+          "params": {
+            "dim": "$d_model",
+            "mult": 2.6667,
+            "weight_binding": {
+              "mode": "repeat_shared"
+            }
+          },
+          "position": [
+            605.0,
+            70.0
+          ]
+        },
+        {
+          "id": "res2",
+          "type": "Add",
+          "label": null,
+          "params": {
+            "mode": "add"
+          },
+          "position": [
+            665.0,
+            265.0
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "id": "sg_e1",
+          "from": "in:x",
+          "to": "norm1:x"
+        },
+        {
+          "id": "sg_e2",
+          "from": "norm1:out",
+          "to": "attn:x"
+        },
+        {
+          "id": "sg_e3",
+          "from": "in:x",
+          "to": "res1:a"
+        },
+        {
+          "id": "sg_e4",
+          "from": "attn:out",
+          "to": "res1:b"
+        },
+        {
+          "id": "sg_e5",
+          "from": "res1:out",
+          "to": "norm2:x"
+        },
+        {
+          "id": "sg_e6",
+          "from": "norm2:out",
+          "to": "ffn:x"
+        },
+        {
+          "id": "sg_e7",
+          "from": "res1:out",
+          "to": "res2:a"
+        },
+        {
+          "id": "sg_e8",
+          "from": "ffn:out",
+          "to": "res2:b"
+        },
+        {
+          "id": "sg_e9",
+          "from": "res2:out",
+          "to": "out:out"
+        }
+      ]
+    },
+    "local_dec_block": {
+      "inputs": [
+        "x"
+      ],
+      "outputs": [
+        "out"
+      ],
+      "nodes": [
+        {
+          "id": "norm1",
+          "type": "RMSNorm",
+          "label": null,
+          "params": {
+            "dim": "$d_model",
+            "eps": 1e-6
+          },
+          "position": [
+            115.0,
+            70.0
+          ]
+        },
+        {
+          "id": "attn",
+          "type": "Attention",
+          "label": null,
+          "params": {
+            "dim": "$d_model",
+            "n_heads": "$n_heads",
+            "n_kv_heads": "$n_kv_heads",
+            "attn_mode": "self",
+            "rope_mode": "self",
+            "mask_type": "sliding_window",
+            "window_size": 64
+          },
+          "position": [
+            275.0,
+            70.0
+          ]
+        },
+        {
+          "id": "res1",
+          "type": "Add",
+          "label": null,
+          "params": {
+            "mode": "add"
+          },
+          "position": [
+            345.0,
+            265.0
+          ]
+        },
+        {
+          "id": "norm2",
+          "type": "RMSNorm",
+          "label": null,
+          "params": {
+            "dim": "$d_model",
+            "eps": 1e-6
+          },
+          "position": [
+            445.0,
+            70.0
+          ]
+        },
+        {
+          "id": "ffn",
+          "type": "SwiGLU",
+          "label": null,
+          "params": {
+            "dim": "$d_model",
+            "mult": 2.6667
+          },
+          "position": [
+            605.0,
+            70.0
+          ]
+        },
+        {
+          "id": "res2",
+          "type": "Add",
+          "label": null,
+          "params": {
+            "mode": "add"
+          },
+          "position": [
+            665.0,
+            265.0
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "id": "sg_e1",
+          "from": "in:x",
+          "to": "norm1:x"
+        },
+        {
+          "id": "sg_e2",
+          "from": "norm1:out",
+          "to": "attn:x"
+        },
+        {
+          "id": "sg_e3",
+          "from": "in:x",
+          "to": "res1:a"
+        },
+        {
+          "id": "sg_e4",
+          "from": "attn:out",
+          "to": "res1:b"
+        },
+        {
+          "id": "sg_e5",
+          "from": "res1:out",
+          "to": "norm2:x"
+        },
+        {
+          "id": "sg_e6",
+          "from": "norm2:out",
+          "to": "ffn:x"
+        },
+        {
+          "id": "sg_e7",
+          "from": "res1:out",
+          "to": "res2:a"
+        },
+        {
+          "id": "sg_e8",
+          "from": "ffn:out",
+          "to": "res2:b"
+        },
+        {
+          "id": "sg_e9",
+          "from": "res2:out",
+          "to": "out:out"
+        }
+      ]
+    }
+  },
+  "l3_graphs": {},
+  "graph": {
+    "inputs": [
+      "ids"
+    ],
+    "outputs": [
+      "logits"
+    ],
+    "nodes": [
+      {
+        "id": "embed",
+        "type": "TokenEmbedding",
+        "label": null,
+        "params": {
+          "vocab_size": "$vocab_size",
+          "dim": "$d_model"
+        },
+        "position": [
+          60.0,
+          60.0
+        ]
+      },
+      {
+        "id": "chunk1",
+        "type": "Chunk",
+        "label": null,
+        "params": {
+          "chunk_size": 4,
+          "method": "concat_proj",
+          "in_dim": "$d_model",
+          "out_dim": "$d_model",
+          "pad_to_multiple": true
+        },
+        "position": [
+          340.0,
+          60.0
+        ]
+      },
+      {
+        "id": "enc1",
+        "type": "Repeat",
+        "label": null,
+        "params": {
+          "subgraph": "llama_block",
+          "times": "$n_layers",
+          "share_weights": false,
+          "scalable": true,
+          "mod_capacity": 0.5,
+          "mod_scope": "ffn_only"
+        },
+        "position": [
+          620.0,
+          60.0
+        ]
+      },
+      {
+        "id": "chunk2",
+        "type": "Chunk",
+        "label": null,
+        "params": {
+          "chunk_size": 4,
+          "method": "concat_proj",
+          "in_dim": "$d_model",
+          "out_dim": "$d_model",
+          "pad_to_multiple": true
+        },
+        "position": [
+          900.0,
+          60.0
+        ]
+      },
+      {
+        "id": "enc2",
+        "type": "Repeat",
+        "label": null,
+        "params": {
+          "subgraph": "llama_block",
+          "times": "$n_layers",
+          "share_weights": false,
+          "scalable": true
+        },
+        "position": [
+          1180.0,
+          60.0
+        ]
+      },
+      {
+        "id": "unchunk2",
+        "type": "Unchunk",
+        "label": null,
+        "params": {
+          "chunk_size": 4,
+          "method": "linear_split",
+          "in_dim": "$d_model",
+          "out_dim": "$d_model",
+          "intra_chunk_ar": true,
+          "source_chunk": "chunk2"
+        },
+        "position": [
+          1460.0,
+          60.0
+        ]
+      },
+      {
+        "id": "lat1_fuse",
+        "type": "Add",
+        "label": null,
+        "params": {
+          "mode": "add"
+        },
+        "position": [
+          1740.0,
+          60.0
+        ]
+      },
+      {
+        "id": "unchunk1",
+        "type": "Unchunk",
+        "label": null,
+        "params": {
+          "chunk_size": 4,
+          "method": "linear_split",
+          "in_dim": "$d_model",
+          "out_dim": "$d_model",
+          "intra_chunk_ar": true,
+          "source_chunk": "chunk1"
+        },
+        "position": [
+          2020.0,
+          60.0
+        ]
+      },
+      {
+        "id": "unchunk1_norm",
+        "type": "RMSNorm",
+        "label": null,
+        "params": {
+          "dim": "$d_model",
+          "eps": 1e-6
+        },
+        "position": [
+          2300.0,
+          60.0
+        ]
+      },
+      {
+        "id": "tok_fuse",
+        "type": "Add",
+        "label": null,
+        "params": {
+          "mode": "add"
+        },
+        "position": [
+          2580.0,
+          60.0
+        ]
+      },
+      {
+        "id": "local_dec",
+        "type": "Repeat",
+        "label": null,
+        "params": {
+          "subgraph": "local_dec_block",
+          "times": 2,
+          "share_weights": false,
+          "scalable": false
+        },
+        "position": [
+          2860.0,
+          60.0
+        ]
+      },
+      {
+        "id": "final_norm",
+        "type": "RMSNorm",
+        "label": null,
+        "params": {
+          "dim": "$d_model",
+          "eps": 1e-6
+        },
+        "position": [
+          3140.0,
+          60.0
+        ]
+      },
+      {
+        "id": "lm_head",
+        "type": "Linear",
+        "label": null,
+        "params": {
+          "in_dim": "$d_model",
+          "out_dim": "$vocab_size",
+          "bias": false,
+          "tie_weights": true,
+          "tie_to": "embed"
+        },
+        "position": [
+          3420.0,
+          60.0
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "id": "pe1",
+        "from": "in:ids",
+        "to": "embed:ids"
+      },
+      {
+        "id": "pe2",
+        "from": "embed:out",
+        "to": "chunk1:x"
+      },
+      {
+        "id": "pe3",
+        "from": "chunk1:out",
+        "to": "enc1:x"
+      },
+      {
+        "id": "pe4",
+        "from": "enc1:out",
+        "to": "chunk2:x"
+      },
+      {
+        "id": "pe5",
+        "from": "chunk2:out",
+        "to": "enc2:x"
+      },
+      {
+        "id": "pe6",
+        "from": "enc2:out",
+        "to": "unchunk2:x"
+      },
+      {
+        "id": "pe7",
+        "from": "enc1:out",
+        "to": "lat1_fuse:a"
+      },
+      {
+        "id": "pe7b",
+        "from": "unchunk2:out",
+        "to": "lat1_fuse:b"
+      },
+      {
+        "id": "pe7c",
+        "from": "lat1_fuse:out",
+        "to": "unchunk1:x"
+      },
+      {
+        "id": "pe8",
+        "from": "unchunk1:out",
+        "to": "unchunk1_norm:x"
+      },
+      {
+        "id": "pe8b",
+        "from": "embed:out",
+        "to": "tok_fuse:a"
+      },
+      {
+        "id": "pe8c",
+        "from": "unchunk1_norm:out",
+        "to": "tok_fuse:b"
+      },
+      {
+        "id": "pe8d",
+        "from": "tok_fuse:out",
+        "to": "local_dec:x"
+      },
+      {
+        "id": "pe9",
+        "from": "local_dec:out",
+        "to": "final_norm:x"
+      },
+      {
+        "id": "pe10",
+        "from": "final_norm:out",
+        "to": "lm_head:x"
+      },
+      {
+        "id": "pe11",
+        "from": "lm_head:out",
+        "to": "out:logits"
+      }
+    ]
+  }
+}

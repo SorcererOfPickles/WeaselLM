@@ -1,98 +1,122 @@
 # WeaselLM
 
-**WeaselLM** 是一个面向大模型（LLM）结构消融与原型验证的原生桌面 CAD 工具 + 零黑盒 PyTorch 编译器。
-界面基于 Python + DearPyGui，不依赖浏览器内核；设计完的架构可以直接导出成纯 PyTorch 代码去训练，并在内置风洞（Wind Tunnel）里跟基准模型对比。
+**Native desktop LLM architecture CAD + zero-runtime PyTorch compiler.**
+
+在画布上把模型做成真实计算图，从模型一路钻到张量算子，实时看参数量 / FLOPs / KV 成本，
+再导出一份**纯 PyTorch** —— 换一台机器、不装 WeaselLM 也能训练。
 
 > 名字取自传说中唯一能克制蛇怪（Basilisk）的黄鼠狼 —— 用来对抗闭源大模型。
 
-## 核心特性
+状态：**Public Alpha RC1**。哪些已验证、哪些实验性、哪些不支持、哪些还没验证，
+请直接看 [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) —— 那里写得很直白。
 
-- **四级 Houdini 式钻取画布**
-  - **L0 模型总览**：单塔视图，支持 Llama / Looped / MoE / YOCO，底部可一键开关 MTP、MoD
-  - **L1 层内拓扑**：`RMSNorm → Attention → Add → FFN/MoE → Add`，支持「独立定制此层」真实拆分权重
-  - **L2 模块内部**：GQA / RoPE / QK-Norm / 值残差 / Logit 软截断、SwiGLU 倍率、MoE 共享专家与门控
-  - **L3 张量算子图**：原子积木自由连线，并用 `TensorWrangle` 直接写自定义算子
-- **零黑盒导出**：生成 `model.py`、`config.json`、`train_example.py` 与 `wind_tunnel/bench.py`，不依赖 WeaselLM 运行时即可训练
-- **内置风洞**：解析法对齐 Llama 基线，多 seed 训练并实时绘制 Loss 曲线
-- **新手 / 硬核双模式**：新手模式用口语化标签，硬核模式显示完整变量名与张量形状
-- **20 步渐进式教程**：从缩放画布到手搓 MLA、MTP、BitNet 1.58
+---
+
+## 它能做什么
+
+- **四级 Houdini 式钻取**
+  - **L0 宏观图** —— 可自由编辑的模型 DAG：Chunk/Unchunk 梯形、MoD 菱形、虚线 `Repeat` 容器、
+    跨层 skip 弧线，连线上直接标 `[B,S,D]` 张量形状
+  - **L1 层内** —— `RMSNorm → Attention → Add → FFN → Add`，权重共享按组可见
+  - **L2 模块内部** —— GQA、RoPE、QK-Norm、值残差、logit 软截断、SwiGLU 倍率
+  - **L3 算子图** —— Q/K/V/O 投影、`SDPA_Core`，以及直接写公式的 `TensorWrangle`
+- **零运行时导出** —— `model.py` / `config.json` / `train_example.py` / `bench.py`，
+  不含任何 `import weasellm`
+- **实时资源账本** —— 参数（按共享权重去重）、FLOPs、KV 缓存；算不准的地方标 `≈ 估算` / `Unknown`，
+  不会假装是 0
+- **风洞（Wind Tunnel）** —— 小模型代理对分析式对齐的 Llama 基线
+- **显式 L3 物化** —— 浏览 L3 是只读的；把模块转成可编辑子图是一个**明确动作**，
+  且转换前后数值等价（GPU 上逐位一致）
+- **Checkpoint 迁移** —— 转换后参数路径会变（`attn.lam_v → attn.sdpa.lam_v`），
+  WeaselLM 用 `strict=True` 迁移旧权重，不静默吞掉参数
+
+## 安装
+
+```bash
+# 只用编辑器 + 编译器（推荐先这样试）
+pip install -e ".[ui]"
+
+# 需要跑风洞时再加 PyTorch
+pip install -e ".[ui,torch]"
+```
+
+用 `uv` 的话：
+
+```bash
+uv run --extra ui weasellm ui
+```
+
+> 直接 `uv run weasellm ui` **不会**装 GUI 额外依赖，程序会明确提示你加上 `--extra ui`。
 
 ## 快速开始
 
 ```bash
-# 用 uv 直接跑
-uv run weasellm ui
-
-# 或者用 pip 安装
-pip install -e ".[ui,torch,dev]"
-weasellm ui
+weasellm ui                                # 打开工作室
+weasellm build llama --out my_export       # 无界面导出
+python my_export/full_model/model.py --dry-run
 ```
 
-风洞如果想用 N 卡加速：
+带"从空白工程搭一个最小 Transformer"的 5 分钟图文流程见 [QUICKSTART.md](QUICKSTART.md)。
+
+## 预设
+
+| 预设 | 思路 | 参数量 |
+|---|---|---|
+| `llama` | Llama 风格基线（GQA / RoPE / SwiGLU） | 209.0 M |
+| `looped` | 单块循环执行 N 次（全权重共享） | 43.8 M |
+| `selectively_tied` | FFN 共享、Attention 逐轮独立 | 51.7 M |
+| `photon` | 两级分块压缩 + 局部解码器 | 432.4 M |
+| `photon_mod_loop` | PHOTON + FFN-only MoD + 选择性共享循环 | 180.7 M |
+| `moe` / `yoco` | 对照用参考架构 | — |
+
+七个预设都可以 `weasellm build <preset> --out <dir>`。现成工程在 [`examples/`](examples/)。
+
+## 实测数据（不是宣传语）
+
+RC1 验收实跑，RTX 4070 bf16（除非另注）：
+
+| 运行 | 模型 | 结果 |
+|---|---|---|
+| 最小训练 | 7.6 M Llama（GUI 导出包） | loss 8.98 → 1.54，val CE 1.36（ppl 3.91），106k tok/s，577 MB |
+| V100 fp16 | 同上 | loss 8.98 → 1.85，108k tok/s，547 MB，0 NaN |
+| 混合架构探针 | 77.5 M PHOTON | loss 6.49 → 2.64，val CE 2.67，20k tok/s，1.83 GB |
+| PHOTON + MoD 50% | 77.5 M | loss 6.45 → 3.00，1.54 GB |
+| 长上下文 | 432 M PHOTON | S=512 峰值 1803 MB → S=1024 峰值 1882 MB（2.02×，非 4×） |
+
+原生模块 vs 物化后的 L3 模块：18 个 GPU 用例 `max|Δlogits| = 0.0`（causal、
+sliding-window/64、QK-norm、softcap、值残差、GQA，fp32 与 fp16 autocast 都覆盖）。
+FP64 因果性：`max|Δlogits[:, :-1]| = 0.0`。
+
+证据：[`docs/TRAINING_ACCEPTANCE.md`](docs/TRAINING_ACCEPTANCE.md)、
+[`docs/GPU_SEMANTIC_VERIFY.md`](docs/GPU_SEMANTIC_VERIFY.md)、
+[`docs/GUI_DOGFOOD.md`](docs/GUI_DOGFOOD.md)、
+[`docs/RELEASE_ENV_ACCEPTANCE.md`](docs/RELEASE_ENV_ACCEPTANCE.md)、
+[`docs/CLOSURE_ACCEPTANCE.md`](docs/CLOSURE_ACCEPTANCE.md)。
+
+## 目录结构
+
+```
+weasellm/
+  schema.py            # Blueprint / Node / Edge / Subgraph（pydantic）
+  registry/nodes.py    # 节点注册表：形状、参数、FLOPs、校验
+  compiler/            # resolve → dag → shape_infer → weight_binding → codegen
+  ui/                  # DearPyGui 工作室（Amber Laboratory 主题）
+  presets/             # 参考架构
+tests/                 # 222+ 项测试，含 GUI 层与 GPU 门禁
+scripts/               # 验收脚本（GPU 等价、GUI 狗食、真实训练、发布环境）
+docs/                  # 验收记录与审计报告
+```
+
+## 测试
 
 ```bash
-uv pip install torch --index-url https://download.pytorch.org/whl/cu124
+pytest -q                                   # 全量 CPU 测试
+python scripts/gpu_semantic_verify.py       # GPU 等价门禁（需 CUDA torch）
+python scripts/gui_dogfood.py               # GUI 工作流验收（需显示环境）
 ```
 
-### 便携版（无需安装 Python）
+回归策略见 [TESTING.md](TESTING.md)（测试不过不合并）。
 
-把整个 `weasellm` 文件夹拷到本机后，双击 **`install_local.bat`**：它会把程序复制到
-`%LOCALAPPDATA%\WeaselLM`、在桌面创建 `WeaselLM` 快捷方式并启动。之后从桌面快捷方式打开即可。
+## 许可证
 
-> 为什么不能直接双击 `WeaselLM.vbs`？如果文件夹放在网络盘（如 `Y:`）上，Windows 会把
-> `.vbs` 当成「来自网络位置」的脚本并弹出 *Open File - Security Warning*。
-> 拷到本地磁盘后就不会再提示，启动也更快。
-
-也可以直接双击 `launch.bat`（会保留一个控制台窗口，便于看到报错）。
-日志与崩溃记录位于 `~/.weasellm/logs/`。
-
-## 命令行用法
-
-```bash
-weasellm build llama --out ./my_export --zip   # 导出 Llama 预设
-weasellm build yoco --out ./yoco_export        # 导出 YOCO 预设
-pytest -v                                      # 运行测试
-```
-
----
-
-# WeaselLM (English)
-
-**WeaselLM** is a native desktop CAD tool and zero-runtime PyTorch compiler for LLM architecture ablation and prototyping.
-Built on Python + DearPyGui with no browser/WebView; architectures you draw can be exported as plain PyTorch code, trained directly, and compared against a baseline in the built-in wind tunnel.
-
-## Features
-
-- **4-level Houdini-style dive-inside canvas**
-  - **L0 overview**: single-tower view with Llama / Looped / MoE / YOCO presets, MTP and MoD toggles
-  - **L1 block topology**: `RMSNorm → Attention → Add → FFN/MoE → Add`, with real per-layer splitting via "Make Unique"
-  - **L2 module internals**: GQA / RoPE / QK-Norm / value residual / logit soft-capping, SwiGLU ratio, MoE shared experts
-  - **L3 tensor graph**: atomic primitives plus `TensorWrangle` for custom operators
-- **Zero-runtime export**: `model.py`, `config.json`, `train_example.py` and `wind_tunnel/bench.py` with no WeaselLM dependency
-- **Built-in wind tunnel**: analytically matched Llama baseline, multi-seed training with live loss curves
-- **Beginner / Hardcore modes** and a 20-step progressive tutorial
-
-## Quick start
-
-```bash
-uv run weasellm ui
-# or
-pip install -e ".[ui,torch,dev]" && weasellm ui
-```
-
-CUDA acceleration for the wind tunnel:
-
-```bash
-uv pip install torch --index-url https://download.pytorch.org/whl/cu124
-```
-
-Portable build: copy the whole folder to a local disk and run `install_local.bat` once — it copies
-the app to `%LOCALAPPDATA%\WeaselLM`, creates a desktop shortcut and starts it.
-
-> Running `WeaselLM.vbs` straight from a network drive (`Y:`) triggers the Windows
-> *Open File - Security Warning*, because scripts on network locations are treated as untrusted.
-> Copying to a local disk avoids the prompt and starts faster.
-
-## License
-
-MIT
+见 [LICENSE](LICENSE)。

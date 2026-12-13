@@ -1,0 +1,281 @@
+{
+  "schema_version": "0.4.0",
+  "meta": {
+    "name": "Looped Transformer",
+    "description": "Weight-shared Transformer block iterated N times."
+  },
+  "global_config": {
+    "vocab_size": 32000,
+    "d_model": 1024,
+    "n_heads": 16,
+    "n_kv_heads": 4,
+    "n_layers": 16,
+    "max_seq_len": 4096,
+    "aux_loss_coef": 0.01,
+    "target_profile": "auto",
+    "proxy_scale": {
+      "vocab_size": 4096,
+      "d_model": 256,
+      "n_heads": 4,
+      "n_kv_heads": 2,
+      "layer_ratio": 0.25,
+      "aspect_ratio_tol": 0.35,
+      "baseline_match": "active_body_params"
+    }
+  },
+  "subgraphs": {
+    "llama_block": {
+      "inputs": [
+        "x"
+      ],
+      "outputs": [
+        "out"
+      ],
+      "nodes": [
+        {
+          "id": "norm1",
+          "type": "RMSNorm",
+          "label": null,
+          "params": {
+            "dim": "$d_model",
+            "eps": 1e-6
+          },
+          "position": [
+            115.0,
+            70.0
+          ]
+        },
+        {
+          "id": "attn",
+          "type": "Attention",
+          "label": null,
+          "params": {
+            "dim": "$d_model",
+            "n_heads": "$n_heads",
+            "n_kv_heads": "$n_kv_heads",
+            "attn_mode": "self",
+            "rope_mode": "self",
+            "mask_type": "causal",
+            "window_size": 512
+          },
+          "position": [
+            275.0,
+            70.0
+          ]
+        },
+        {
+          "id": "res1",
+          "type": "Add",
+          "label": null,
+          "params": {
+            "mode": "add"
+          },
+          "position": [
+            345.0,
+            265.0
+          ]
+        },
+        {
+          "id": "norm2",
+          "type": "RMSNorm",
+          "label": null,
+          "params": {
+            "dim": "$d_model",
+            "eps": 1e-6
+          },
+          "position": [
+            445.0,
+            70.0
+          ]
+        },
+        {
+          "id": "ffn",
+          "type": "SwiGLU",
+          "label": null,
+          "params": {
+            "dim": "$d_model",
+            "mult": 2.6667
+          },
+          "position": [
+            605.0,
+            70.0
+          ]
+        },
+        {
+          "id": "res2",
+          "type": "Add",
+          "label": null,
+          "params": {
+            "mode": "add"
+          },
+          "position": [
+            665.0,
+            265.0
+          ]
+        }
+      ],
+      "edges": [
+        {
+          "id": "sg_e1",
+          "from": "in:x",
+          "to": "norm1:x"
+        },
+        {
+          "id": "sg_e2",
+          "from": "norm1:out",
+          "to": "attn:x"
+        },
+        {
+          "id": "sg_e3",
+          "from": "in:x",
+          "to": "res1:a"
+        },
+        {
+          "id": "sg_e4",
+          "from": "attn:out",
+          "to": "res1:b"
+        },
+        {
+          "id": "sg_e5",
+          "from": "res1:out",
+          "to": "norm2:x"
+        },
+        {
+          "id": "sg_e6",
+          "from": "norm2:out",
+          "to": "ffn:x"
+        },
+        {
+          "id": "sg_e7",
+          "from": "res1:out",
+          "to": "res2:a"
+        },
+        {
+          "id": "sg_e8",
+          "from": "ffn:out",
+          "to": "res2:b"
+        },
+        {
+          "id": "sg_e9",
+          "from": "res2:out",
+          "to": "out:out"
+        }
+      ]
+    }
+  },
+  "l3_graphs": {},
+  "graph": {
+    "inputs": [
+      "ids"
+    ],
+    "outputs": [
+      "logits"
+    ],
+    "nodes": [
+      {
+        "id": "embed",
+        "type": "TokenEmbedding",
+        "label": null,
+        "params": {
+          "vocab_size": "$vocab_size",
+          "dim": "$d_model"
+        },
+        "position": [
+          240.0,
+          100.0
+        ]
+      },
+      {
+        "id": "layers",
+        "type": "Repeat",
+        "label": null,
+        "params": {
+          "subgraph": "llama_block",
+          "times": "$n_layers",
+          "share_weights": true,
+          "scalable": true
+        },
+        "position": [
+          240.0,
+          220.0
+        ]
+      },
+      {
+        "id": "final_norm",
+        "type": "RMSNorm",
+        "label": null,
+        "params": {
+          "dim": "$d_model",
+          "eps": 1e-6
+        },
+        "position": [
+          240.0,
+          340.0
+        ]
+      },
+      {
+        "id": "lm_head",
+        "type": "Linear",
+        "label": null,
+        "params": {
+          "in_dim": "$d_model",
+          "out_dim": "$vocab_size",
+          "bias": false,
+          "tie_weights": true,
+          "tie_to": "embed"
+        },
+        "position": [
+          240.0,
+          460.0
+        ]
+      },
+      {
+        "id": "mtp",
+        "type": "MTP",
+        "label": null,
+        "params": {
+          "dim": "$d_model",
+          "vocab_size": "$vocab_size",
+          "num_extra_heads": 2,
+          "weight": 0.0
+        },
+        "position": [
+          560.0,
+          460.0
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "from": "in:ids",
+        "to": "embed:ids"
+      },
+      {
+        "id": "e2",
+        "from": "embed:out",
+        "to": "layers:x"
+      },
+      {
+        "id": "e3",
+        "from": "layers:out",
+        "to": "final_norm:x"
+      },
+      {
+        "id": "e4",
+        "from": "final_norm:out",
+        "to": "lm_head:x"
+      },
+      {
+        "id": "e6",
+        "from": "final_norm:out",
+        "to": "mtp:x"
+      },
+      {
+        "id": "e5",
+        "from": "lm_head:out",
+        "to": "out:logits"
+      }
+    ]
+  }
+}
