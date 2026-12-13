@@ -1931,6 +1931,18 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         except Exception:  # noqa: BLE001 - headless test contexts have no viewport
             pass
 
+    def _hotkey_save() -> None:
+        if _ctrl_down() and not _shift_down():
+            _save_loom()
+
+    def _hotkey_save_as() -> None:
+        if _ctrl_down() and _shift_down():
+            _save_loom_as()
+
+    def _hotkey_open() -> None:
+        if _ctrl_down():
+            _open_loom()
+
     def _save_loom_as() -> None:
         """Ask for folder + file name in an in-app panel (Ctrl+Shift+S)."""
         _open_file_panel("save")
@@ -1972,6 +1984,39 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             out.append((label, path))
         return out
 
+    def _nav_file_panel(folder: Path) -> None:
+        """Point the panel at ``folder`` and refresh its listing."""
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except Exception:  # noqa: BLE001 - keep the old folder when it cannot be created
+            pass
+        if dpg.does_item_exist("file_panel_dir"):
+            dpg.set_value("file_panel_dir", str(folder))
+        _refresh_file_panel_list()
+
+    def _make_folder() -> None:
+        """Create a sub-folder inside the panel's current folder."""
+        base = Path(str(dpg.get_value("file_panel_dir") or "")).expanduser()
+        name = str(dpg.get_value("file_panel_new_dir") or "").strip()
+        tokens = get_tokens()
+        if not name:
+            dpg.set_value("file_panel_status", "请填写新文件夹名" if not is_en() else "enter a folder name")
+            return
+        target = base / name
+        try:
+            target.mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            dpg.set_value("file_panel_status", f"已存在: {target.name}")
+            dpg.set_value("file_panel_dir", str(target))
+            _refresh_file_panel_list()
+            return
+        except Exception as exc:  # noqa: BLE001
+            dpg.set_value("file_panel_status", f"新建文件夹失败: {exc}")
+            return
+        dpg.set_value("file_panel_new_dir", "")
+        dpg.set_value("file_panel_status", f"已新建文件夹: {target.name}")
+        _nav_file_panel(target)
+
     def _file_panel_body(mode: str) -> None:
         from weasellm.paths import get_projects_dir
 
@@ -1989,19 +2034,35 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 btn = dpg.add_button(
                     label=label,
                     user_data=str(path),
-                    callback=lambda s, a, u: (dpg.set_value("file_panel_dir", u), _refresh_file_panel_list()),
+                    callback=lambda s, a, u: _nav_file_panel(Path(u)),
                 )
                 dpg.bind_item_theme(btn, get_splitter_theme())
-        dpg.add_input_text(tag="file_panel_dir", label="文件夹 Folder", default_value=str(start_dir), width=-1)
+        dpg.add_input_text(
+            tag="file_panel_dir",
+            label="当前文件夹 Folder",
+            default_value=str(start_dir),
+            width=-1,
+            callback=lambda: _refresh_file_panel_list(),
+        )
+        with dpg.group(horizontal=True):
+            up = dpg.add_button(label="↑ 上一级", callback=lambda: _nav_file_panel(
+                Path(str(dpg.get_value("file_panel_dir") or ".")).expanduser().parent))
+            dpg.bind_item_theme(up, get_splitter_theme())
+            dpg.add_input_text(
+                tag="file_panel_new_dir",
+                hint="新文件夹名…" if not is_en() else "new folder name…",
+                width=200,
+            )
+            new_btn = dpg.add_button(label="新建文件夹 New Folder", callback=lambda: _make_folder())
+            dpg.bind_item_theme(new_btn, get_accent_button_theme())
+        with dpg.child_window(tag="file_panel_list", height=140, border=True):
+            pass
         dpg.add_input_text(
             tag="file_panel_name",
             label="文件名 Name",
             default_value=(state.project_path.name if state.project_path else "untitled.loom"),
             width=-1,
         )
-        if mode == "open":
-            with dpg.child_window(tag="file_panel_list", height=150, border=True):
-                pass
         dpg.add_separator()
         with dpg.group(horizontal=True):
             if mode == "save":
@@ -2013,24 +2074,38 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.add_text("", tag="file_panel_status", color=tokens["border_l1_ctrl"])
 
     def _refresh_file_panel_list() -> None:
+        """List sub-folders (always) and ``*.loom`` projects (open mode)."""
         if not dpg.does_item_exist("file_panel_list"):
             return
-        folder = Path(str(dpg.get_value("file_panel_dir") or "")).expanduser()
+        folder_raw = str(dpg.get_value("file_panel_dir") or "")
+        folder = Path(folder_raw).expanduser()
         tokens = get_tokens()
         dpg.delete_item("file_panel_list", children_only=True)
         if not folder.is_dir():
             dpg.add_text("文件夹不存在" if not is_en() else "folder does not exist",
                          parent="file_panel_list", color=tokens["error"])
             return
-        entries = sorted(folder.glob("*.loom"))[:200]
-        if not entries:
-            dpg.add_text("该文件夹下没有 .loom 工程" if not is_en() else "no .loom project here",
-                         parent="file_panel_list", color=tokens["border_l1_ctrl"])
-        for entry in entries:
+        try:
+            dirs = sorted(p for p in folder.iterdir() if p.is_dir() and not p.name.startswith("."))[:200]
+        except Exception as exc:  # noqa: BLE001 - permission denied etc.
+            dpg.add_text(f"无法读取: {exc}", parent="file_panel_list", color=tokens["error"])
+            return
+        for entry in dirs:
             dpg.add_button(
-                label=entry.name, parent="file_panel_list", width=-1, user_data=entry.name,
-                callback=lambda s, a, u: dpg.set_value("file_panel_name", u),
+                label=f"[DIR] {entry.name}", parent="file_panel_list", width=-1,
+                user_data=str(entry),
+                callback=lambda s, a, u: _nav_file_panel(Path(u)),
             )
+        if dpg.does_item_exist("file_panel_new_dir"):
+            files = sorted(folder.glob("*.loom"))[:200]
+            for entry in files:
+                dpg.add_button(
+                    label=entry.name, parent="file_panel_list", width=-1, user_data=entry.name,
+                    callback=lambda s, a, u: dpg.set_value("file_panel_name", u),
+                )
+        if not dirs and not list(folder.glob("*.loom")):
+            dpg.add_text("空文件夹" if not is_en() else "empty folder",
+                         parent="file_panel_list", color=tokens["border_l1_ctrl"])
 
     def _open_file_panel(mode: str) -> None:
         if dpg.does_item_exist("file_panel"):
@@ -2178,11 +2253,14 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
         with dpg.window(
             tag=tag,
-            popup=True,
+            popup=False,
+            show=True,
             no_title_bar=True,
             no_resize=True,
+            no_collapse=True,
             autosize=False,
-            width=280,
+            width=300,
+            height=420,
             pos=[int(pos[0]), int(pos[1])],
         ):
             dpg.add_text(
@@ -2196,7 +2274,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 callback=lambda: _refresh_matches(),
             )
             dpg.add_separator()
-            with dpg.group(tag="tab_search_list"):
+            with dpg.child_window(tag="tab_search_list", height=-1, border=False):
                 pass
         _refresh_matches()
         dpg.focus_item("tab_search_input")
@@ -2407,6 +2485,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["save_to_path"] = _save_to_path  # type: ignore[assignment]
     tags["open_file_panel"] = _open_file_panel  # type: ignore[assignment]
     tags["tab_search"] = _open_tab_search  # type: ignore[assignment]
+    tags["make_folder"] = _make_folder  # type: ignore[assignment]
+    tags["nav_file_panel"] = _nav_file_panel  # type: ignore[assignment]
     tags["save_loom"] = _save_loom  # type: ignore[assignment]
     tags["on_loom_selected"] = _on_loom_selected  # type: ignore[assignment]
     return tags

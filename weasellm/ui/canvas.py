@@ -754,6 +754,27 @@ def render_node_canvas(
                     attr_tags[f"out:{p}"] = aid
                     tag_to_port[aid] = f"out:{p}"
 
+        # Re-assert every position: the node editor caches its own layout, and a rebuild
+        # after a pan/zoom used to restore stale coordinates (nodes "snapping back").
+        for _nid, (_tag, _z) in list(_LIVE_NODE_TAGS.items()):
+            _gp = positions.get(_nid)
+            if _gp is not None and _item_alive(_tag):
+                _sp = _screen(_gp)
+                try:
+                    dpg.set_item_pos(_tag, [float(_sp[0]), float(_sp[1])])
+                    _LIVE_DRAWN_POS[_nid] = (float(_sp[0]), float(_sp[1]))
+                except Exception:  # noqa: BLE001
+                    pass
+        for _port_key, _tag in list(_LIVE_PORT_TAGS.items()):
+            _target = in_pos if _port_key == "__in__" else out_pos
+            if _item_alive(_tag):
+                _sp = _screen(_target)
+                try:
+                    dpg.set_item_pos(_tag, [float(_sp[0]), float(_sp[1])])
+                    _LIVE_DRAWN_POS[f"{_port_key}:{graph_key}"] = (float(_sp[0]), float(_sp[1]))
+                except Exception:  # noqa: BLE001
+                    pass
+
         for edge in edges:
             src_id = attr_tags.get(edge.source)
             dst_id = attr_tags.get(edge.target)

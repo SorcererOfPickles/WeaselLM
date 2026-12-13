@@ -662,3 +662,64 @@ def test_dragged_node_position_survives_pan_add_and_fit() -> None:
         assert out_after == out_before  # terminal node pinned
     finally:
         dpg.destroy_context()
+
+
+def test_save_panel_can_create_a_folder_and_save_into_it(tmp_path) -> None:
+    """The save panel offers folder navigation and a "New Folder" action.
+
+    The native file browser cannot be used (it aborts the process on big directories), so
+    the panel has its own listing plus folder creation.
+    """
+    import dearpygui.dearpygui as dpg
+
+    from weasellm.ui import app as ui_app
+    from weasellm.ui.state import AppState
+
+    dpg.create_context()
+    try:
+        state = AppState()
+        tags = ui_app.build_ui(state)
+        state.load_preset("llama")
+        tags["save_loom_as"]()
+        assert dpg.does_item_exist("file_panel")
+        assert dpg.does_item_exist("file_panel_new_dir")
+        assert dpg.does_item_exist("file_panel_list")
+
+        dpg.set_value("file_panel_dir", str(tmp_path))
+        dpg.set_value("file_panel_new_dir", "nested")
+        tags["make_folder"]()
+        created = tmp_path / "nested"
+        assert created.is_dir()
+        # the panel follows the new folder
+        assert tmp_path.joinpath("nested").samefile(created)
+
+        dpg.set_value("file_panel_name", "model")
+        tags["save_to_path"](created / "model")
+        assert (created / "model.loom").is_file()
+        assert state.project_path == created / "model.loom"
+    finally:
+        dpg.destroy_context()
+
+
+def test_tab_palette_has_a_fixed_size() -> None:
+    """The Tab palette must not auto-size (that caused a wide->narrow animation)."""
+    import dearpygui.dearpygui as dpg
+
+    from weasellm.ui import app as ui_app
+    from weasellm.ui.state import AppState
+
+    dpg.create_context()
+    try:
+        state = AppState()
+        tags = ui_app.build_ui(state)
+        state.load_preset("llama")
+        state.l0_edit_mode = True
+        state.active_graph = "root"
+        tags["refresh_all"]()
+        tags["tab_search"]()
+        cfg = dpg.get_item_configuration("tab_search_popup")
+        assert cfg.get("width") == 300
+        assert cfg.get("height") == 420
+        assert dpg.does_item_exist("tab_search_input")
+    finally:
+        dpg.destroy_context()
