@@ -82,9 +82,13 @@ class LedgerSummary:
         self.module_stats.append(ModuleStat(module=module, field=field_name, stat=stat))
 
     def _aggregate(self, field_name: str, total: int) -> StatValue:
-        stats = [ms.stat for ms in self.module_stats if ms.field == field_name]
-        unknown = [ms for ms in self.module_stats if ms.field == field_name and ms.stat.value is None]
-        estimated = [ms.stat for ms in stats if ms.kind == "estimated"]
+        # ``module_stats`` holds ``ModuleStat`` entries (module, field, stat); filter by
+        # field first and then read the *inner* StatValue.  The earlier version read
+        # ``.kind``/``.stat`` off the wrapper and blew up with AttributeError as soon as
+        # any module was non-exact (e.g. a hand-written L3 TensorWrangle).
+        entries = [ms for ms in self.module_stats if ms.field == field_name]
+        unknown = [ms for ms in entries if ms.stat.value is None]
+        estimated = [ms for ms in entries if ms.stat.kind == "estimated"]
         if unknown:
             return StatValue.unknown(
                 f"{len(unknown)} module(s) cannot be measured statically: "

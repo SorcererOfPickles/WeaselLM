@@ -536,3 +536,37 @@ def test_ambiguous_legacy_l3_key_has_diagnostic_and_migration_hint(tmp_path: Pat
     state.recompute()
     messages = [d.message for d in state.inf_full.diagnostics]
     assert any("ambiguous" in m and "rename the key to" in m for m in messages), messages
+
+
+def test_aggregation_survives_non_exact_module() -> None:
+    """A non-exact module must degrade to estimated/unknown, never raise.
+
+    Regression: ``LedgerSummary._aggregate`` read ``.kind``/``.stat`` off the
+    ``ModuleStat`` wrapper, so any hand-written L3 ``TensorWrangle`` crashed
+    ``ledger.param_stat`` with AttributeError.
+    """
+    from weasellm.presets.llama import build_llama_preset
+    from weasellm.schema import NodeDef
+
+    bp = build_llama_preset()
+    bp.subgraphs["llama_block"].nodes.append(
+        NodeDef(
+            id="wr_probe",
+            type="TensorWrangle",
+            params={
+                "inputs": ["x"],
+                "outputs": ["out"],
+                "init_code": "self.w = nn.Parameter(torch.ones(2) * 0.5)",
+                "forward_code": "out = x * self.w.mean()",
+            },
+        )
+    )
+    res = resolve_blueprint(bp, proxy=False)
+    inf = infer_shapes_and_ledger(res.blueprint, analyze_dag(res.blueprint))
+    ledger = inf.ledger
+
+    # No exception, and the honesty markers are wired through.
+    assert ledger.param_stat.kind == "estimated"
+    assert ledger.flops_stat.kind == "unknown"
+    assert "llama_block.wr_probe" in ledger.unknown_modules()
+    assert "llama_block.wr_probe" in ledger.estimated_modules()
