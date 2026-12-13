@@ -11,9 +11,14 @@ from weasellm.schema import (
 )
 
 
-def build_llama_preset() -> ArchBlueprint:
-    """Build the canonical Llama-style ArchBlueprint used in M0 vertical slice."""
-    block = SubgraphDef(
+def build_block_subgraph() -> SubgraphDef:
+    """Return the canonical pre-norm Transformer block used by ``llama_block``.
+
+    Extracted so the GUI's "New Block Subgraph" action (RC1 B2) can create a
+    minimal, *valid* block from a blank project instead of hand-writing JSON:
+    RMSNorm -> Attention -> Add(residual) -> RMSNorm -> SwiGLU -> Add.
+    """
+    return SubgraphDef(
         inputs=["x"],
         outputs=["out"],
         nodes=[
@@ -74,6 +79,11 @@ def build_llama_preset() -> ArchBlueprint:
             EdgeDef(id="sg_e9", **{"from": "res2:out", "to": "out:out"}),
         ],
     )
+
+
+def build_llama_preset() -> ArchBlueprint:
+    """Build the canonical Llama-style ArchBlueprint used in M0 vertical slice."""
+    block = build_block_subgraph()
 
     root = GraphDef(
         inputs=["ids"],

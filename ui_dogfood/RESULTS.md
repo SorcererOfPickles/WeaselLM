@@ -1,6 +1,6 @@
 # GUI dogfood raw results
 
-git: `3a405429335b2510abbf1954c6a2104f585aef32`  |  duration: 26.5s
+git: `17db5e63f1122aa1eb558e8f65dc5f1e5cfe27a1`  |  duration: 29.9s
 
 ## 1. Blank project -> L0 Graph Edit — **PASS**
 layers: Callback
@@ -14,19 +14,29 @@ layers: Callback
 - [PASS] L0 edit-mode toggle shows '总览视图'
 - [PASS] ledger exists for the blank model
 - [PASS] File menu is reachable
+- [PASS] File menu offers Open Project (.loom)
+- [PASS] blank-project label is the shipped '新建空白模型'
 
 ## 2. L0 add / connect / configure / delete + diagnostics — **PASS**
 layers: Callback
+- [PASS] Edit menu created a block subgraph
+- [PASS] new block has the minimal valid structure
+- [PASS] new block exposes x -> out ports
+- [PASS] new block ships 9 resolving edges
+- [PASS] L0 toolbar has a new-block button
+- [PASS] toolbar action created a second block
 - [PASS] four L0 nodes added
 - [PASS] node ids match the registry naming
-- [PASS] a fresh Repeat is rejected by the linter
+- [PASS] adding Repeat auto-created its referenced subgraph
+- [PASS] auto-created subgraph is a valid block (not a dangling name)
+- [PASS] Repeat.subgraph is a chooser (not free text)
+- [PASS] chooser lists every registered block subgraph
+- [PASS] Repeat references the block created by the GUI action
 - [PASS] chain edges wired through the GUI link callback
-- [PASS] inspector wrote Repeat.subgraph
 - [PASS] inspector wrote Linear.out_dim
-- [PASS] naming a missing subgraph is diagnosed (not silently ignored)
-- [PASS] the linter reports it in the ledger panel
-- [PASS] the wiring itself produced no other error
-- [PASS] blank project owns no block subgraph
+- [PASS] the Repeat binding is no longer an unknown-subgraph error
+- [PASS] the fully wired blank project is error-free
+- [PASS] blank -> new block -> Repeat -> connect exports successfully
 - [PASS] Repeat deleted
 - [PASS] diagnostics react to the deletion
 
@@ -38,17 +48,26 @@ layers: Callback
 - [PASS] L1 canvas is a node editor
 - [PASS] SwiGLU added inside the block
 - [PASS] SwiGLU linked into the block
-- [PASS] both producers are recorded in the blueprint
-- [PASS] inspector stored the new head counts
+- [PASS] a second producer on one input port is rejected (blueprint unchanged)
+- [PASS] the rejection names the port and the existing producer
+- [PASS] the rejection is surfaced in the log panel
+- [PASS] codegen still uses the surviving producer
+- [PASS] inspector renders n_heads / n_kv_heads as mvInputInt
+- [PASS] head widgets clamp their range
+- [PASS] inspector stored the new head counts as ints
 - [PASS] ledger params changed with the Attention config
 - [PASS] no new error diagnostics
 - [PASS] L2 attention view entered
 - [PASS] L2 view is the module drawlist
+- [PASS] L2 attention panel shows the head counts read-only
 
 ## 4. L3 materialisation of Attention + param edit changes code — **PASS**
 layers: Callback
-- [PASS] breadcrumb returned to L1
-- [PASS] head-override L3 build is rejected by the export dry-run
+- [PASS] head-override L3 conversion is offered (not silently disabled)
+- [PASS] head-override L3 export verifies (no reshape crash)
+- [PASS] K/V projections use literal widths that match SDPA_Core
+- [PASS] SDPA_Core inherits the node head counts
+- [PASS] exported head-override model runs a real forward pass
 - [PASS] L3 view entered
 - [PASS] L3 key is scoped
 - [PASS] derived L3 view is read-only
@@ -92,7 +111,7 @@ layers: Callback
 - [PASS] MoD wrapper carries the configured capacity
 
 ## 7. Undo / redo / save / close / reload — **PASS**
-layers: Callback, State API
+layers: Callback
 - [PASS] RMSNorm added for the undo test
 - [PASS] dangling node is diagnosed
 - [PASS] added node removed again
@@ -106,6 +125,7 @@ layers: Callback, State API
 - [PASS] saved file is a .loom
 - [PASS] project is clean after save
 - [PASS] rebuilt studio starts from the default preset
+- [PASS] File menu offers Open Project
 - [PASS] restored blueprint_hash equals the saved one
 - [PASS] restored ledger matches the saved ledger
 - [PASS] restored project is the saved architecture
@@ -122,8 +142,11 @@ layers: Callback
 - [PASS] metrics were emitted
 - [PASS] val_ppl produced for both models
 - [PASS] per-step JSONL carries the training loss
+- [PASS] JSONL carries measured validation metrics (one final record per run)
 - [PASS] wind tunnel reported a measured MoD activation rate
-- [PASS] ledger still shows ACTUAL as unmeasured
+- [PASS] state.mod_actual_rate captured the measured rate
+- [PASS] ledger ACTUAL cell shows the measured rate
+- [PASS] ledger no longer reports ACTUAL as N/A
 - [PASS] non-synthetic run really used the local corpus
 - [PASS] export action verified the model
 - [PASS] bundle contains full_model/model.py

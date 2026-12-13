@@ -1054,6 +1054,41 @@ def _infer_graph(
     return out_port_shapes
 
 
+def _duplicate_input_edge_diagnostics(blueprint: ArchBlueprint) -> list[LintDiagnostic]:
+    """Flag input ports fed by more than one producer (old projects, RC1 B4).
+
+    The GUI now refuses such a link, but a project saved before the fix can still
+    contain one.  Codegen silently keeps only the last producer, so the duplicate
+    is reported here instead of being re-interpreted without a word.
+    """
+    graphs: list[tuple[str | None, list[NodeDef], list[EdgeDef]]] = [
+        (None, blueprint.graph.nodes, blueprint.graph.edges)
+    ]
+    graphs.extend((sg_id, sg.nodes, sg.edges) for sg_id, sg in blueprint.subgraphs.items())
+    graphs.extend((f"L3:{l3_id}", sg.nodes, sg.edges) for l3_id, sg in blueprint.l3_graphs.items())
+    diagnostics: list[LintDiagnostic] = []
+    for subgraph_id, _nodes, edges in graphs:
+        by_target: dict[str, list[EdgeDef]] = {}
+        for edge in edges:
+            by_target.setdefault(edge.target, []).append(edge)
+        for target, producers in by_target.items():
+            if len(producers) < 2:
+                continue
+            sources = ", ".join(f"'{e.source}'" for e in producers)
+            diagnostics.append(
+                LintDiagnostic(
+                    node_id=target.split(":", 1)[0],
+                    subgraph_id=subgraph_id,
+                    level="error",
+                    message=(
+                        f"Input port '{target}' has {len(producers)} incoming links ({sources}); "
+                        "only the last producer is used. Remove the duplicate link."
+                    ),
+                )
+            )
+    return diagnostics
+
+
 def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> InferenceResult:
     """Infer symbolic tensor shapes along topological order and compute split ledger."""
     edge_shapes: dict[str, TensorShape] = {}
@@ -1069,6 +1104,7 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
     seen_param_ids: set[str] = set()
     binding_plan = resolve_weight_bindings(blueprint)
     diagnostics.extend(binding_plan.diagnostics)
+    diagnostics.extend(_duplicate_input_edge_diagnostics(blueprint))
     seen_binding_keys: set[str] = set()
     emitted_diag_keys: set[str] = set()
 

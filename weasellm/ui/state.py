@@ -15,6 +15,7 @@ from weasellm.compiler.resolve import resolve_blueprint
 from weasellm.compiler.shape_infer import InferenceResult, infer_shapes_and_ledger
 from weasellm.formatting import format_params
 from weasellm.presets import (
+    build_block_subgraph,
     build_llama_preset,
     build_looped_preset,
     build_moe_preset,
@@ -83,6 +84,9 @@ class AppState:
         self.inf_proxy: InferenceResult | None = None
         self.baseline: BaselineSpec | None = None
         self.last_log: str = "Ready."
+        #: Precise reason the last L3 derivation was refused (RC1 B8).  Kept
+        #: separately so ``dive_into`` can surface it instead of a generic message.
+        self.last_l3_error: str | None = None
         self.bench_proc: subprocess.Popen[str] | None = None
         self.bench_log_path: Path | None = None
         self.bench_start_time: float = 0.0
@@ -180,7 +184,9 @@ class AppState:
             if key is None:
                 key = self.l3_key(subgraph_id, node_id)
                 if self._l3_preview_for(subgraph_id, node_id) is None:
-                    self.last_log = (
+                    # The derivation may have refused for a precise reason (e.g. an
+                    # inconsistent node-level head override, RC1 B8); report that.
+                    self.last_log = self.last_l3_error or (
                         f"模块 {node_id} 没有可用的 L3 派生图" if self.plain_mode else f"No L3 graph can be derived for {node_id}"
                     )
                     return
@@ -265,6 +271,7 @@ class AppState:
         if target is None:
             return None
         _, node = target
+        self.last_l3_error = None
         if node.type == "Attention":
             return self._derive_attention_graph(node)
         if node.type == "SwiGLU":
@@ -287,7 +294,8 @@ class AppState:
         preview = self._l3_preview_for(subgraph_id, node_id)
         if preview is None:
             raise ValueError(
-                f"No L3 subgraph can be derived for module {node_id!r} in subgraph {subgraph_id!r}"
+                self.last_l3_error
+                or f"No L3 subgraph can be derived for module {node_id!r} in subgraph {subgraph_id!r}"
             )
         self.history.push(self.blueprint)
         self.blueprint.l3_graphs[key] = preview.model_copy(deep=True)
@@ -420,20 +428,126 @@ class AppState:
         return self.active_graph.startswith("L3:") and self.active_graph[3:] not in self.blueprint.l3_graphs
 
     @staticmethod
-    def _kv_width(dim: ParamValue, n_heads: ParamValue, n_kv_heads: ParamValue) -> ParamValue:
-        """GQA K/V projection width, symbolic where a ``$var`` is in play."""
-        if all(isinstance(v, int) and not isinstance(v, bool) for v in (dim, n_heads, n_kv_heads)):
-            head_dim = int(dim) // max(1, int(n_heads))
-            return max(1, int(n_kv_heads)) * head_dim
-        return "$kv_dim"
+    def _int_param(value: ParamValue, symbolic_value: int) -> int | None:
+        """Resolve a numeric param to an int (``$var`` -> the GlobalConfig value)."""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str):
+            if value.startswith("$"):
+                return int(symbolic_value)
+            try:
+                return int(value)
+            except ValueError:
+                return None
+        if isinstance(value, float) and float(value).is_integer():
+            return int(value)
+        return None
+
+    @classmethod
+    def _literal_dim(cls, value: ParamValue) -> int | None:
+        """The literal dimension behind ``value`` (``None`` for a ``$var``/unknown)."""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and not value.startswith("$"):
+            try:
+                return int(value)
+            except ValueError:
+                return None
+        if isinstance(value, float) and float(value).is_integer():
+            return int(value)
+        return None
+
+    def _attention_head_override(self, node: NodeDef) -> bool:
+        """True when the node's head counts differ from ``GlobalConfig``."""
+        gc = self.blueprint.global_config
+        heads = self._int_param(node.params.get("n_heads", "$n_heads"), gc.n_heads)
+        kv_heads = self._int_param(node.params.get("n_kv_heads", "$n_kv_heads"), gc.n_kv_heads)
+        return heads != gc.n_heads or kv_heads != gc.n_kv_heads
+
+    def attention_l3_error(self, node: NodeDef) -> str | None:
+        """Why converting this Attention to L3 is not self-consistent, else ``None``.
+
+        RC1 B8: the derived graph copies the node's head counts while K/V kept the
+        global ``$kv_dim``, so a node-level override exported a model that crashed at
+        reshape.  The fix emits literal widths when the override (or a literal ``dim``)
+        makes ``$kv_dim`` wrong; when those widths cannot be expressed exactly the
+        conversion is refused here with an actionable reason instead of exporting a
+        broken model.
+        """
+        if node.type != "Attention":
+            return None
+        gc = self.blueprint.global_config
+        p = node.params
+        heads = self._int_param(p.get("n_heads", "$n_heads"), gc.n_heads)
+        kv_heads = self._int_param(p.get("n_kv_heads", "$n_kv_heads"), gc.n_kv_heads)
+        if heads is None or kv_heads is None:
+            return (
+                f"无法将 Attention {node.id} 转换为底层算子图：n_heads/n_kv_heads 必须是整数"
+                f"（当前 n_heads={p.get('n_heads')!r}, n_kv_heads={p.get('n_kv_heads')!r}）。"
+            )
+        literal_dim = self._literal_dim(p.get("dim", "$d_model"))
+        if not (self._attention_head_override(node) or literal_dim is not None):
+            return None  # purely symbolic + global heads: the $var pool is exact
+        base_dim = literal_dim if literal_dim is not None else gc.d_model
+        if heads <= 0 or base_dim % heads != 0:
+            return (
+                f"无法将 Attention {node.id} 转换为底层算子图：dim={base_dim} 不能被 "
+                f"n_heads={heads} 整除，请先修正头数或模型宽度。"
+            )
+        if kv_heads <= 0 or heads % kv_heads != 0:
+            return (
+                f"无法将 Attention {node.id} 转换为底层算子图：n_heads={heads} 不能被 "
+                f"n_kv_heads={kv_heads} 整除。"
+            )
+        return None
+
+    def l3_conversion_blocker(self, key: str) -> str | None:
+        """Public pre-check for the GUI convert button (``None`` = convertible)."""
+        try:
+            subgraph_id, node_id = self._scope_for_key(key)
+            target = self._find_l3_target(subgraph_id, node_id)
+        except Exception:  # noqa: BLE001 - a malformed key must simply be refused
+            return "无法定位该模块的 L3 定义"
+        if target is None:
+            return "无法定位该模块的 L3 定义"
+        _, node = target
+        if node.type != "Attention":
+            return (
+                "暂不可转换：该模块类型转换后无法保证数值等价（FFN 宽度尚不可表达），请保持原生模块。"
+            )
+        return self.attention_l3_error(node)
 
     def _derive_attention_graph(self, node: NodeDef) -> SubgraphDef:
         """Attention -> Linear(Q/K/V) + SDPA_Core + Linear(O), inheriting all params."""
         p = node.params
-        dim = p.get("dim", "$d_model")
-        n_heads = p.get("n_heads", "$n_heads")
-        n_kv_heads = p.get("n_kv_heads", "$n_kv_heads")
-        kv_dim = self._kv_width(dim, n_heads, n_kv_heads)
+        gc = self.blueprint.global_config
+        dim: ParamValue = p.get("dim", "$d_model")
+        n_heads: ParamValue = p.get("n_heads", "$n_heads")
+        n_kv_heads: ParamValue = p.get("n_kv_heads", "$n_kv_heads")
+        error = self.attention_l3_error(node)
+        if error is not None:
+            self.last_l3_error = error
+            return None
+        literal_dim = self._literal_dim(dim)
+        if self._attention_head_override(node) or literal_dim is not None:
+            # B8: emit literal widths that match the node's own head counts so the
+            # K/V projections agree with SDPA_Core (a symbolic $kv_dim would still be
+            # derived from GlobalConfig.n_heads and crash at reshape).
+            heads = self._int_param(n_heads, gc.n_heads)
+            kv_heads = self._int_param(n_kv_heads, gc.n_kv_heads)
+            assert heads is not None and kv_heads is not None  # checked above
+            base_dim = literal_dim if literal_dim is not None else gc.d_model
+            head_dim = base_dim // heads
+            dim = base_dim
+            n_heads = heads
+            n_kv_heads = kv_heads
+            kv_dim: ParamValue = kv_heads * head_dim
+        else:
+            kv_dim = "$kv_dim"
         cross = str(p.get("attn_mode", "self")) == "cross"
         inputs = ["q", "kv"] if cross else ["x"]
         # Cross attention reads the separate KV stream; self attention reuses x.
@@ -548,6 +662,30 @@ class AppState:
                 self.active_graph = top_id
             else:
                 self.active_graph = f"{top_lvl}:{top_id}"
+
+    def _register_block_subgraph(self) -> str:
+        """Create and register a minimal valid Transformer block subgraph.
+
+        RC1 B2: a blank project had no way to obtain a block subgraph, so ``Repeat``
+        could only point at a name that did not exist.  The block itself is the
+        canonical Llama block (RMSNorm -> Attention -> Add -> RMSNorm -> SwiGLU ->
+        Add) with ``x``/``out`` ports, so it is immediately usable and exportable.
+        """
+        idx = 1
+        while f"block_{idx}" in self.blueprint.subgraphs:
+            idx += 1
+        sg_id = f"block_{idx}"
+        self.blueprint.subgraphs[sg_id] = build_block_subgraph()
+        self.dirty = True
+        self.recompute()
+        return sg_id
+
+    def new_block_subgraph(self) -> str:
+        """GUI action: create a fresh minimal block subgraph and return its id."""
+        self.history.push(self.blueprint)
+        sg_id = self._register_block_subgraph()
+        self.last_log = f"已新建模块子图: {sg_id}"
+        return sg_id
 
     def make_unique_subgraph(self, sg_id: str) -> str:
         if sg_id not in self.blueprint.subgraphs:
@@ -770,7 +908,15 @@ class AppState:
             idx += 1
         nid = f"{node_type.lower()}_{idx}"
         spec = NODE_REGISTRY[node_type]
-        g.nodes.append(NodeDef(id=nid, type=node_type, params=dict(spec.default_params), position=pos))
+        node = NodeDef(id=nid, type=node_type, params=dict(spec.default_params), position=pos)
+        # RC1 B2: a newly added Repeat used to point at the empty/missing subgraph
+        # name and could never be wired up on a blank project.  Auto-create a valid
+        # block subgraph (and bind the node to it) instead of leaving it dangling.
+        if node_type == "Repeat":
+            target = str(node.params.get("subgraph", ""))
+            if target not in self.blueprint.subgraphs:
+                node.params["subgraph"] = self._register_block_subgraph()
+        g.nodes.append(node)
         self.recompute()
         self.last_log = f"Added node: {nid} ({node_type})"
         return nid
@@ -795,10 +941,25 @@ class AppState:
             self.last_log = f"已删除 {removed} 个节点" if self.plain_mode else f"Deleted {removed} node(s)"
         return removed
 
-    def add_edge(self, source: str, target: str) -> str:
+    def add_edge(self, source: str, target: str) -> str | None:
+        """Add one link, refusing a second producer for an already-fed input port.
+
+        RC1 B4: the old helper accepted a duplicate target silently; codegen then
+        kept only the last producer while the orphaned module was still built and
+        counted.  A target endpoint is always an input port, so an existing edge
+        with the same target is exactly the illegal case.  Returns the new edge id,
+        or ``None`` (with an actionable ``last_log``) when the link was rejected.
+        """
+        g = self._active_graph_obj()
+        existing_edge = next((e for e in g.edges if e.target == target), None)
+        if existing_edge is not None:
+            self.last_log = (
+                f"已拒绝重复连线: 输入端口 {target} 已有来源 {existing_edge.source} "
+                f"(duplicate input link rejected)"
+            )
+            return None
         if not self._is_l3_preview_active():
             self.history.push(self.blueprint)
-        g = self._active_graph_obj()
         existing = {e.id for e in g.edges}
         idx = len(g.edges) + 1
         while f"e_{idx}" in existing:
@@ -1027,6 +1188,8 @@ class AppState:
         steps_per_seed = max(1, int(self.wt_max_tokens) // (4 * max(1, int(self.wt_seq_len))))
         self.bench_total_steps = len(seeds_list) * steps_per_seed
         self.bench_eta_text = "[Smoke Test] 风洞启动中，预计约 5-15 秒..." if self.wt_synthetic else "风洞启动中..."
+        # B9: a new run has not measured anything yet; never show a stale rate.
+        self.mod_actual_rate = None
         self.proxy_steps.clear()
         self.proxy_losses.clear()
         self.base_steps.clear()
@@ -1069,6 +1232,25 @@ class AppState:
             self.bench_eta_text = ""
             self.last_log = "风洞测试已手动中断。"
 
+    @staticmethod
+    def parse_mod_active_rate(text: str) -> float | None:
+        """Extract the measured ``mod_active_rate=<float>`` from bench output.
+
+        RC1 B9: bench.py already printed this number but nothing assigned it to
+        ``state.mod_actual_rate``, so the ledger's ACTUAL cell could never leave
+        "N/A".  Returns ``None`` when the run printed only ``N/A`` (no MoD wrapper).
+        """
+        import re
+
+        for raw in re.findall(r"mod_active_rate=([0-9]*\.?[0-9]+)", text or ""):
+            try:
+                value = float(raw)
+            except ValueError:
+                continue
+            if 0.0 <= value <= 1.0:
+                return value
+        return None
+
     def poll_wind_tunnel(self) -> bool:
         import json
         import time
@@ -1099,6 +1281,11 @@ class AppState:
         if self.bench_proc is not None and self.bench_proc.poll() is not None:
             out = self.bench_proc.stdout.read() if self.bench_proc.stdout else ""
             raw_log = out.strip() or f"Wind tunnel finished (code {self.bench_proc.returncode})"
+            # B9: capture the measured MoD activation rate so the ledger ACTUAL cell
+            # reflects the run (stays None/“N/A” when the model has no MoD wrapper).
+            measured = self.parse_mod_active_rate(out)
+            if measured is not None:
+                self.mod_actual_rate = measured
             self.last_log = raw_log if raw_log.startswith("[Smoke Test]") else f"[Smoke Test] {raw_log}"
             self.bench_proc = None
             self.bench_eta_text = ""

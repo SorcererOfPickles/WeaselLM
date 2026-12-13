@@ -508,6 +508,12 @@ def render_node_canvas(
         dst_port = tag_to_port.get(dst_tag)
         if state is not None and src_port and dst_port:
             eid = state.add_edge(src_port, dst_port)
+            if eid is None:
+                # B4: the input port already has a producer; state.add_edge rejected
+                # the link (last_log explains why) and no link must be drawn.
+                if on_graph_change is not None:
+                    on_graph_change()
+                return
             lid = dpg.add_node_link(src_tag, dst_tag, parent=sender)
             link_to_edge_id[lid] = eid
             if on_graph_change is not None:

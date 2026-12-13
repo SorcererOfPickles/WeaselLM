@@ -30,9 +30,10 @@ Known harness limitations (reported, not worked around silently):
   (``monkeypatch.setattr(app_module, "get_selected_node_ids", ...)``).  The
   inspector widgets and their callbacks are the real ones; the *selection* is
   simulated.
-* There is no GUI entry point to open a saved ``.loom`` project at all, so the
-  reload half of workflow 7 is driven through ``state.load_loom`` and marked
-  ``State API``.
+* There is no way to click through a native modal file dialog headlessly, so the
+  ``File ▸ Open`` half of workflow 7 fires the project's own exposed file-dialog
+  callback (``tags["on_loom_selected"]``) with a chosen path — the same callback
+  the dialog invokes after the user picks a file.
 
 Usage:
     python scripts/gui_dogfood.py [--out ui_dogfood] [--no-artifacts]
@@ -69,6 +70,7 @@ from weasellm.ui import diagram as diagram_module  # noqa: E402
 from weasellm.ui import inspector as inspector_module  # noqa: E402
 from weasellm.ui.app import build_ui  # noqa: E402
 from weasellm.ui.i18n import t  # noqa: E402
+from weasellm.ui.ledger import render_ledger_panel  # noqa: E402
 from weasellm.ui.state import AppState, blueprint_hash  # noqa: E402
 
 DEFAULT_OUT = ROOT / "ui_dogfood"
@@ -244,6 +246,8 @@ class Gui:
                 )
             if finished:
                 dpg.set_value("log_text", self.state.last_log)
+                # Mirror launch_app: B9's measured MoD rate must reach the ledger.
+                render_ledger_panel("ledger_container", self.state, show_header=False)
             elif self.state.bench_proc is not None and self.state.bench_eta_text:
                 dpg.set_value("log_text", self.state.bench_eta_text)
             dpg.render_dearpygui_frame()
@@ -845,21 +849,20 @@ def wf1_blank(gui: Gui, rec: Recording) -> None:
 
     labels = gui.find_all_labels("menu_file")
     rec.check("File menu is reachable", any(t("file.save") == lb for lb in labels), f"file menu labels={labels}")
-    rec.bug(
-        "B1",
-        "High",
-        "The File menu has no Open/Load entry: a saved .loom project cannot be reopened from the GUI "
-        "(File only offers New / Save / Export PNG).",
-        f"File menu items: {labels}; app.py calls state.load_loom nowhere.",
-        "Callback",
+    rec.check(
+        "File menu offers Open Project (.loom)",
+        any(t("file.open") == lb for lb in labels),
+        f"file menu labels={labels}",
     )
-    rec.bug(
-        "B5",
-        "Low",
-        "Spec/UI label mismatch: the acceptance ticket says '新建空白工程' while the shipped menu item is "
-        "'新建空白模型' (and '从零新建空白模型' under Presets).",
-        f"File menu labels: {labels}",
-        "Callback",
+    # B5 FIXED: the ticket's '新建空白工程' was unified on the shipped label.
+    rec.check(
+        "blank-project label is the shipped '新建空白模型'",
+        t("file.new") == "新建空白模型" and t("file.new") in labels,
+        f"file.new={t('file.new')!r}; file menu labels={labels}",
+    )
+    rec.note(
+        "B5 FIXED: the acceptance ticket's '新建空白工程' label was unified on the shipped "
+        "'新建空白模型' (file.new); the Presets entry keeps its '从零新建空白模型' wording."
     )
 
 
@@ -868,6 +871,43 @@ def wf1_blank(gui: Gui, rec: Recording) -> None:
 # ---------------------------------------------------------------------------
 def wf2_l0_nodes(gui: Gui, rec: Recording) -> None:
     st = gui.state
+
+    # B2 FIXED: the Edit menu can create a minimal, valid block subgraph.
+    edit_item = gui.find(label=t("edit.new_block"), parent="menu_edit", kinds=(MENU_ITEM,))
+    if edit_item is None:
+        raise AssertionError(f"Edit menu has no new-block entry: {gui.find_all_labels('menu_edit')}")
+    gui.fire(edit_item, rec=rec, describe="Edit menu -> 新建模块子图")
+    gui.frame(2)
+    rec.check(
+        "Edit menu created a block subgraph",
+        set(st.blueprint.subgraphs) == {"block_1"},
+        f"subgraphs={list(st.blueprint.subgraphs)}",
+    )
+    block = st.blueprint.subgraphs["block_1"]
+    rec.check(
+        "new block has the minimal valid structure",
+        [n.type for n in block.nodes] == ["RMSNorm", "Attention", "Add", "RMSNorm", "SwiGLU", "Add"],
+        f"types={[n.type for n in block.nodes]}",
+    )
+    rec.check(
+        "new block exposes x -> out ports",
+        block.inputs == ["x"] and block.outputs == ["out"],
+        f"inputs={block.inputs} outputs={block.outputs}",
+    )
+    rec.check("new block ships 9 resolving edges", len(block.edges) == 9, f"edges={len(block.edges)}")
+
+    # The L0 toolbar button next to 编图模式 does the same thing.
+    bar_btn = gui.find(label=t("edit.new_block"), parent="graph_tabs_bar", kinds=(BUTTON,))
+    rec.check("L0 toolbar has a new-block button", bar_btn is not None, gui.find_all_labels("graph_tabs_bar"))
+    if bar_btn is not None:
+        gui.fire(bar_btn, rec=rec, describe="L0 toolbar -> 新建模块子图")
+        gui.frame(2)
+    rec.check(
+        "toolbar action created a second block",
+        set(st.blueprint.subgraphs) == {"block_1", "block_2"},
+        f"subgraphs={list(st.blueprint.subgraphs)}",
+    )
+
     for node_type in ("TokenEmbedding", "Repeat", "RMSNorm", "Linear"):
         item = gui.find(label=node_type, parent="add_node_menu", kinds=(MENU_ITEM,))
         if item is None:
@@ -885,11 +925,40 @@ def wf2_l0_nodes(gui: Gui, rec: Recording) -> None:
         f"ids={ids}",
     )
 
-    pre_errors = error_messages(st)
+    rep_node = next(n for n in st.blueprint.graph.nodes if n.id == rep)
     rec.check(
-        "a fresh Repeat is rejected by the linter",
-        any("Repeat" in m for m in pre_errors),
-        f"errors={pre_errors}",
+        "adding Repeat auto-created its referenced subgraph",
+        str(rep_node.params.get("subgraph", "")) in st.blueprint.subgraphs,
+        f"subgraph={rep_node.params.get('subgraph')!r} registered={list(st.blueprint.subgraphs)}",
+    )
+    auto_sg = st.blueprint.subgraphs[str(rep_node.params.get("subgraph", ""))]
+    rec.check(
+        "auto-created subgraph is a valid block (not a dangling name)",
+        [n.type for n in auto_sg.nodes] == ["RMSNorm", "Attention", "Add", "RMSNorm", "SwiGLU", "Add"],
+        f"types={[n.type for n in auto_sg.nodes]}",
+    )
+
+    # The Repeat inspector now offers a subgraph chooser listing every block.
+    with gui.inspector_selection(rep):
+        combo = gui.inspector_widget("subgraph")
+        rec.check(
+            "Repeat.subgraph is a chooser (not free text)",
+            combo is not None and gui.kind(combo) == COMBO,
+            f"widget={gui.kind(combo) if combo is not None else None}",
+        )
+        if combo is not None:
+            items = [str(i) for i in (gui.cfg(combo).get("items") or [])]
+            rec.check(
+                "chooser lists every registered block subgraph",
+                set(st.blueprint.subgraphs) <= set(items),
+                f"items={items} subgraphs={list(st.blueprint.subgraphs)}",
+            )
+            gui.fire_widget(combo, "block_1", rec=rec, describe="inspector Repeat.subgraph := block_1")
+    gui.frame(1)
+    rec.check(
+        "Repeat references the block created by the GUI action",
+        str(rep_node.params.get("subgraph")) == "block_1",
+        f"params={rep_node.params}",
     )
 
     # Connect the chain with the node-editor's own link callback (a real drag).
@@ -910,54 +979,33 @@ def wf2_l0_nodes(gui: Gui, rec: Recording) -> None:
     )
 
     # Configure params through the *real* inspector widgets.
-    gui.set_node_param(rep, "subgraph", "llama_block", rec=rec)
     gui.set_node_param(lin, "out_dim", "$vocab_size", rec=rec)
     rec.check(
-        "inspector wrote Repeat.subgraph",
-        st.blueprint.graph.nodes[1].params.get("subgraph") == "llama_block",
-        f"params={st.blueprint.graph.nodes[1].params}",
-    )
-    rec.check(
         "inspector wrote Linear.out_dim",
-        st.blueprint.graph.nodes[3].params.get("out_dim") == "$vocab_size",
-        f"params={st.blueprint.graph.nodes[3].params}",
+        next(n for n in st.blueprint.graph.nodes if n.id == lin).params.get("out_dim") == "$vocab_size",
+        f"params={next(n for n in st.blueprint.graph.nodes if n.id == lin).params}",
     )
     post_errors = error_messages(st)
     rec.check(
-        "naming a missing subgraph is diagnosed (not silently ignored)",
-        any("unknown subgraph 'llama_block'" in m for m in post_errors),
+        "the Repeat binding is no longer an unknown-subgraph error",
+        not any("unknown subgraph" in m for m in post_errors),
         f"errors={post_errors}",
     )
-    rec.check(
-        "the linter reports it in the ledger panel",
-        gui.ledger_has("unknown subgraph 'llama_block'"),
-        f"ledger tail={gui.ledger_texts()[-4:]}",
-    )
-    rec.check(
-        "the wiring itself produced no other error",
-        len(post_errors) == 1,
-        f"errors={post_errors}",
-    )
+    rec.check("the fully wired blank project is error-free", not post_errors, f"errors={post_errors}")
     gui.menu("edit.autolayout", menu_tag="menu_edit", rec=rec)
     gui.snap("02a_l0_chain", rec)
 
-    # The blank project has no subgraph named llama_block, and no GUI action can
-    # create one.  The linter flags it, but the from-scratch path is still a dead end.
+    # Export through the GUI action: blank -> new block -> Repeat -> connect works.
+    export_log = gui.export_code(rec=rec)
     rec.check(
-        "blank project owns no block subgraph",
-        not st.blueprint.subgraphs,
-        f"subgraphs={list(st.blueprint.subgraphs)}",
+        "blank -> new block -> Repeat -> connect exports successfully",
+        st.last_dry_run_ok,
+        export_log[-600:],
     )
-    rec.bug(
-        "B2",
-        "High",
-        "A blank project cannot be grown into a transformer: nothing in the GUI creates a block "
-        "subgraph, so a Repeat can only point at a name that does not exist. The linter catches it but "
-        "offers no way forward (no 'create subgraph', no template picker), so the from-scratch path "
-        "is a dead end.",
-        f"after 新建空白模型: subgraphs={list(st.blueprint.subgraphs)}; Add Node offers no "
-        f"'create subgraph' action; Repeat.subgraph was typed by hand as 'llama_block' -> {post_errors}",
-        "Callback",
+    rec.note(
+        "B2 FIXED: a blank project now grows into a transformer through the GUI alone "
+        "(Edit menu/toolbar '新建模块子图', Repeat auto-creates a valid block when missing, "
+        "the Repeat chooser lists it, and export --dry-run passes)."
     )
 
     # Delete a node and watch the diagnostics react.
@@ -1023,44 +1071,77 @@ def wf3_l1_l2(gui: Gui, rec: Recording) -> None:
     sid = new_node.id
 
     gui.link("norm2:out", f"{sid}:x", rec=rec)
+    edges_before = [(e.source, e.target) for e in sg.edges]
+    # B4 FIXED: res2:b is already fed by ffn:out; the link callback must refuse it.
     gui.link(f"{sid}:out", "res2:b", rec=rec)
     edges = [(e.source, e.target) for e in sg.edges]
     rec.check(
         "SwiGLU linked into the block",
-        ("norm2:out", f"{sid}:x") in edges and (f"{sid}:out", "res2:b") in edges,
+        ("norm2:out", f"{sid}:x") in edges,
         f"edges={edges}",
     )
-    # res2:b now has two producers: the GUI accepted it without a word.  Record it.
     producers = [s for s, t in edges if t == "res2:b"]
-    rec.check("both producers are recorded in the blueprint", len(producers) == 2, f"producers={producers}")
+    rec.check(
+        "a second producer on one input port is rejected (blueprint unchanged)",
+        edges == edges_before and len(producers) == 1,
+        f"edges={edges} producers={producers}",
+    )
+    reject_log = st.last_log
+    rec.check(
+        "the rejection names the port and the existing producer",
+        "res2:b" in reject_log and "ffn:out" in reject_log and "拒绝" in reject_log,
+        f"last_log={reject_log!r}",
+    )
+    rec.check(
+        "the rejection is surfaced in the log panel",
+        "res2:b" in gui.log_text(),
+        f"log panel={gui.log_text()!r}",
+    )
+    rec.note(
+        "B4 FIXED: the GUI link callback now rejects a second incoming edge, names the occupied port "
+        "and its existing producer in the log, and old .loom projects with such a duplicate are "
+        "flagged by an 'Input port ... has N incoming links' lint error (see the new pytest)."
+    )
+    # The accepted export still contains the original (ffn) producer.
     model_py = Path.home() / "weasellm_exports" / "full_model" / "model.py"
     gui.export_code(rec=rec)
     exported = model_py.read_text(encoding="utf-8") if model_py.exists() else ""
-    rec.bug(
-        "B4",
-        "Medium",
-        "Two links into the same input port are accepted silently: no lint diagnostic, and codegen keeps "
-        "only one producer (the last one) while the orphaned module is still instantiated and counted. "
-        "Topology changes with no warning.",
-        f"edges into res2:b = {producers}; exported model.py has 'self.{sid}' and no 'v_ffn_out' "
-        f"(ffn dropped from the forward): {'v_ffn_out' not in exported}",
-        "Callback",
-    )
-    rec.note(
-        "Whether a real mouse drag can create a second link into one input is unverified (DPG may or may "
-        "not block it). The link callback itself accepts it."
+    rec.check(
+        "codegen still uses the surviving producer",
+        st.last_dry_run_ok and "v_ffn_out" in exported,
+        f"last_dry_run_ok={st.last_dry_run_ok}",
     )
 
     gui.menu("edit.autolayout", menu_tag="menu_edit", rec=rec)
     gui.snap("03c_L1_swiglu", rec)
 
     params_before = st.inf_full.ledger.total_params
-    gui.set_node_param("attn", "n_heads", "8", rec=rec)
-    gui.set_node_param("attn", "n_kv_heads", "4", rec=rec)
+    # B6 FIXED: n_heads / n_kv_heads are int widgets, not free text.
+    with gui.inspector_selection("attn"):
+        heads_widget = gui.inspector_widget("n_heads")
+        kv_widget = gui.inspector_widget("n_kv_heads")
+        rec.check(
+            "inspector renders n_heads / n_kv_heads as mvInputInt",
+            heads_widget is not None
+            and kv_widget is not None
+            and gui.kind(heads_widget) == INPUT_INT
+            and gui.kind(kv_widget) == INPUT_INT,
+            f"kinds={gui.kind(heads_widget) if heads_widget is not None else None} / "
+            f"{gui.kind(kv_widget) if kv_widget is not None else None}",
+        )
+        if heads_widget is not None:
+            cfg = gui.cfg(heads_widget)
+            rec.check(
+                "head widgets clamp their range",
+                float(cfg.get("min_value", 0)) >= 1 and float(cfg.get("max_value", 0)) >= 1,
+                f"n_heads min={cfg.get('min_value')} max={cfg.get('max_value')}",
+            )
+    gui.set_node_param("attn", "n_heads", 8, rec=rec)
+    gui.set_node_param("attn", "n_kv_heads", 4, rec=rec)
     attn = next(n for n in sg.nodes if n.id == "attn")
     rec.check(
-        "inspector stored the new head counts",
-        str(attn.params.get("n_heads")) == "8" and str(attn.params.get("n_kv_heads")) == "4",
+        "inspector stored the new head counts as ints",
+        attn.params.get("n_heads") == 8 and attn.params.get("n_kv_heads") == 4,
         f"params={attn.params}",
     )
     params_after = st.inf_full.ledger.total_params
@@ -1071,16 +1152,6 @@ def wf3_l1_l2(gui: Gui, rec: Recording) -> None:
     )
     rec.check("no new error diagnostics", not error_messages(st), f"errors={error_messages(st)}")
     gui.snap("03d_attention_params", rec)
-    rec.bug(
-        "B6",
-        "Low",
-        "Attention head counts are only editable as free text in the L1 inspector (the symbolic value "
-        "'$n_heads' is rendered as an mvInputText and any string is accepted, e.g. '8'); the L2 Attention "
-        "panel does not expose n_heads / n_kv_heads at all.",
-        f"inspector widget kind for n_heads = mvInputText, stored value = {attn.params.get('n_heads')!r}; "
-        f"L2 attention panel labels = {[str(gui.cfg(i).get('label')) for i in gui.walk('canvas_container') if gui.kind(i) in (COMBO, CHECKBOX, INPUT_FLOAT)]}",
-        "Callback",
-    )
 
     # L2 view (module internals) of Attention, through the node's own button.
     attn_node_tag = canvas_module._LIVE_NODE_TAGS["attn"][0]
@@ -1091,6 +1162,13 @@ def wf3_l1_l2(gui: Gui, rec: Recording) -> None:
     gui.frame(3)
     rec.check("L2 attention view entered", st.nav_stack[-1] == ("L2", "attn"), f"nav={st.nav_stack}")
     rec.check("L2 view is the module drawlist", gui.tags["view_kind"]() == "module", gui.tags["view_kind"]())
+    l2_texts = gui.text_items("canvas_container")
+    rec.check(
+        "L2 attention panel shows the head counts read-only",
+        any("n_heads = 8" in txt and "n_kv_heads = 4" in txt for txt in l2_texts),
+        f"L2 texts={l2_texts[-6:]}",
+    )
+    rec.note("B6 FIXED: head counts are int widgets at L1 and visible read-only at L2.")
     gui.snap("03e_L2_attention", rec)
 
 
@@ -1101,48 +1179,88 @@ def wf4_l3(gui: Gui, rec: Recording) -> None:
     st = gui.state
 
     # ---------------------------------------------------------------
-    # 4a. Consistency probe: a node-level n_heads override + L3 convert.
+    # 4a. Consistency probe: node-level head override + L3 convert (B8).
+    #     The GlobalConfig is shrunk through the real inspector widgets so the
+    #     exported model can be run for a real forward pass, not just --dry-run.
     # ---------------------------------------------------------------
-    gui.goto_l3_attn(rec=rec)
-    # Back to L1 through the breadcrumb, override the head count, re-derive L3.
-    crumb = gui.find(label=t("crumb.block"), parent="graph_tabs_bar", kinds=(BUTTON,))
-    if crumb is None:
-        raise AssertionError(f"no L1 breadcrumb: {gui.find_all_labels('graph_tabs_bar')}")
-    gui.fire(crumb, rec=rec, describe="breadcrumb '标准思考层' (L3 -> L1)")
-    gui.frame(3)
-    rec.check("breadcrumb returned to L1", st.nav_stack[-1][0] == "L1", f"nav={st.nav_stack}")
-    gui.set_node_param("attn", "n_heads", "8", rec=rec)
+    gui.menu("preset.llama", menu_tag="menu_presets", rec=rec)
+    gui.ensure_overview(rec=rec)
+    gui.enter_l1_block(rec=rec)
+    gui.set_global_config("d_model", 256, rec=rec)
+    gui.set_global_config("n_heads", 8, rec=rec)
+    gui.set_global_config("n_kv_heads", 4, rec=rec)
+    gui.set_global_config("n_layers", 2, rec=rec)
+    # A node-level override that does NOT match GlobalConfig (8/4): 4 heads / 1 KV.
+    gui.set_node_param("attn", "n_heads", 4, rec=rec)
+    gui.set_node_param("attn", "n_kv_heads", 1, rec=rec)
     gui.goto_l3_attn_from_l1(rec=rec)
     convert = gui.find(label="转换为可编辑子图", parent="graph_tabs_bar", kinds=(BUTTON,))
     if convert is None:
         raise AssertionError(f"no convert button at L3: {gui.find_all_labels('graph_tabs_bar')}")
+    rec.check(
+        "head-override L3 conversion is offered (not silently disabled)",
+        bool(gui.cfg(convert).get("enabled")),
+        str(gui.cfg(convert)),
+    )
     gui.fire(convert, rec=rec, describe="press '转换为可编辑子图' (Convert to Editable)")
     gui.frame(3)
     probe_log = gui.export_code(rec=rec)
     probe_key = st.nav_stack[-1][1]
     probe_graph = st.blueprint.l3_graphs.get(probe_key)
-    kv_dim = next((n.params.get("out_dim") for n in (probe_graph.nodes if probe_graph else [])
-                   if n.id == "k_proj"), None)
+    k_out = next((n.params.get("out_dim") for n in (probe_graph.nodes if probe_graph else [])
+                  if n.id == "k_proj"), None)
+    v_out = next((n.params.get("out_dim") for n in (probe_graph.nodes if probe_graph else [])
+                  if n.id == "v_proj"), None)
     sdpa_params = next((n.params for n in (probe_graph.nodes if probe_graph else [])
-                        if n.id == "sdpa"), None)
+                        if n.id == "sdpa"), None) or {}
     rec.check(
-        "head-override L3 build is rejected by the export dry-run",
-        st.last_dry_run_ok is False and "invalid for input of size" in probe_log,
+        "head-override L3 export verifies (no reshape crash)",
+        st.last_dry_run_ok is True and "invalid for input of size" not in probe_log,
         f"last_dry_run_ok={st.last_dry_run_ok}; log={probe_log[-400:]!r}",
     )
-    rec.bug(
-        "B8",
-        "Medium",
-        "Converting an Attention whose node-level n_heads differs from GlobalConfig produces an "
-        "inconsistent L3 subgraph: SDPA_Core inherits the node's n_heads while the K/V projections keep "
-        "the global $kv_dim, so the exported model raises a reshape error in forward(). The GUI only "
-        "catches it at the export dry-run.",
-        f"node n_heads='8' (global n_heads=16); L3 k_proj out_dim={kv_dim!r}, "
-        f"sdpa n_heads={sdpa_params.get('n_heads')!r} n_kv_heads={sdpa_params.get('n_kv_heads')!r}; "
-        f"export log tail={probe_log[-300:]!r}",
-        "Callback",
+    rec.check(
+        "K/V projections use literal widths that match SDPA_Core",
+        k_out == 64 and v_out == 64,
+        f"global n_heads=8/kv=4/d=256; node n_heads=4/kv=1; k_proj={k_out!r} v_proj={v_out!r}",
     )
-    gui.snap("04a_l3_head_override_broken", rec)
+    rec.check(
+        "SDPA_Core inherits the node head counts",
+        int(sdpa_params.get("n_heads", 0)) == 4
+        and int(sdpa_params.get("n_kv_heads", 0)) == 1
+        and int(sdpa_params.get("dim", 0)) == 256,
+        f"sdpa={sdpa_params}",
+    )
+    # Prove the exported model really runs forward (the old one raised at reshape).
+    exports = Path.home() / "weasellm_exports"
+    forward_code = (
+        "import torch\n"
+        "from model import WeaselLMModel\n"
+        "m = WeaselLMModel().eval()\n"
+        "x = torch.randint(0, 16, (2, 8))\n"
+        "with torch.no_grad():\n"
+        "    out = m(x)\n"
+        "logits = out[0] if isinstance(out, tuple) else out\n"
+        "print('FORWARD OK', tuple(logits.shape))\n"
+    )
+    fwd = subprocess.run(
+        [sys.executable, "-c", forward_code],
+        cwd=str(exports / "full_model"),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    fwd_out = (fwd.stdout or "") + (fwd.stderr or "")
+    rec.check(
+        "exported head-override model runs a real forward pass",
+        fwd.returncode == 0 and "FORWARD OK" in fwd_out,
+        f"rc={fwd.returncode} out={fwd_out[-500:]!r}",
+    )
+    rec.note(
+        "B8 FIXED: _derive_attention_graph emits literal dim/kv_dim widths whenever the node-level "
+        "head counts differ from GlobalConfig (or dim is literal); unsatisfiable overrides are refused "
+        "with a clear log. The converted model exports and runs forward() without a reshape error."
+    )
+    gui.snap("04a_l3_head_override_fixed", rec)
 
     # ---------------------------------------------------------------
     # 4b. Clean, fully GUI-driven materialisation run.
@@ -1405,9 +1523,13 @@ def wf7_undo_save_reload(gui: Gui, rec: Recording) -> None:
     gui.build("WeaselLM - GUI Dogfood (rebuilt)")
     st = gui.state
     rec.check("rebuilt studio starts from the default preset", st.blueprint.meta.name.startswith("Llama"))
-    # No GUI entry point loads a project (bug B1) -> drive the method the UI would call.
-    rec.act("State API", f"state.load_loom({loom}) -- no GUI Open action exists (see B1)")
-    st.load_loom(Path(loom))
+    # File -> Open (Ctrl+O) exists (B1 fixed).  The modal dialog itself cannot be
+    # clicked headlessly, so its exposed file-dialog callback is fired with the path.
+    open_item = gui.find(label=t("file.open"), parent="menu_file", kinds=(MENU_ITEM,))
+    rec.check("File menu offers Open Project", open_item is not None, gui.find_all_labels("menu_file"))
+    rec.act("Callback", f"file-dialog callback on_loom_selected({{'file_path_name': {str(loom)!r}}})")
+    on_loom = gui.tags["on_loom_selected"]
+    dpg.run_callbacks([(on_loom, None, {"file_path_name": str(loom)}, None)])
     gui.tags["refresh_all"]()
     gui.frame(3)
     rec.check(
@@ -1501,34 +1623,42 @@ def wf8_analysis_windtunnel_export(gui: Gui, rec: Recording, corpus: Path) -> di
         all("loss" in r for r in records) and len(records) >= 2,
         f"records={len(records)} keys={sorted(records[0]) if records else []}",
     )
-    rec.bug(
-        "B7",
-        "Low",
-        "The per-step wind-tunnel JSONL that the GUI reads back (state.poll_wind_tunnel) contains only "
-        "training losses: val_loss / val_ppl / tokens_per_sec are returned by bench.py and printed, but "
-        "never written to the JSONL, so validation quality cannot be charted or persisted from the GUI.",
-        f"JSONL record keys={sorted(records[-1])}",
-        "Callback",
+    val_records = [r for r in records if "val_loss" in r and "val_ppl" in r]
+    rec.check(
+        "JSONL carries measured validation metrics (one final record per run)",
+        len(val_records) >= 2 and all(float(r["val_ppl"]) > 0 for r in val_records),
+        f"val_records={len(val_records)} keys={sorted(records[-1]) if records else []}",
+    )
+    rec.note(
+        "B7 FIXED: train_one_run appends a final JSONL record with the measured val_loss/val_ppl; "
+        "no val fields are written when the run had no validation batch (covered by pytest)."
     )
     rec.check(
         "wind tunnel reported a measured MoD activation rate",
         "mod_active_rate=0." in run_output,
         f"run output tail={run_output[-260:]!r}",
     )
+    measured_rate = st.mod_actual_rate
     rec.check(
-        "ledger still shows ACTUAL as unmeasured",
-        gui.ledger_has("N/A"),
-        f"ledger tail={gui.ledger_texts()[-4:]}",
+        "state.mod_actual_rate captured the measured rate",
+        measured_rate is not None and 0.0 <= float(measured_rate) <= 1.0,
+        f"state.mod_actual_rate={measured_rate!r}",
     )
-    rec.bug(
-        "B9",
-        "Medium",
-        "The wind tunnel prints the measured MoD activation rate (mod_active_rate=...), but nothing ever "
-        "assigns state.mod_actual_rate, so the ledger's ACTUAL cell and the MoD note can never leave "
-        "'N/A (not measured)' even after a real run.",
-        f"printed 'mod_active_rate=0.xxxx'; state.mod_actual_rate={st.mod_actual_rate!r}; "
-        "only reader is ledger._measured_activation_rate (grep: no writer in weasellm/).",
-        "Callback",
+    measured_pct = int(round(float(measured_rate) * 100)) if measured_rate is not None else None
+    ledger_texts = gui.ledger_texts()
+    rec.check(
+        "ledger ACTUAL cell shows the measured rate",
+        measured_pct is not None and any(f"ACTUAL RATE = {measured_pct}%" in txt for txt in ledger_texts),
+        f"expected ACTUAL RATE = {measured_pct}%; ledger tail={ledger_texts[-4:]}",
+    )
+    rec.check(
+        "ledger no longer reports ACTUAL as N/A",
+        not any("ACTUAL RATE = N/A" in txt for txt in ledger_texts),
+        f"ledger tail={ledger_texts[-4:]}",
+    )
+    rec.note(
+        "B9 FIXED: poll_wind_tunnel parses mod_active_rate=<float> into state.mod_actual_rate (and the "
+        "finish path repaints the ledger); a run without MoD keeps ACTUAL = N/A."
     )
     rec.check(
         "non-synthetic run really used the local corpus",
