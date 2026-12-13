@@ -278,7 +278,11 @@ for dt in (torch.float16, torch.bfloat16):
 # bfloat16  tensor(93696.)   tensor(True)
 ```
 
-Consequence for the acceptance: the V100 (no native bf16) runs the PHOTON probe in **fp32**; the fp16 evidence on the V100 uses the llama-shape model, which has no zero-padded `Unchunk` (and is clean). Suggested fix, not applied here because model math is frozen for RC1: raise the `RMSNorm` eps floor (e.g. `1e-2` still caps the gain at 10x), or skip the norm for the padded position, or run that norm in fp32. Forward is finite, which is why `gpu_semantic_verify` passes -- this is a training-path issue only.
+Consequence for the acceptance: the V100 (no native bf16) ran the PHOTON probe in **fp32** at the time of this run; the fp16 evidence on the V100 used the llama-shape model, which has no zero-padded `Unchunk` (and is clean). Forward is finite, which is why `gpu_semantic_verify` passes -- this is a training-path issue only.
+
+**Resolved in `rc1/fp16-stability` (`37b57dc`, rebased on `17db5e6`, merged as `fc0740e`)**: PHOTON fp16 autocast now trains finite -- 20/20 steps on the RTX 4070 (acceptance proxy, bs=4/seq=256, no GradScaler: loss `6.4825 -> 0.0791`, grad_norm `2.0359 -> 0.0139`, max|grad| `0.00725 -> 0.000154`) and 5/5 steps on the V100 (loss `6.4825 -> 1.4376`, grad_norm `2.0359 -> 1.1093`), while fp32/bf16 logits and every parameter gradient remain bit-identical to the pre-fix build (`max|Delta| = 0.0`); fp16 gradients are numerically equivalent in trajectory but **not** bit-identical to fp32 -- that is the documented fp16 trade-off.
+
+Mechanism correction: the 1000x padded-row gain inside `Unchunk.in_norm` is dropped by `F.pad`'s backward and cannot NaN a no-scaler run on its own; the fatal rows are the *real* chunk-0 zero rows that reach the next RMSNorm (`unchunk1.ar_norm`: `162.4 -> 65,312` = inf), which is why a pad-only fix would not have fixed it. The applied fix re-attaches an exact zero row after `in_norm` and caps the fp16 gain at 10 (`_FP16_MAX_GAIN`), an exact no-op for fp32/bf16.
 
 ## 10. App-native `bench.py`
 
