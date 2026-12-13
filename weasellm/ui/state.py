@@ -67,6 +67,8 @@ class AppState:
         self.graph_zoom: float = 1.0
         self.pan_x: float = 0.0
         self.pan_y: float = 0.0
+        #: Legacy flag (Maya-style wheel: the wheel always zooms over the canvas now).
+        #: Kept so older sessions and callers that read it keep loading unchanged.
         self.wheel_zoom_mode: bool = False
         #: Measured MoD activation rate from a wind-tunnel run (None = never measured).
         self.mod_actual_rate: float | None = None

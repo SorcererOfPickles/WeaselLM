@@ -1,8 +1,18 @@
-"""Single-tower centered vertical architecture diagram with expandable layer cross-section."""
+"""Single-tower centered vertical architecture diagram with expandable layer cross-section.
+
+Drawlists are sized from the *measured* content box of what was actually drawn (see
+:class:`_DrawListMeasurer`), so a wide expanded-loop layout is never cropped on the
+left and a tall module diagram is never cropped at the bottom.  Every DearPyGui item
+mutation goes through a ``does_item_exist`` + ``try/except`` guard because clicking a
+breadcrumb rebuilds the diagram while old drawlist ids may still be referenced.
+"""
 
 from __future__ import annotations
 
-from typing import Callable
+import itertools
+import math
+from dataclasses import dataclass
+from typing import Callable, Iterable
 
 import dearpygui.dearpygui as dpg
 
@@ -19,6 +29,316 @@ from weasellm.ui.viewport import Bounds
 
 #: Content bounds of the last drawn tower (zoom=1 units) so the app can Fit All it.
 _LAST_DIAGRAM_BOUNDS: Bounds | None = None
+#: Content bounds of the last drawn L2 module diagram (zoom=1 units).
+_LAST_MODULE_BOUNDS: Bounds | None = None
+#: Canvas/origin/content box of the most recent diagram draw (inspection + tests).
+_LAST_DRAWLIST_GEOMETRY: "DrawListGeometry | None" = None
+
+#: Padding kept around a drawlist's measured content box (px).
+DRAWLIST_PADDING = 12.0
+
+#: Monotonic counter for globally unique DearPyGui tags (drawlists, handler registries).
+_TAG_SEQ = itertools.count(1)
+
+
+def _unique_tag(prefix: str) -> str:
+    """A fresh, globally unique tag (duplicate/stale ids are a real DearPyGui crash)."""
+    return f"{prefix}_{next(_TAG_SEQ)}"
+
+
+def _item_alive(tag) -> bool:
+    """``dpg.does_item_exist`` that also tolerates a destroyed context."""
+    if tag is None:
+        return False
+    try:
+        return bool(dpg.does_item_exist(tag))
+    except Exception:  # noqa: BLE001 - item registry not ready / context destroyed
+        return False
+
+
+def _safe_delete(tag) -> None:
+    """Delete an item only when it still exists (never raises)."""
+    if not _item_alive(tag):
+        return
+    try:
+        dpg.delete_item(tag)
+    except Exception:  # noqa: BLE001 - already gone
+        pass
+
+
+def _safe_bind_theme(item_tag, theme) -> bool:
+    """Bind a theme only when the target still exists (stale ids raise in DPG)."""
+    if theme is None or not _item_alive(item_tag):
+        return False
+    try:
+        dpg.bind_item_theme(item_tag, theme)
+    except Exception:  # noqa: BLE001 - item vanished between the check and the bind
+        return False
+    return True
+
+
+def _clear_children(parent_tag) -> None:
+    """Drop the previous drawing without ever touching a destroyed parent."""
+    if not _item_alive(parent_tag):
+        return
+    try:
+        dpg.delete_item(parent_tag, children_only=True)
+    except Exception:  # noqa: BLE001 - parent disappeared mid-rebuild
+        pass
+
+
+def _safe_bind_click(drawlist_tag, callback, *, user_data=None, prefix: str = "diagram_click_handler") -> str | None:
+    """Create a uniquely tagged item-handler registry and bind it defensively.
+
+    DearPyGui raises ``[1005] Item not found`` when a drawlist is rebuilt while an old
+    id is still referenced (clicking a breadcrumb rebuilds the diagram), so the target
+    is re-checked before and after registry creation and every failure is swallowed
+    instead of taking the whole UI refresh down.
+    """
+    if not _item_alive(drawlist_tag):
+        return None
+    handler_tag = _unique_tag(prefix)
+    try:
+        with dpg.item_handler_registry(tag=handler_tag):
+            dpg.add_item_clicked_handler(callback=callback, user_data=user_data)
+    except Exception:  # noqa: BLE001 - registry creation failed
+        _safe_delete(handler_tag)
+        return None
+    if not _item_alive(drawlist_tag):
+        _safe_delete(handler_tag)
+        return None
+    try:
+        dpg.bind_item_handler_registry(drawlist_tag, handler_tag)
+    except Exception:  # noqa: BLE001 - the drawlist disappeared mid-rebuild
+        _safe_delete(handler_tag)
+        return None
+    return handler_tag
+
+
+@dataclass(frozen=True)
+class DrawListGeometry:
+    """Canvas size, drawing origin and measured content box of one diagram draw."""
+
+    kind: str
+    canvas_w: float
+    canvas_h: float
+    origin_x: float
+    origin_y: float
+    content_min_x: float
+    content_min_y: float
+    content_max_x: float
+    content_max_y: float
+
+    @property
+    def content_width(self) -> float:
+        return max(0.0, self.content_max_x - self.content_min_x)
+
+    @property
+    def content_height(self) -> float:
+        return max(0.0, self.content_max_y - self.content_min_y)
+
+    def content_is_visible(self) -> bool:
+        """True when every drawn primitive sits inside the drawlist after the shift."""
+        return (
+            self.content_min_x + self.origin_x >= -0.5
+            and self.content_min_y + self.origin_y >= -0.5
+            and self.content_max_x + self.origin_x <= self.canvas_w + 0.5
+            and self.content_max_y + self.origin_y <= self.canvas_h + 0.5
+        )
+
+
+def get_last_drawlist_geometry() -> DrawListGeometry | None:
+    """Geometry of the most recent diagram draw (used by tests and screenshots)."""
+    return _LAST_DRAWLIST_GEOMETRY
+
+
+def get_last_module_bounds() -> Bounds | None:
+    """Content bounds of the most recently rendered L2 module diagram."""
+    return _LAST_MODULE_BOUNDS
+
+
+class _DrawListMeasurer:
+    """Tracks the real bounding box of everything drawn into the active drawlist.
+
+    Every ``_draw_*`` helper below records the geometry it is about to emit before
+    handing it to DearPyGui, so a diagram can measure its true content box and then
+    re-render once into a canvas that covers it (plus padding).  ``origin`` shifts all
+    emitted coordinates, which is what lets content that was drawn at negative x/y
+    (an expanded loop wider than the canvas, a left-side memory bridge, ...) be moved
+    fully inside the new canvas instead of being clipped.
+    """
+
+    def __init__(self) -> None:
+        self.origin: tuple[float, float] = (0.0, 0.0)
+        self.plan: tuple[float, float, float, float] | None = None
+        self.retrying = False
+        self.min_x = 0.0
+        self.min_y = 0.0
+        self.max_x = 0.0
+        self.max_y = 0.0
+        self.count = 0
+
+    def reset(self, origin: tuple[float, float] = (0.0, 0.0)) -> None:
+        self.origin = (float(origin[0]), float(origin[1]))
+        self.min_x = math.inf
+        self.min_y = math.inf
+        self.max_x = -math.inf
+        self.max_y = -math.inf
+        self.count = 0
+
+    @property
+    def empty(self) -> bool:
+        return self.count == 0
+
+    def add_point(self, x: float, y: float) -> None:
+        self.add_box(x, y, x, y)
+
+    def add_box(self, x0: float, y0: float, x1: float, y1: float) -> None:
+        x0, x1 = (x0, x1) if x0 <= x1 else (x1, x0)
+        y0, y1 = (y0, y1) if y0 <= y1 else (y1, y0)
+        self.min_x = min(self.min_x, float(x0))
+        self.min_y = min(self.min_y, float(y0))
+        self.max_x = max(self.max_x, float(x1))
+        self.max_y = max(self.max_y, float(y1))
+        self.count += 1
+
+
+_DRAW = _DrawListMeasurer()
+_DRAW.reset()
+
+
+def _shift(point):
+    """Apply the current drawing origin to a ``(x, y)`` point."""
+    if point is None or len(point) < 2:
+        return point
+    return (float(point[0]) + _DRAW.origin[0], float(point[1]) + _DRAW.origin[1])
+
+
+def _text_extent(text: str, size: float) -> tuple[float, float]:
+    """Approximate rendered text box: CJK glyphs are ~1 em wide, Latin ~0.58 em."""
+    lines = str(text).split("\n")
+    wide = max(
+        (sum(1.0 if ord(ch) > 127 else 0.58 for ch in line) for line in lines),
+        default=0.0,
+    )
+    return wide * float(size), float(size) * 1.25 * max(1, len(lines))
+
+
+def _draw_rectangle(pmin, pmax, *args, **kwargs) -> None:
+    _DRAW.add_box(pmin[0], pmin[1], pmax[0], pmax[1])
+    dpg.draw_rectangle(_shift(pmin), _shift(pmax), *args, **kwargs)
+
+
+def _draw_text(pos, text, *args, **kwargs) -> None:
+    try:
+        size = float(kwargs.get("size", 13))
+    except (TypeError, ValueError):
+        size = 13.0
+    width, height = _text_extent(text, size)
+    _DRAW.add_box(pos[0], pos[1], pos[0] + width, pos[1] + height)
+    dpg.draw_text(_shift(pos), text, *args, **kwargs)
+
+
+def _draw_line(p1, p2, *args, **kwargs) -> None:
+    _DRAW.add_box(p1[0], p1[1], p2[0], p2[1])
+    dpg.draw_line(_shift(p1), _shift(p2), *args, **kwargs)
+
+
+def _draw_arrow(p1, p2, *args, **kwargs) -> None:
+    _DRAW.add_box(p1[0], p1[1], p2[0], p2[1])
+    dpg.draw_arrow(_shift(p1), _shift(p2), *args, **kwargs)
+
+
+def _draw_polygon(points: Iterable, *args, **kwargs) -> None:
+    pts = list(points)
+    for point in pts:
+        _DRAW.add_point(point[0], point[1])
+    dpg.draw_polygon([_shift(point) for point in pts], *args, **kwargs)
+
+
+def _drawlist_plan(layout_w: float, layout_h: float) -> tuple[float, float, float, float]:
+    """``(canvas_w, canvas_h, origin_x, origin_y)`` for the drawlist being built.
+
+    The first pass uses the layout size with a zero origin; the optional re-render
+    pass receives the measured content box from :func:`_refit_drawlist`.
+    """
+    if _DRAW.plan is not None:
+        return _DRAW.plan
+    return float(layout_w), float(layout_h), 0.0, 0.0
+
+
+def _record_drawlist_geometry(kind: str, canvas_w: float, canvas_h: float, origin: tuple[float, float]) -> None:
+    """Publish the geometry of the pass that is actually on screen."""
+    global _LAST_DRAWLIST_GEOMETRY
+    if _DRAW.empty:
+        return
+    _LAST_DRAWLIST_GEOMETRY = DrawListGeometry(
+        kind=kind,
+        canvas_w=float(canvas_w),
+        canvas_h=float(canvas_h),
+        origin_x=float(origin[0]),
+        origin_y=float(origin[1]),
+        content_min_x=float(_DRAW.min_x),
+        content_min_y=float(_DRAW.min_y),
+        content_max_x=float(_DRAW.max_x),
+        content_max_y=float(_DRAW.max_y),
+    )
+
+
+def _refit_drawlist(
+    rerender: Callable[[], None],
+    *,
+    layout_w: float,
+    layout_h: float,
+    kind: str = "diagram",
+) -> None:
+    """Re-render once into a canvas sized to the *measured* content box.
+
+    A diagram whose drawing is wider than its canvas (an expanded loop, a memory
+    bridge, a long CJK caption) cannot be fixed by resizing alone: the content was
+    emitted at negative coordinates.  The second pass moves the drawing origin so the
+    measured box starts at ``DRAWLIST_PADDING`` and grows the canvas to cover it, which
+    keeps both axes complete and the hosting child window scrollable.
+    """
+    if _DRAW.empty:
+        return
+    plan = _DRAW.plan
+    if plan is not None:
+        # This pass already used a sizing plan (it is the re-render): record and stop.
+        _record_drawlist_geometry(kind, plan[0], plan[1], (plan[2], plan[3]))
+        if _DRAW.retrying:
+            _DRAW.retrying = False
+            _DRAW.plan = None
+        return
+
+    clipped = (
+        _DRAW.min_x < -0.5
+        or _DRAW.min_y < -0.5
+        or _DRAW.max_x > float(layout_w) + 0.5
+        or _DRAW.max_y > float(layout_h) + 0.5
+    )
+    if not clipped:
+        _record_drawlist_geometry(kind, layout_w, layout_h, (0.0, 0.0))
+        return
+
+    pad = DRAWLIST_PADDING
+    shift_x = (pad - _DRAW.min_x) if _DRAW.min_x < -0.5 else 0.0
+    shift_y = (pad - _DRAW.min_y) if _DRAW.min_y < -0.5 else 0.0
+    plan = (
+        max(float(layout_w), math.ceil(_DRAW.max_x + shift_x + pad)),
+        max(float(layout_h), math.ceil(_DRAW.max_y + shift_y + pad)),
+        shift_x,
+        shift_y,
+    )
+    _DRAW.plan = plan
+    _DRAW.retrying = True
+    try:
+        rerender()
+    finally:
+        _DRAW.retrying = False
+        _DRAW.plan = None
+    _record_drawlist_geometry(kind, plan[0], plan[1], (plan[2], plan[3]))
+
 
 #: Exact technical wording for FFN-only MoD (never "skips the whole block").
 MOD_COMMENT_ZH = (
@@ -79,10 +399,10 @@ def _draw_centered_box(
     tok = get_tokens()
     rnd = 0 if get_active_theme() == "amber" else 5
     txt_col = tok["text_primary"] if get_active_theme() == "amber" else (245, 248, 255, 255)
-    dpg.draw_rectangle((x, y), (x + w, y + h), fill=fill, color=border, rounding=rnd, thickness=1)
+    _draw_rectangle((x, y), (x + w, y + h), fill=fill, color=border, rounding=rnd, thickness=1)
     tx = x + max(8, (w - len(text) * int(font_size * 0.55)) // 2)
     ty = y + max(2, (h - font_size) // 2 - 1)
-    dpg.draw_text((tx, ty), text, size=font_size, color=txt_col)
+    _draw_text((tx, ty), text, size=font_size, color=txt_col)
 
 
 def _parent_extent(parent_tag: int | str, fallback: tuple[int, int] = (878, 500)) -> tuple[int, int]:
@@ -116,7 +436,7 @@ def _draw_dashed_line(
     pos = 0.0
     while pos < dist:
         end = min(dist, pos + dash)
-        dpg.draw_line(
+        _draw_line(
             (x1 + ux * pos, y1 + uy * pos),
             (x1 + ux * end, y1 + uy * end),
             color=color,
@@ -136,7 +456,7 @@ def _draw_dashed_rect(
     dash: float = 7.0,
     gap: float = 4.0,
 ) -> None:
-    dpg.draw_rectangle((x, y), (x + w, y + h), fill=fill, color=(0, 0, 0, 0), rounding=0, thickness=0)
+    _draw_rectangle((x, y), (x + w, y + h), fill=fill, color=(0, 0, 0, 0), rounding=0, thickness=0)
     _draw_dashed_line((x, y), (x + w, y), border, thickness=thickness, dash=dash, gap=gap)
     _draw_dashed_line((x + w, y), (x + w, y + h), border, thickness=thickness, dash=dash, gap=gap)
     _draw_dashed_line((x + w, y + h), (x, y + h), border, thickness=thickness, dash=dash, gap=gap)
@@ -173,10 +493,10 @@ def _draw_trapezoid(
             pts = [(x, y), (x + w, y), (x + w - inset, y + h), (x + inset, y + h), (x, y)]
         else:
             pts = [(x + inset, y), (x + w - inset, y), (x + w, y + h), (x, y + h), (x + inset, y)]
-    dpg.draw_polygon(pts, fill=fill, color=border, thickness=1.5)
+    _draw_polygon(pts, fill=fill, color=border, thickness=1.5)
     tx = cx - (len(text) * int(font_size * 0.55)) // 2
     ty = y + max(2, (h - font_size) // 2 - 1)
-    dpg.draw_text((tx, ty), text, size=font_size, color=txt_col)
+    _draw_text((tx, ty), text, size=font_size, color=txt_col)
 
 
 def _draw_diamond(
@@ -192,10 +512,10 @@ def _draw_diamond(
     tok = get_tokens()
     txt_col = tok["text_primary"] if get_active_theme() == "amber" else (245, 248, 255, 255)
     pts = [(cx, cy - ry), (cx + rx, cy), (cx, cy + ry), (cx - rx, cy), (cx, cy - ry)]
-    dpg.draw_polygon(pts, fill=fill, color=border, thickness=1.5)
+    _draw_polygon(pts, fill=fill, color=border, thickness=1.5)
     tx = cx - (len(text) * int(font_size * 0.55)) // 2
     ty = cy - font_size // 2 - 1
-    dpg.draw_text((tx, ty), text, size=font_size, color=txt_col)
+    _draw_text((tx, ty), text, size=font_size, color=txt_col)
 
 
 def _format_wire_shape(shape: TensorShape | None, gc: GlobalConfig) -> str:
@@ -233,7 +553,7 @@ def _draw_shape_pill(
     tok = get_tokens()
     pw = max(54, int(len(text) * font_size * 0.58) + 12)
     ph = font_size + 6
-    dpg.draw_rectangle(
+    _draw_rectangle(
         (x, y - ph // 2),
         (x + pw, y + ph // 2),
         fill=_PILL_FILL if get_active_theme() == "amber" else (30, 38, 54, 230),
@@ -241,7 +561,7 @@ def _draw_shape_pill(
         rounding=0 if get_active_theme() == "amber" else 4,
         thickness=1,
     )
-    dpg.draw_text((x + 6, y - font_size // 2 - 1), text, size=font_size, color=tok["text_secondary"])
+    _draw_text((x + 6, y - font_size // 2 - 1), text, size=font_size, color=tok["text_secondary"])
 
 
 def _needs_topological_flow(state: AppState, wb_plan: WeightBindingPlan) -> bool:
@@ -302,6 +622,7 @@ def _render_topological_flow(
 ) -> None:
     """Render data-driven L0 topological flow walking state.dag_full.root_order."""
     global _LAST_DIAGRAM_BOUNDS
+    _clear_children(parent_tag)  # idempotent: also used by the sizing re-render pass
     bp = state.blueprint
     gc = bp.global_config
     dag = getattr(state, "dag_full", None) or getattr(state, "dag", None)
@@ -321,8 +642,10 @@ def _render_topological_flow(
     parent_w, parent_h = _parent_extent(parent_tag)
     fs = max(10, int(13 * zoom))
     fs_sm = max(9, int(11 * zoom))
-    canvas_w = min(854, max(700, parent_w - 20))
-    cx = canvas_w // 2
+    # ``layout_w``/``layout_h`` drive the layout maths; the drawlist itself is sized
+    # from the measured content box (see _refit_drawlist).
+    layout_w = min(854, max(700, parent_w - 20))
+    cx = layout_w // 2
     box_w = int(340 * zoom)
     rep_w = int(400 * zoom)
     box_h = int(28 * zoom)
@@ -381,7 +704,7 @@ def _render_topological_flow(
         else:
             total_h += box_h + arrow_gap
     total_h += int(84 * zoom)  # [B, S, V] output pill + bottom chips + padding
-    canvas_h = max(int(360 * zoom), parent_h - 24, total_h)
+    layout_h = max(int(360 * zoom), parent_h - 24, total_h)
 
     tok = get_tokens()
     is_amber = get_active_theme() == "amber"
@@ -397,21 +720,21 @@ def _render_topological_flow(
 
     clickable_rects: list[tuple[int, int, int, int, int]] = []
 
-    with dpg.drawlist(width=canvas_w, height=canvas_h, parent=parent_tag) as dl_id:
-        dpg.draw_rectangle(
-            (0, 0),
-            (canvas_w, canvas_h),
-            fill=bg_canvas,
-            color=border_subtle,
-            rounding=card_rounding,
-            thickness=1,
-        )
+    # Sizing pass 1 uses this layout canvas; if the measured drawing exceeds it the
+    # diagram is re-rendered once with a larger canvas and a shifted origin.
+    canvas_w, canvas_h, origin_x, origin_y = _drawlist_plan(layout_w, layout_h)
+    _DRAW.reset((origin_x, origin_y))
+    drawlist_tag = _unique_tag("l0_topology_drawlist")
+
+    with dpg.drawlist(tag=drawlist_tag, width=canvas_w, height=canvas_h, parent=parent_tag):
+        # The backdrop is canvas, not content: it is neither shifted nor measured.
+        dpg.draw_rectangle((0, 0), (canvas_w, canvas_h), fill=bg_canvas, color=border_subtle, rounding=card_rounding, thickness=1)
         title = (
             f"{bp.meta.name}  |  L0 Topology ({len(flow_nodes)} stages · click Repeat to dive)"
             if en
             else f"{bp.meta.name}  |  L0 拓扑流 ({len(flow_nodes)} 阶段 · 点击 Repeat 钻入)"
         )
-        dpg.draw_text((int(18 * zoom), int(12 * zoom)), title, size=max(11, int(15 * zoom)), color=text_primary)
+        _draw_text((int(18 * zoom), int(12 * zoom)), title, size=max(11, int(15 * zoom)), color=text_primary)
 
         y = int(40 * zoom)
         seq_div = 1
@@ -500,7 +823,7 @@ def _render_topological_flow(
                 else:
                     tie_suffix = ""
                 hdr = f"REPEAT x{times}  [{n.id}]{tie_suffix}"
-                dpg.draw_text((rx + int(10 * zoom), y + int(6 * zoom)), hdr, size=fs_sm, color=cont_border)
+                _draw_text((rx + int(10 * zoom), y + int(6 * zoom)), hdr, size=fs_sm, color=cont_border)
 
                 if expand_loops:
                     # Capacity (target) is a schedule parameter; the measured activation rate
@@ -511,7 +834,7 @@ def _render_topological_flow(
                             if en
                             else f"MoD 目标 {int(round(mod_cap * 100))}% · 实测 N/A"
                         )
-                        dpg.draw_text(
+                        _draw_text(
                             (rx + cur_rep_w - int(196 * zoom), y + int(7 * zoom)),
                             rate_note,
                             size=max(8, fs_sm - 2),
@@ -550,7 +873,7 @@ def _render_topological_flow(
 
                     for p in passes:
                         if p is None:
-                            dpg.draw_text(
+                            _draw_text(
                                 (cx - int(14 * zoom), iy + int(1 * zoom)),
                                 "•  •  •",
                                 size=fs_sm,
@@ -564,10 +887,10 @@ def _render_topological_flow(
                             mid_gap_y = (prev_pass_bot + iy) // 2
                             ffn_cx = ffn_x + ffn_w // 2
                             attn_cx = attn_x + attn_w // 2
-                            dpg.draw_line((ffn_cx, prev_pass_bot), (ffn_cx, mid_gap_y), color=accent_color, thickness=1.6)
-                            dpg.draw_line((ffn_cx, mid_gap_y), (attn_cx, mid_gap_y), color=accent_color, thickness=1.6)
-                            dpg.draw_arrow((attn_cx, iy - 1), (attn_cx, mid_gap_y), color=accent_color, thickness=1.6, size=4)
-                        dpg.draw_text(
+                            _draw_line((ffn_cx, prev_pass_bot), (ffn_cx, mid_gap_y), color=accent_color, thickness=1.6)
+                            _draw_line((ffn_cx, mid_gap_y), (attn_cx, mid_gap_y), color=accent_color, thickness=1.6)
+                            _draw_arrow((attn_cx, iy - 1), (attn_cx, mid_gap_y), color=accent_color, thickness=1.6, size=4)
+                        _draw_text(
                             (rx + int(10 * zoom), iy + int(6 * zoom)),
                             f"PASS {p:02d}",
                             size=fs_sm,
@@ -579,7 +902,7 @@ def _render_topological_flow(
                         _draw_centered_box(attn_x, iy, attn_w, row_h, f"ATTENTION ({a_id})", a_fill, a_col, fs_sm)
                         if has_mod:
                             # Arrow ATTN -> MoD badge -> FFN
-                            dpg.draw_arrow(
+                            _draw_arrow(
                                 (mod_x - 2, iy + row_h // 2),
                                 (attn_x + attn_w + 2, iy + row_h // 2),
                                 color=arrow_color,
@@ -596,7 +919,7 @@ def _render_topological_flow(
                                 accent_color,
                                 max(9, fs_sm - 1),
                             )
-                            dpg.draw_arrow(
+                            _draw_arrow(
                                 (ffn_x - 2, iy + row_h // 2),
                                 (mod_x + mod_w + 2, iy + row_h // 2),
                                 color=arrow_color,
@@ -605,7 +928,7 @@ def _render_topological_flow(
                             )
                         else:
                             # Arrow from ATTN to FFN
-                            dpg.draw_arrow(
+                            _draw_arrow(
                                 (ffn_x - 2, iy + row_h // 2),
                                 (attn_x + attn_w + 2, iy + row_h // 2),
                                 color=arrow_color,
@@ -647,20 +970,20 @@ def _render_topological_flow(
                                 gap=3.0,
                             )
                             # Residual "add" bar that both paths feed into.
-                            dpg.draw_line(
+                            _draw_line(
                                 (add_x, iy + int(row_h * 0.22)),
                                 (add_x, iy + int(row_h * 0.86)),
                                 color=accent_color,
                                 thickness=2.4,
                             )
-                            dpg.draw_line(
+                            _draw_line(
                                 (add_x - int(4 * zoom), iy + row_h // 2),
                                 (add_x + int(4 * zoom), iy + row_h // 2),
                                 color=accent_color,
                                 thickness=2.4,
                             )
                             if passes and p == passes[0]:
-                                dpg.draw_text(
+                                _draw_text(
                                     (attn_x + attn_w + int(2 * zoom), by_y - int(11 * zoom)),
                                     "BYPASS" if en else "旁路",
                                     size=max(8, fs_sm - 3),
@@ -685,7 +1008,7 @@ def _render_topological_flow(
                         if en
                         else f"{attn_groups} ATTENTION GROUP{a_s} / {ffn_groups} FFN GROUP{f_s}  (共 {times} 轮)"
                     )
-                    dpg.draw_text((rx + int(10 * zoom), y + rh - int(19 * zoom)), footer, size=fs_sm, color=sage_color if (attn_shared or ffn_shared) else accent_color)
+                    _draw_text((rx + int(10 * zoom), y + rh - int(19 * zoom)), footer, size=fs_sm, color=sage_color if (attn_shared or ffn_shared) else accent_color)
                 else:
                     # Folded Repeat container with internal downward arrows
                     iy = y + int(24 * zoom)
@@ -700,7 +1023,7 @@ def _render_topological_flow(
                         _draw_centered_box(inner_x, iy, inner_w, inner_h, f"ATTENTION [{a_tag}]", a_fill, a_col, fs_sm)
                         iy += inner_h
                         if mod_cap < 1.0 or ffn_node is not None:
-                            dpg.draw_arrow((cx, iy + inner_arrow_gap - 2), (cx, iy + 2), color=arrow_color, thickness=1.6, size=4)
+                            _draw_arrow((cx, iy + inner_arrow_gap - 2), (cx, iy + 2), color=arrow_color, thickness=1.6, size=4)
                             iy += inner_arrow_gap
 
                     if mod_cap < 1.0:
@@ -708,7 +1031,7 @@ def _render_topological_flow(
                         d_cy = iy + d_ry
                         d_rx = max(int(68 * zoom), min(int(86 * zoom), cur_rep_w // 2 - int(22 * zoom)))
                         _draw_diamond(cx, d_cy, d_rx, d_ry, (48, 32, 18, 255), accent_color, f"MoD TARGET {int(round(mod_cap * 100))}%", fs_sm)
-                        dpg.draw_text(
+                        _draw_text(
                             (rx + int(10 * zoom), y + rh - int(15 * zoom)),
                             f"TARGET {int(round(mod_cap * 100))}% · ACTUAL N/A" if en else f"目标 {int(round(mod_cap * 100))}% · 实测 N/A",
                             size=max(8, fs_sm - 3),
@@ -720,7 +1043,7 @@ def _render_topological_flow(
                         _draw_dashed_line((cx + d_rx, d_cy), (bx_line, d_cy), accent_color, thickness=1.2)
                         _draw_dashed_line((bx_line, d_cy), (bx_line, bypass_bot), accent_color, thickness=1.2)
                         _draw_dashed_line((bx_line, bypass_bot), (cx + inner_w // 2, bypass_bot), accent_color, thickness=1.2)
-                        dpg.draw_text(
+                        _draw_text(
                             (bx_line - int(34 * zoom), d_cy - int(14 * zoom)),
                             "BYPASS" if en else "旁路",
                             size=max(8, fs_sm - 2),
@@ -728,7 +1051,7 @@ def _render_topological_flow(
                         )
                         iy = d_cy + d_ry
                         if ffn_node is not None:
-                            dpg.draw_arrow((cx, iy + inner_arrow_gap - 2), (cx, iy + 2), color=arrow_color, thickness=1.6, size=4)
+                            _draw_arrow((cx, iy + inner_arrow_gap - 2), (cx, iy + 2), color=arrow_color, thickness=1.6, size=4)
                             iy += inner_arrow_gap
 
                     if ffn_node is not None:
@@ -741,7 +1064,7 @@ def _render_topological_flow(
                             pg_w = int(66 * zoom)
                             pg_x = rx + int(6 * zoom)
                             _draw_dashed_rect(pg_x, iy + 2, pg_w, inner_h - 4, (24, 30, 18, 255), sage_color, thickness=1.0, dash=4.0, gap=3.0)
-                            dpg.draw_text((pg_x + 4, iy + int(5 * zoom)), "PARAM GRP", size=max(8, fs_sm - 2), color=sage_color)
+                            _draw_text((pg_x + 4, iy + int(5 * zoom)), "PARAM GRP", size=max(8, fs_sm - 2), color=sage_color)
                             _draw_dashed_line((pg_x + pg_w, iy + inner_h // 2), (inner_x, iy + inner_h // 2), sage_color, thickness=1.0, dash=3.0, gap=2.0)
 
                     # Right-side NEXT PASS loop-back arrow when share_weights=True
@@ -749,11 +1072,11 @@ def _render_topological_flow(
                         lx = rx + cur_rep_w + int(24 * zoom)
                         y_top = y + int(14 * zoom)
                         y_bot = y + rh - int(14 * zoom)
-                        dpg.draw_line((rx + cur_rep_w, y_bot), (lx, y_bot), color=sage_color, thickness=2)
-                        dpg.draw_line((lx, y_bot), (lx, y_top), color=sage_color, thickness=2)
-                        dpg.draw_arrow((rx + cur_rep_w + 2, y_top), (lx, y_top), color=sage_color, thickness=2, size=6)
+                        _draw_line((rx + cur_rep_w, y_bot), (lx, y_bot), color=sage_color, thickness=2)
+                        _draw_line((lx, y_bot), (lx, y_top), color=sage_color, thickness=2)
+                        _draw_arrow((rx + cur_rep_w + 2, y_top), (lx, y_top), color=sage_color, thickness=2, size=6)
                         loop_lbl = f"NEXT PASS\nx{times}" if en else f"循环复用\nx{times}"
-                        dpg.draw_text((lx + int(8 * zoom), (y_top + y_bot) // 2 - int(8 * zoom)), loop_lbl, size=fs_sm, color=sage_color)
+                        _draw_text((lx + int(8 * zoom), (y_top + y_bot) // 2 - int(8 * zoom)), loop_lbl, size=fs_sm, color=sage_color)
 
                 node_anchors[n.id] = (rx + cur_rep_w, y + rh // 2)
                 clickable_rects.append((rx, y, rx + cur_rep_w, y + rh, 1))
@@ -784,13 +1107,13 @@ def _render_topological_flow(
 
             # Outgoing wire + tensor shape pill
             if idx < len(flow_nodes) - 1:
-                dpg.draw_arrow((cx, y + arrow_gap - 2), (cx, y + 2), color=arrow_color, thickness=2, size=5)
+                _draw_arrow((cx, y + arrow_gap - 2), (cx, y + 2), color=arrow_color, thickness=2, size=5)
                 shp = out_shapes.get(n.id, "")
                 if shp:
                     _draw_shape_pill(cx + int(12 * zoom), y + arrow_gap // 2, shp, max(9, fs_sm - 1))
                 y += arrow_gap
             elif n.id == "lm_head" or n.type == "Linear":
-                dpg.draw_arrow((cx, y + arrow_gap - 2), (cx, y + 2), color=arrow_color, thickness=2, size=5)
+                _draw_arrow((cx, y + arrow_gap - 2), (cx, y + 2), color=arrow_color, thickness=2, size=5)
                 shp = out_shapes.get(n.id, "[B, S, V]") or "[B, S, V]"
                 _draw_shape_pill(cx + int(12 * zoom), y + arrow_gap // 2, shp, max(9, fs_sm - 1))
                 y += arrow_gap
@@ -809,13 +1132,13 @@ def _render_topological_flow(
             ):
                 src_rx, src_my = node_anchors[src_id]
                 dst_rx, dst_my = node_anchors[dst_id]
-                arc_x = min(canvas_w - int(18 * zoom), max(src_rx, dst_rx) + int((34 + skip_idx * 26) * zoom))
-                dpg.draw_line((src_rx, src_my), (arc_x, src_my), color=accent_color, thickness=1.8)
-                dpg.draw_line((arc_x, src_my), (arc_x, dst_my), color=accent_color, thickness=1.8)
-                dpg.draw_arrow((dst_rx + 2, dst_my), (arc_x, dst_my), color=accent_color, thickness=1.8, size=5)
+                arc_x = min(layout_w - int(18 * zoom), max(src_rx, dst_rx) + int((34 + skip_idx * 26) * zoom))
+                _draw_line((src_rx, src_my), (arc_x, src_my), color=accent_color, thickness=1.8)
+                _draw_line((arc_x, src_my), (arc_x, dst_my), color=accent_color, thickness=1.8)
+                _draw_arrow((dst_rx + 2, dst_my), (arc_x, dst_my), color=accent_color, thickness=1.8, size=5)
                 lbl_skip = "LATERAL SKIP" if en else "LATERAL SKIP"
-                dpg.draw_text(
-                    (arc_x + int(6 * zoom) if arc_x + int(82 * zoom) < canvas_w else arc_x - int(76 * zoom), (src_my + dst_my) // 2 - int(6 * zoom)),
+                _draw_text(
+                    (arc_x + int(6 * zoom) if arc_x + int(82 * zoom) < layout_w else arc_x - int(76 * zoom), (src_my + dst_my) // 2 - int(6 * zoom)),
                     lbl_skip,
                     size=max(8, fs_sm - 2),
                     color=accent_color,
@@ -856,26 +1179,41 @@ def _render_topological_flow(
                 clickable_rects.append((bx, ty, bx + chip_w, ty + chip_h, handler_id))
                 bx += chip_w + chip_gap
 
-        _LAST_DIAGRAM_BOUNDS = Bounds(0.0, 0.0, float(canvas_w) / max(0.01, zoom), float(canvas_h) / max(0.01, zoom))
+    #: Drawlist-local hit boxes, shifted by the same origin as the drawing itself.
+    hit_rects = [
+        (x1 + origin_x, y1 + origin_y, x2 + origin_x, y2 + origin_y, layer_idx)
+        for x1, y1, x2, y2, layer_idx in clickable_rects
+    ]
+
+    _LAST_DIAGRAM_BOUNDS = Bounds(0.0, 0.0, float(canvas_w) / max(0.01, zoom), float(canvas_h) / max(0.01, zoom))
 
     if on_select_layer is not None:
         def _on_click(sender: int | str, app_data: int) -> None:
             try:
+                if not _item_alive(drawlist_tag):
+                    return  # rebuilt (e.g. breadcrumb jump) since this handler was bound
                 mpos = dpg.get_mouse_pos(local=False)
-                rmin = dpg.get_item_rect_min(dl_id)
-            except Exception:
+                rmin = dpg.get_item_rect_min(drawlist_tag)
+            except Exception:  # noqa: BLE001 - layout not ready / item destroyed
                 return
             if not mpos or not rmin:
                 return
             mx, my = mpos[0] - rmin[0], mpos[1] - rmin[1]
-            for x1, y1, x2, y2, l_idx in clickable_rects:
+            for x1, y1, x2, y2, l_idx in hit_rects:
                 if x1 <= mx <= x2 and y1 <= my <= y2:
                     on_select_layer(l_idx)
                     break
 
-        with dpg.item_handler_registry() as ihr:
-            dpg.add_item_clicked_handler(callback=_on_click)
-        dpg.bind_item_handler_registry(dl_id, ihr)
+        _safe_bind_click(drawlist_tag, _on_click, prefix="l0_topology_click")
+
+    # A drawing wider/taller than its canvas (expanded loops, skip arcs) is re-rendered
+    # once into a canvas that covers the measured content box, so nothing is cropped.
+    _refit_drawlist(
+        lambda: _render_topological_flow(parent_tag, state, wb_plan, zoom, on_select_layer),
+        layout_w=layout_w,
+        layout_h=layout_h,
+        kind="L0-topology",
+    )
 
 
 def render_2d_diagram(
@@ -886,7 +1224,7 @@ def render_2d_diagram(
 ) -> None:
     """Render a centered single-tower vertical diagram with one expanded layer cross-section."""
     global _LAST_DIAGRAM_BOUNDS
-    dpg.delete_item(parent_tag, children_only=True)
+    _clear_children(parent_tag)
 
     wb_plan = resolve_weight_bindings(state.blueprint)
     if _needs_topological_flow(state, wb_plan):
@@ -907,8 +1245,9 @@ def render_2d_diagram(
     parent_w, parent_h = _parent_extent(parent_tag)
     fs = max(10, int(14 * zoom))
     fs_sm = max(9, int(12 * zoom))
-    canvas_w = min(854, max(700, parent_w - 20))
-    cx = canvas_w // 2
+    # Layout maths use ``layout_w``; the drawlist is sized to the measured content.
+    layout_w = min(854, max(700, parent_w - 20))
+    cx = layout_w // 2
     box_w = int(340 * zoom)
     box_h = int(30 * zoom)
     gap = int(9 * zoom)
@@ -950,7 +1289,7 @@ def render_2d_diagram(
         + int(14 * zoom)
         + int(30 * zoom)
     )
-    canvas_h = max(int(300 * zoom), parent_h - 30, content_bottom + int(16 * zoom))
+    layout_h = max(int(300 * zoom), parent_h - 30, content_bottom + int(16 * zoom))
     clickable_rects: list[tuple[int, int, int, int, int]] = []
 
     tok = get_tokens()
@@ -965,7 +1304,12 @@ def render_2d_diagram(
     success_color = tok["success"]
     error_color = tok["error"]
 
-    with dpg.drawlist(width=canvas_w, height=canvas_h, parent=parent_tag) as dl_id:
+    canvas_w, canvas_h, origin_x, origin_y = _drawlist_plan(layout_w, layout_h)
+    _DRAW.reset((origin_x, origin_y))
+    drawlist_tag = _unique_tag("l0_tower_drawlist")
+
+    with dpg.drawlist(tag=drawlist_tag, width=canvas_w, height=canvas_h, parent=parent_tag):
+        # The backdrop is canvas, not content: it is neither shifted nor measured.
         dpg.draw_rectangle((0, 0), (canvas_w, canvas_h), fill=bg_canvas, color=border_subtle, rounding=card_rounding, thickness=1)
 
         if plain:
@@ -988,7 +1332,7 @@ def render_2d_diagram(
             else:
                 arch_name = "Llama Architecture"
             title = f"{arch_name}  |  n_layers = {n_layers} layers (click to inspect)"
-        dpg.draw_text((int(20 * zoom), int(12 * zoom)), title, size=max(11, int(16 * zoom)), color=text_primary)
+        _draw_text((int(20 * zoom), int(12 * zoom)), title, size=max(11, int(16 * zoom)), color=text_primary)
 
         # 1. Top: Input Text
         in_lbl = '输入文本：“天空是”' if not is_en() else 'Input text: "the sky is"'
@@ -996,7 +1340,7 @@ def render_2d_diagram(
             in_lbl = f"[00] {in_lbl}"
         in_fill, in_bord = ((24, 27, 17, 255), border_subtle) if is_amber else ((52, 98, 152, 235), (112, 172, 232, 255))
         _draw_centered_box(cx - box_w // 2, y, box_w, box_h, in_lbl, in_fill, in_bord, fs)
-        dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=arrow_color, thickness=2, size=5)
+        _draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=arrow_color, thickness=2, size=5)
         y += box_h + gap
 
         # 2. Preprocess: Tokenizer & Embedding
@@ -1005,7 +1349,7 @@ def render_2d_diagram(
             emb_lbl = f"[01] {emb_lbl}"
         emb_fill, emb_bord = ((32, 34, 20, 255), border_subtle) if is_amber else ((66, 134, 202, 235), (132, 192, 248, 255))
         _draw_centered_box(cx - box_w // 2, y, box_w, box_h, emb_lbl, emb_fill, emb_bord, fs)
-        dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=arrow_color, thickness=2, size=5)
+        _draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=arrow_color, thickness=2, size=5)
         emb_shp = out_shapes.get("embed", "")
         if emb_shp:
             _draw_shape_pill(cx + int(12 * zoom), y + box_h + gap // 2, emb_shp, max(9, fs_sm - 1))
@@ -1017,7 +1361,7 @@ def render_2d_diagram(
         layer_y: dict[int, tuple[int, int]] = {}
         for item in display_layers:
             if item is None:
-                dpg.draw_text(
+                _draw_text(
                     (cx - int(52 * zoom), y + int(3 * zoom)),
                     f"... {n_layers} layers ..." if is_en() else f"... 共 {n_layers} 层 ...",
                     size=max(11, fs_sm),
@@ -1076,18 +1420,18 @@ def render_2d_diagram(
             rx = cx + box_w // 2 + int(26 * zoom)
             bus_color = accent_color if is_amber else (124, 190, 235, 235)
             split_y = layer_y.get(yoco_split, (stack_bot_y, int(26 * zoom)))[0] + int(13 * zoom)
-            dpg.draw_line((cx + box_w // 2, split_y), (rx, split_y), color=bus_color, thickness=3)
+            _draw_line((cx + box_w // 2, split_y), (rx, split_y), color=bus_color, thickness=3)
             upper_ys = [
                 layer_y[i][0] + layer_y[i][1] // 2
                 for i in display_layers
                 if isinstance(i, int) and i > yoco_split and i in layer_y
             ]
             top_y = min(upper_ys) if upper_ys else split_y
-            dpg.draw_line((rx, split_y), (rx, top_y), color=bus_color, thickness=3)
+            _draw_line((rx, split_y), (rx, top_y), color=bus_color, thickness=3)
             for uy in upper_ys:
-                dpg.draw_line((rx, uy), (cx + box_w // 2 + 2, uy), color=bus_color, thickness=2)
-                dpg.draw_arrow((cx + box_w // 2 + 2, uy), (rx, uy), color=bus_color, thickness=2, size=5)
-            dpg.draw_text(
+                _draw_line((rx, uy), (cx + box_w // 2 + 2, uy), color=bus_color, thickness=2)
+                _draw_arrow((cx + box_w // 2 + 2, uy), (rx, uy), color=bus_color, thickness=2, size=5)
+            _draw_text(
                 (rx + int(10 * zoom), (split_y + top_y) // 2 - int(22 * zoom)),
                 "KV 共享总线\n（只缓存一次）" if plain else "Shared KV cache",
                 size=fs_sm,
@@ -1105,9 +1449,9 @@ def render_2d_diagram(
                     top = layer_y[items[0]][0] + int(2 * zoom)
                     bottom = layer_y[items[-1]][0] + layer_y[items[-1]][1] - int(2 * zoom)
                     center = (top + bottom) // 2
-                    dpg.draw_line((bracket_x, top), (bracket_x, bottom), color=color, thickness=2)
-                    dpg.draw_line((bracket_x, center), (bracket_x - int(7 * zoom), center), color=color, thickness=2)
-                    dpg.draw_text(
+                    _draw_line((bracket_x, top), (bracket_x, bottom), color=color, thickness=2)
+                    _draw_line((bracket_x, center), (bracket_x - int(7 * zoom), center), color=color, thickness=2)
+                    _draw_text(
                         (label_x, center - int(15 * zoom)),
                         caption,
                         size=max(11, fs_sm),
@@ -1132,21 +1476,21 @@ def render_2d_diagram(
             lx = cx - box_w // 2 - int((28 + b_idx * 22) * zoom)
             y_src = stack_top_y + int(20 * zoom)
             y_dst = stack_bot_y - int(15 * zoom)
-            dpg.draw_line((cx - box_w // 2, y_src), (lx, y_src), color=bridge_col, thickness=2)
-            dpg.draw_line((lx, y_src), (lx, y_dst), color=bridge_col, thickness=2)
-            dpg.draw_arrow((cx - box_w // 2, y_dst), (lx, y_dst), color=bridge_col, thickness=2, size=6)
-            dpg.draw_text((max(8, lx - int(72 * zoom)), (y_src + y_dst) // 2), f"记忆捷径\nL{src_l}->L{dst_l}", size=fs_sm, color=bridge_col)
+            _draw_line((cx - box_w // 2, y_src), (lx, y_src), color=bridge_col, thickness=2)
+            _draw_line((lx, y_src), (lx, y_dst), color=bridge_col, thickness=2)
+            _draw_arrow((cx - box_w // 2, y_dst), (lx, y_dst), color=bridge_col, thickness=2, size=6)
+            _draw_text((max(8, lx - int(72 * zoom)), (y_src + y_dst) // 2), f"记忆捷径\nL{src_l}->L{dst_l}", size=fs_sm, color=bridge_col)
 
         # Looped dashed loop-back arrow on the right of the stack
         if is_looped:
             loop_col = success_color if is_amber else (230, 120, 140, 230)
             rx = cx + box_w // 2 + int(30 * zoom)
-            dpg.draw_line((rx - int(25 * zoom), stack_bot_y - int(10 * zoom)), (rx + int(25 * zoom), stack_bot_y - int(10 * zoom)), color=loop_col, thickness=2)
-            dpg.draw_line((rx + int(25 * zoom), stack_bot_y - int(10 * zoom)), (rx + int(25 * zoom), stack_top_y + int(10 * zoom)), color=loop_col, thickness=2)
-            dpg.draw_arrow((rx - int(25 * zoom), stack_top_y + int(10 * zoom)), (rx + int(25 * zoom), stack_top_y + int(10 * zoom)), color=loop_col, thickness=2, size=6)
-            dpg.draw_text((rx + int(32 * zoom), (stack_top_y + stack_bot_y) // 2 - int(10 * zoom)), f"权重共享循环\nx{n_layers} 次", size=fs_sm, color=loop_col)
+            _draw_line((rx - int(25 * zoom), stack_bot_y - int(10 * zoom)), (rx + int(25 * zoom), stack_bot_y - int(10 * zoom)), color=loop_col, thickness=2)
+            _draw_line((rx + int(25 * zoom), stack_bot_y - int(10 * zoom)), (rx + int(25 * zoom), stack_top_y + int(10 * zoom)), color=loop_col, thickness=2)
+            _draw_arrow((rx - int(25 * zoom), stack_top_y + int(10 * zoom)), (rx + int(25 * zoom), stack_top_y + int(10 * zoom)), color=loop_col, thickness=2, size=6)
+            _draw_text((rx + int(32 * zoom), (stack_top_y + stack_bot_y) // 2 - int(10 * zoom)), f"权重共享循环\nx{n_layers} 次", size=fs_sm, color=loop_col)
 
-        dpg.draw_arrow((cx, y + gap - 2), (cx, y + 2), color=arrow_color, thickness=2, size=5)
+        _draw_arrow((cx, y + gap - 2), (cx, y + 2), color=arrow_color, thickness=2, size=5)
         rep_id = next((n.id for n in state.blueprint.graph.nodes if n.type == "Repeat"), "")
         rep_shp = out_shapes.get(rep_id, "")
         if rep_shp:
@@ -1166,11 +1510,11 @@ def render_2d_diagram(
         pred_fill, pred_bord = ((48, 40, 22, 255), accent_color) if is_amber else ((212, 126, 56, 240), (248, 182, 116, 255))
 
         _draw_centered_box(cx - box_w // 2, y, box_w, box_h, norm_lbl, norm_fill, norm_bord, fs)
-        dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=arrow_color, thickness=2, size=5)
+        _draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=arrow_color, thickness=2, size=5)
         y += box_h + gap
 
         _draw_centered_box(cx - box_w // 2, y, box_w, box_h, head_lbl, head_fill, head_bord, fs)
-        dpg.draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=arrow_color, thickness=2, size=5)
+        _draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=arrow_color, thickness=2, size=5)
         y += box_h + gap
 
         _draw_centered_box(cx - box_w // 2, y, box_w, box_h, pred_lbl, pred_fill, pred_bord, fs)
@@ -1213,26 +1557,40 @@ def render_2d_diagram(
                 clickable_rects.append((bx, ty, bx + chip_w, ty + chip_h, handler_id))
                 bx += chip_w + chip_gap
 
-        _LAST_DIAGRAM_BOUNDS = Bounds(0.0, 0.0, float(canvas_w) / max(0.01, zoom), float(canvas_h) / max(0.01, zoom))
+    hit_rects = [
+        (x1 + origin_x, y1 + origin_y, x2 + origin_x, y2 + origin_y, layer_idx)
+        for x1, y1, x2, y2, layer_idx in clickable_rects
+    ]
+
+    _LAST_DIAGRAM_BOUNDS = Bounds(0.0, 0.0, float(canvas_w) / max(0.01, zoom), float(canvas_h) / max(0.01, zoom))
 
     if on_select_layer is not None:
         def _on_click(sender: int | str, app_data: int) -> None:
             try:
+                if not _item_alive(drawlist_tag):
+                    return  # rebuilt (e.g. breadcrumb jump) since this handler was bound
                 mpos = dpg.get_mouse_pos(local=False)
-                rmin = dpg.get_item_rect_min(dl_id)
-            except Exception:
+                rmin = dpg.get_item_rect_min(drawlist_tag)
+            except Exception:  # noqa: BLE001 - layout not ready / item destroyed
                 return
             if not mpos or not rmin:
                 return
             mx, my = mpos[0] - rmin[0], mpos[1] - rmin[1]
-            for x1, y1, x2, y2, l_idx in clickable_rects:
+            for x1, y1, x2, y2, l_idx in hit_rects:
                 if x1 <= mx <= x2 and y1 <= my <= y2:
                     on_select_layer(l_idx)
                     break
 
-        with dpg.item_handler_registry() as ihr:
-            dpg.add_item_clicked_handler(callback=_on_click)
-        dpg.bind_item_handler_registry(dl_id, ihr)
+        _safe_bind_click(drawlist_tag, _on_click, prefix="l0_tower_click")
+
+    # Re-render once into a canvas that covers the measured content box (the left-hand
+    # memory bridges / YOCO captions can extend past x=0 on a narrow window).
+    _refit_drawlist(
+        lambda: render_2d_diagram(parent_tag, state, zoom=zoom, on_select_layer=on_select_layer),
+        layout_w=layout_w,
+        layout_h=layout_h,
+        kind="L0-tower",
+    )
 
 
 def render_module_internals(
@@ -1243,7 +1601,8 @@ def render_module_internals(
     on_dive_l3: Callable[[str], None] | None = None,
 ) -> None:
     """Level 2 view: internal configurable pipeline for Attention or MoE."""
-    dpg.delete_item(parent_tag, children_only=True)
+    global _LAST_MODULE_BOUNDS
+    _clear_children(parent_tag)
     sg_id = state.nav_stack[-2][1] if len(state.nav_stack) >= 2 else "llama_block"
     sg = state.blueprint.subgraphs.get(sg_id)
     node = next((n for n in sg.nodes if n.id == module_id), None) if sg else None
@@ -1269,7 +1628,7 @@ def render_module_internals(
             user_data=module_id,
             callback=lambda s, a, u: on_dive_l3(u),
         )
-        dpg.bind_item_theme(dive_btn, get_accent_button_theme())
+        _safe_bind_theme(dive_btn, get_accent_button_theme())
     dpg.add_separator(parent=parent_tag)
 
     if node is None:
@@ -1285,74 +1644,89 @@ def render_module_internals(
 
         # Visual horizontal ImDrawList flowchart for Level 2 (horizontally centered)
         parent_w, _ = _parent_extent(parent_tag)
-        w_dl = min(854, max(600, parent_w - 16))
-        h_dl = 145
-        with dpg.drawlist(width=w_dl, height=h_dl, parent=parent_tag) as l2_dl:
-            dpg.draw_rectangle((0, 0), (w_dl, h_dl), fill=bg_canvas, color=border_subtle, rounding=card_rounding, thickness=1)
-            hint_txt = "提示：点击任意卡片可查看底层算子图" if plain else "提示：点击任意卡片可钻入 Level 3 张量代数图"
-            dpg.draw_text((16, 12), hint_txt, size=13, color=text_secondary if is_amber else (198, 210, 226, 255))
+        layout_w = min(854, max(600, parent_w - 16))
+        layout_h = 145
+        drawlist_tag = _unique_tag("l2_attn_drawlist")
 
-            mask_lbl = _MASK_TYPE_TO_ZH.get(mask_type, mask_type) if plain else mask_type
-            rope_lbl = _ROPE_MODE_TO_ZH.get(rope_display, rope_display) if plain else rope_display
-            if is_amber:
-                cards = [
-                    ("[01]\n" + ("输入" if plain else "输入 x"), (24, 27, 17, 255), border_subtle, 72),
-                    ("[02]\nQKV 投影", (32, 34, 20, 255), border_subtle, 96),
-                    (
-                        "[03]\n" + ("QK 稳压" if (plain and qk_norm) else ("QK 稳压(略)" if plain else ("QK-Norm" if qk_norm else "QK-Norm(略)"))),
-                        (30, 36, 22, 255) if qk_norm else (18, 20, 13, 220),
-                        success_color if qk_norm else border_subtle,
-                        96,
-                    ),
-                    (
-                        f"[04] 位置编码\n({rope_lbl})" if plain else f"[04] RoPE\n({rope_display})",
-                        (30, 36, 22, 255) if rope_display != "none" else (18, 20, 13, 220),
-                        success_color if rope_display != "none" else border_subtle,
-                        110,
-                    ),
-                    (f"[05] 核心注意力\n({mask_lbl})" if plain else f"[05] SDPA\n({mask_type})", (46, 38, 20, 255), accent_color, 132),
-                    ("[06]\n" + ("输出投影" if plain else "Output 投影"), (32, 34, 20, 255), border_subtle, 98),
-                    ("[07]\n输出", (46, 38, 20, 255), accent_color, 66),
-                ]
-            else:
-                cards = [
-                    ("输入" if plain else "输入 x", (66, 134, 202, 230), (132, 192, 248, 255), 72),
-                    ("QKV 投影", (66, 134, 202, 230), (132, 192, 248, 255), 96),
-                    (
-                        "QK 稳压" if (plain and qk_norm) else ("QK 稳压\n(已跳过)" if plain else ("QK-Norm" if qk_norm else "QK-Norm\n(已跳过)")),
-                        (72, 158, 148, 235) if qk_norm else (58, 66, 82, 130),
-                        (136, 218, 208, 255) if qk_norm else (112, 122, 140, 160),
-                        96,
-                    ),
-                    (
-                        f"位置编码\n({rope_lbl})" if plain else f"RoPE\n({rope_display})",
-                        (118, 156, 108, 235) if rope_display != "none" else (58, 66, 82, 130),
-                        (174, 214, 158, 255) if rope_display != "none" else (112, 122, 140, 160),
-                        110,
-                    ),
-                    (f"核心注意力\n({mask_lbl})" if plain else f"SDPA 核心块\n({mask_type})", (212, 126, 56, 240), (248, 182, 116, 255), 132),
-                    ("输出投影" if plain else "Output 投影", (66, 134, 202, 230), (132, 192, 248, 255), 98),
-                    ("输出", (212, 126, 56, 230), (248, 182, 116, 255), 66),
-                ]
-            cgap = 24
-            total_cards_w = sum(c[3] for c in cards) + cgap * (len(cards) - 1)
-            cx_card = max(14, (w_dl - total_cards_w) // 2)
-            cy_card = 50
-            ch_card = 68
-            for c_idx, (c_lbl, c_fill, c_bord, cw) in enumerate(cards):
-                dpg.draw_rectangle((cx_card, cy_card), (cx_card + cw, cy_card + ch_card), fill=c_fill, color=c_bord, rounding=card_rounding, thickness=1)
-                lines = c_lbl.split("\n")
-                for li, ln in enumerate(lines):
-                    ty = cy_card + (24 if len(lines) == 1 else 14 + li * 20)
-                    dpg.draw_text((cx_card + 10, ty), ln, size=13, color=text_primary)
-                if c_idx < len(cards) - 1:
-                    dpg.draw_arrow((cx_card + cw + cgap - 4, cy_card + ch_card // 2), (cx_card + cw + 2, cy_card + ch_card // 2), color=arrow_color, thickness=2, size=5)
-                cx_card += cw + cgap
+        def _draw_attn_flow() -> None:
+            global _LAST_MODULE_BOUNDS
+            _safe_delete(drawlist_tag)
+            canvas_w, canvas_h, origin_x, origin_y = _drawlist_plan(layout_w, layout_h)
+            _DRAW.reset((origin_x, origin_y))
+            with dpg.drawlist(tag=drawlist_tag, width=canvas_w, height=canvas_h, parent=parent_tag):
+                # The backdrop is canvas, not content: it is neither shifted nor measured.
+                dpg.draw_rectangle((0, 0), (canvas_w, canvas_h), fill=bg_canvas, color=border_subtle, rounding=card_rounding, thickness=1)
+                hint_txt = "提示：点击任意卡片可查看底层算子图" if plain else "提示：点击任意卡片可钻入 Level 3 张量代数图"
+                _draw_text((16, 12), hint_txt, size=13, color=text_secondary if is_amber else (198, 210, 226, 255))
+
+                mask_lbl = _MASK_TYPE_TO_ZH.get(mask_type, mask_type) if plain else mask_type
+                rope_lbl = _ROPE_MODE_TO_ZH.get(rope_display, rope_display) if plain else rope_display
+                if is_amber:
+                    cards = [
+                        ("[01]\n" + ("输入" if plain else "输入 x"), (24, 27, 17, 255), border_subtle, 72),
+                        ("[02]\nQKV 投影", (32, 34, 20, 255), border_subtle, 96),
+                        (
+                            "[03]\n" + ("QK 稳压" if (plain and qk_norm) else ("QK 稳压(略)" if plain else ("QK-Norm" if qk_norm else "QK-Norm(略)"))),
+                            (30, 36, 22, 255) if qk_norm else (18, 20, 13, 220),
+                            success_color if qk_norm else border_subtle,
+                            96,
+                        ),
+                        (
+                            f"[04] 位置编码\n({rope_lbl})" if plain else f"[04] RoPE\n({rope_display})",
+                            (30, 36, 22, 255) if rope_display != "none" else (18, 20, 13, 220),
+                            success_color if rope_display != "none" else border_subtle,
+                            110,
+                        ),
+                        (f"[05] 核心注意力\n({mask_lbl})" if plain else f"[05] SDPA\n({mask_type})", (46, 38, 20, 255), accent_color, 132),
+                        ("[06]\n" + ("输出投影" if plain else "Output 投影"), (32, 34, 20, 255), border_subtle, 98),
+                        ("[07]\n输出", (46, 38, 20, 255), accent_color, 66),
+                    ]
+                else:
+                    cards = [
+                        ("输入" if plain else "输入 x", (66, 134, 202, 230), (132, 192, 248, 255), 72),
+                        ("QKV 投影", (66, 134, 202, 230), (132, 192, 248, 255), 96),
+                        (
+                            "QK 稳压" if (plain and qk_norm) else ("QK 稳压\n(已跳过)" if plain else ("QK-Norm" if qk_norm else "QK-Norm\n(已跳过)")),
+                            (72, 158, 148, 235) if qk_norm else (58, 66, 82, 130),
+                            (136, 218, 208, 255) if qk_norm else (112, 122, 140, 160),
+                            96,
+                        ),
+                        (
+                            f"位置编码\n({rope_lbl})" if plain else f"RoPE\n({rope_display})",
+                            (118, 156, 108, 235) if rope_display != "none" else (58, 66, 82, 130),
+                            (174, 214, 158, 255) if rope_display != "none" else (112, 122, 140, 160),
+                            110,
+                        ),
+                        (f"核心注意力\n({mask_lbl})" if plain else f"SDPA 核心块\n({mask_type})", (212, 126, 56, 240), (248, 182, 116, 255), 132),
+                        ("输出投影" if plain else "Output 投影", (66, 134, 202, 230), (132, 192, 248, 255), 98),
+                        ("输出", (212, 126, 56, 230), (248, 182, 116, 255), 66),
+                    ]
+                cgap = 24
+                total_cards_w = sum(c[3] for c in cards) + cgap * (len(cards) - 1)
+                cx_card = max(14, (layout_w - total_cards_w) // 2)
+                cy_card = 50
+                ch_card = 68
+                for c_idx, (c_lbl, c_fill, c_bord, cw) in enumerate(cards):
+                    _draw_rectangle((cx_card, cy_card), (cx_card + cw, cy_card + ch_card), fill=c_fill, color=c_bord, rounding=card_rounding, thickness=1)
+                    lines = c_lbl.split("\n")
+                    for li, ln in enumerate(lines):
+                        ty = cy_card + (24 if len(lines) == 1 else 14 + li * 20)
+                        _draw_text((cx_card + 10, ty), ln, size=13, color=text_primary)
+                    if c_idx < len(cards) - 1:
+                        _draw_arrow((cx_card + cw + cgap - 4, cy_card + ch_card // 2), (cx_card + cw + 2, cy_card + ch_card // 2), color=arrow_color, thickness=2, size=5)
+                    cx_card += cw + cgap
+            _LAST_MODULE_BOUNDS = Bounds(0.0, 0.0, float(canvas_w), float(canvas_h))
+
+        _draw_attn_flow()
+        _refit_drawlist(_draw_attn_flow, layout_w=layout_w, layout_h=layout_h, kind="L2-attention")
 
         if on_dive_l3 is not None:
-            with dpg.item_handler_registry() as ihr_l2:
-                dpg.add_item_clicked_handler(user_data=module_id, callback=lambda s, a, u: on_dive_l3(u))
-            dpg.bind_item_handler_registry(l2_dl, ihr_l2)
+            _safe_bind_click(
+                drawlist_tag,
+                lambda *args: on_dive_l3(module_id),
+                user_data=module_id,
+                prefix="l2_attn_click",
+            )
 
         dpg.add_separator(parent=parent_tag)
 
@@ -1468,52 +1842,66 @@ def render_module_internals(
     elif node.type == "SwiGLU":
         mult = float(node.params.get("mult", 2.6667))
         parent_w, _ = _parent_extent(parent_tag)
-        w_dl = min(854, max(600, parent_w - 16))
-        h_dl = 190
-        ox = (w_dl - 810) // 2 - 16
-        with dpg.drawlist(width=w_dl, height=h_dl, parent=parent_tag) as l2_ffn_dl:
-            dpg.draw_rectangle((0, 0), (w_dl, h_dl), fill=bg_canvas, color=border_subtle, rounding=card_rounding, thickness=1)
-            ffn_hint = "双路门控加工流（提示：点击任意卡片可查看底层算子图）" if plain else "SwiGLU 双路门控流（提示：点击任意卡片可钻入 Level 3）"
-            dpg.draw_text((16, 12), ffn_hint, size=13, color=text_secondary if is_amber else (198, 210, 226, 255))
+        layout_w = min(854, max(600, parent_w - 16))
+        layout_h = 190
+        drawlist_tag = _unique_tag("l2_ffn_drawlist")
 
-            if is_amber:
-                f_in, b_in = (24, 27, 17, 255), border_subtle
-                f_proj, b_proj = (32, 34, 20, 255), border_subtle
-                f_act, b_act = (30, 36, 22, 255), success_color
-                f_mul, b_mul = (42, 34, 20, 255), accent_color
-                f_out, b_out = (46, 38, 20, 255), accent_color
-            else:
-                f_in, b_in = (66, 134, 202, 230), (132, 192, 248, 255)
-                f_proj, b_proj = (66, 134, 202, 230), (132, 192, 248, 255)
-                f_act, b_act = (118, 156, 108, 235), (174, 214, 158, 255)
-                f_mul, b_mul = (158, 92, 188, 235), (214, 154, 238, 255)
-                f_out, b_out = (212, 126, 56, 230), (248, 182, 116, 255)
+        def _draw_ffn_flow() -> None:
+            global _LAST_MODULE_BOUNDS
+            _safe_delete(drawlist_tag)
+            canvas_w, canvas_h, origin_x, origin_y = _drawlist_plan(layout_w, layout_h)
+            _DRAW.reset((origin_x, origin_y))
+            ox = (layout_w - 810) // 2 - 16
+            with dpg.drawlist(tag=drawlist_tag, width=canvas_w, height=canvas_h, parent=parent_tag):
+                dpg.draw_rectangle((0, 0), (canvas_w, canvas_h), fill=bg_canvas, color=border_subtle, rounding=card_rounding, thickness=1)
+                ffn_hint = "双路门控加工流（提示：点击任意卡片可查看底层算子图）" if plain else "SwiGLU 双路门控流（提示：点击任意卡片可钻入 Level 3）"
+                _draw_text((16, 12), ffn_hint, size=13, color=text_secondary if is_amber else (198, 210, 226, 255))
 
-            # Input x
-            _draw_centered_box(16 + ox, 86, 76, 48, "输入" if plain else "输入 x", f_in, b_in, 13)
-            # Branch 1 (top): Gate Proj -> SiLU
-            _draw_centered_box(130 + ox, 42, 110, 46, "门控投影" if plain else "Gate 投影", f_proj, b_proj, 13)
-            _draw_centered_box(276 + ox, 42, 110, 46, "平滑激活" if plain else "SiLU 激活", f_act, b_act, 13)
-            # Branch 2 (bottom): Up Proj
-            _draw_centered_box(196 + ox, 128, 120, 46, "升维投影" if plain else "Up 投影", f_proj, b_proj, 13)
-            # Merge: Mul -> Down Proj -> Output
-            _draw_centered_box(432 + ox, 86, 126, 48, "门控相乘" if plain else "逐元素相乘 Mul", f_mul, b_mul, 13)
-            _draw_centered_box(596 + ox, 86, 116, 48, "降维投影" if plain else "Down 投影", f_proj, b_proj, 13)
-            _draw_centered_box(750 + ox, 86, 76, 48, "输出", f_out, b_out, 13)
+                if is_amber:
+                    f_in, b_in = (24, 27, 17, 255), border_subtle
+                    f_proj, b_proj = (32, 34, 20, 255), border_subtle
+                    f_act, b_act = (30, 36, 22, 255), success_color
+                    f_mul, b_mul = (42, 34, 20, 255), accent_color
+                    f_out, b_out = (46, 38, 20, 255), accent_color
+                else:
+                    f_in, b_in = (66, 134, 202, 230), (132, 192, 248, 255)
+                    f_proj, b_proj = (66, 134, 202, 230), (132, 192, 248, 255)
+                    f_act, b_act = (118, 156, 108, 235), (174, 214, 158, 255)
+                    f_mul, b_mul = (158, 92, 188, 235), (214, 154, 238, 255)
+                    f_out, b_out = (212, 126, 56, 230), (248, 182, 116, 255)
 
-            # Arrows
-            dpg.draw_arrow((128 + ox, 65), (94 + ox, 102), color=arrow_color, thickness=2, size=5)
-            dpg.draw_arrow((194 + ox, 151), (94 + ox, 118), color=arrow_color, thickness=2, size=5)
-            dpg.draw_arrow((274 + ox, 65), (242 + ox, 65), color=arrow_color, thickness=2, size=5)
-            dpg.draw_arrow((430 + ox, 102), (388 + ox, 65), color=arrow_color, thickness=2, size=5)
-            dpg.draw_arrow((430 + ox, 118), (318 + ox, 151), color=arrow_color, thickness=2, size=5)
-            dpg.draw_arrow((594 + ox, 110), (560 + ox, 110), color=arrow_color, thickness=2, size=5)
-            dpg.draw_arrow((748 + ox, 110), (714 + ox, 110), color=arrow_color, thickness=2, size=5)
+                # Input x
+                _draw_centered_box(16 + ox, 86, 76, 48, "输入" if plain else "输入 x", f_in, b_in, 13)
+                # Branch 1 (top): Gate Proj -> SiLU
+                _draw_centered_box(130 + ox, 42, 110, 46, "门控投影" if plain else "Gate 投影", f_proj, b_proj, 13)
+                _draw_centered_box(276 + ox, 42, 110, 46, "平滑激活" if plain else "SiLU 激活", f_act, b_act, 13)
+                # Branch 2 (bottom): Up Proj
+                _draw_centered_box(196 + ox, 128, 120, 46, "升维投影" if plain else "Up 投影", f_proj, b_proj, 13)
+                # Merge: Mul -> Down Proj -> Output
+                _draw_centered_box(432 + ox, 86, 126, 48, "门控相乘" if plain else "逐元素相乘 Mul", f_mul, b_mul, 13)
+                _draw_centered_box(596 + ox, 86, 116, 48, "降维投影" if plain else "Down 投影", f_proj, b_proj, 13)
+                _draw_centered_box(750 + ox, 86, 76, 48, "输出", f_out, b_out, 13)
+
+                # Arrows
+                _draw_arrow((128 + ox, 65), (94 + ox, 102), color=arrow_color, thickness=2, size=5)
+                _draw_arrow((194 + ox, 151), (94 + ox, 118), color=arrow_color, thickness=2, size=5)
+                _draw_arrow((274 + ox, 65), (242 + ox, 65), color=arrow_color, thickness=2, size=5)
+                _draw_arrow((430 + ox, 102), (388 + ox, 65), color=arrow_color, thickness=2, size=5)
+                _draw_arrow((430 + ox, 118), (318 + ox, 151), color=arrow_color, thickness=2, size=5)
+                _draw_arrow((594 + ox, 110), (560 + ox, 110), color=arrow_color, thickness=2, size=5)
+                _draw_arrow((748 + ox, 110), (714 + ox, 110), color=arrow_color, thickness=2, size=5)
+            _LAST_MODULE_BOUNDS = Bounds(0.0, 0.0, float(canvas_w), float(canvas_h))
+
+        _draw_ffn_flow()
+        _refit_drawlist(_draw_ffn_flow, layout_w=layout_w, layout_h=layout_h, kind="L2-ffn")
 
         if on_dive_l3 is not None:
-            with dpg.item_handler_registry() as ihr_ffn:
-                dpg.add_item_clicked_handler(user_data=module_id, callback=lambda s, a, u: on_dive_l3(u))
-            dpg.bind_item_handler_registry(l2_ffn_dl, ihr_ffn)
+            _safe_bind_click(
+                drawlist_tag,
+                lambda *args: on_dive_l3(module_id),
+                user_data=module_id,
+                prefix="l2_ffn_click",
+            )
 
         dpg.add_separator(parent=parent_tag)
 
@@ -1551,56 +1939,70 @@ def render_module_internals(
         shared_exp = bool(node.params.get("shared_expert", False))
 
         parent_w, _ = _parent_extent(parent_tag)
-        w_dl = min(854, max(600, parent_w - 16))
-        h_dl = 165
-        with dpg.drawlist(width=w_dl, height=h_dl, parent=parent_tag) as l2_moe_dl:
-            dpg.draw_rectangle((0, 0), (w_dl, h_dl), fill=bg_canvas, color=border_subtle, rounding=card_rounding, thickness=1)
-            dpg.draw_text((16, 12), "提示：多专家路由分工流（点击任意卡片可查看底层算子图）", size=13, color=text_secondary if is_amber else (198, 210, 226, 255))
+        layout_w = min(854, max(600, parent_w - 16))
+        layout_h = 165
+        drawlist_tag = _unique_tag("l2_moe_drawlist")
 
-            if is_amber:
-                cards = [
-                    ("[01]\n输入", (24, 27, 17, 255), border_subtle, 74),
-                    (f"[02] 路由器\n(选 {top_k}/{num_experts})", (46, 32, 20, 255), accent_color, 116),
-                    (f"[03] 专家池\n(共 {num_experts} 位)", (34, 34, 22, 255), border_subtle, 124),
-                    (
-                        "共享专家\n(Sigmoid 门控)" if (shared_exp and bool(node.params.get("shared_expert_gate", True))) else ("共享专家\n(直接相加)" if shared_exp else "共享专家\n(未启用)"),
-                        (30, 38, 22, 255) if shared_exp else (18, 20, 13, 220),
-                        success_color if shared_exp else border_subtle,
-                        118,
-                    ),
-                    ("[05]\n加权汇合", (32, 34, 20, 255), border_subtle, 96),
-                    ("[06]\n输出", (46, 38, 20, 255), accent_color, 74),
-                ]
-            else:
-                cards = [
-                    ("输入", (55, 115, 175, 220), (120, 175, 235, 255), 74),
-                    (f"路由器\n(选 {top_k}/{num_experts})", (176, 68, 88, 230), (235, 130, 150, 255), 116),
-                    (f"专家池\n(共 {num_experts} 位)", (145, 75, 165, 235), (205, 140, 225, 255), 124),
-                    (
-                        "共享专家\n(Sigmoid 门控)" if (shared_exp and bool(node.params.get("shared_expert_gate", True))) else ("共享专家\n(直接相加)" if shared_exp else "共享专家\n(未启用)"),
-                        (66, 146, 86, 230) if shared_exp else (55, 60, 70, 110),
-                        (125, 210, 145, 255) if shared_exp else (110, 115, 125, 140),
-                        118,
-                    ),
-                    ("加权汇合", (102, 108, 124, 230), (165, 175, 195, 255), 96),
-                    ("输出", (185, 105, 45, 220), (240, 170, 100, 255), 74),
-                ]
-            total_cw = sum(c[3] for c in cards) + 28 * (len(cards) - 1)
-            cx_c = max(14, (w_dl - total_cw) // 2)
-            for c_idx, (c_lbl, c_fill, c_bord, cw) in enumerate(cards):
-                dpg.draw_rectangle((cx_c, 54), (cx_c + cw, 122), fill=c_fill, color=c_bord, rounding=card_rounding, thickness=1)
-                lines = c_lbl.split("\n")
-                for li, ln in enumerate(lines):
-                    ty = 76 if len(lines) == 1 else 66 + li * 20
-                    dpg.draw_text((cx_c + 12, ty), ln, size=13, color=text_primary if is_amber else (245, 248, 255, 255))
-                if c_idx < len(cards) - 1:
-                    dpg.draw_arrow((cx_c + cw + 24, 88), (cx_c + cw + 2, 88), color=arrow_color, thickness=2, size=5)
-                cx_c += cw + 28
+        def _draw_moe_flow() -> None:
+            global _LAST_MODULE_BOUNDS
+            _safe_delete(drawlist_tag)
+            canvas_w, canvas_h, origin_x, origin_y = _drawlist_plan(layout_w, layout_h)
+            _DRAW.reset((origin_x, origin_y))
+            with dpg.drawlist(tag=drawlist_tag, width=canvas_w, height=canvas_h, parent=parent_tag):
+                dpg.draw_rectangle((0, 0), (canvas_w, canvas_h), fill=bg_canvas, color=border_subtle, rounding=card_rounding, thickness=1)
+                _draw_text((16, 12), "提示：多专家路由分工流（点击任意卡片可查看底层算子图）", size=13, color=text_secondary if is_amber else (198, 210, 226, 255))
+
+                if is_amber:
+                    cards = [
+                        ("[01]\n输入", (24, 27, 17, 255), border_subtle, 74),
+                        (f"[02] 路由器\n(选 {top_k}/{num_experts})", (46, 32, 20, 255), accent_color, 116),
+                        (f"[03] 专家池\n(共 {num_experts} 位)", (34, 34, 22, 255), border_subtle, 124),
+                        (
+                            "共享专家\n(Sigmoid 门控)" if (shared_exp and bool(node.params.get("shared_expert_gate", True))) else ("共享专家\n(直接相加)" if shared_exp else "共享专家\n(未启用)"),
+                            (30, 38, 22, 255) if shared_exp else (18, 20, 13, 220),
+                            success_color if shared_exp else border_subtle,
+                            118,
+                        ),
+                        ("[05]\n加权汇合", (32, 34, 20, 255), border_subtle, 96),
+                        ("[06]\n输出", (46, 38, 20, 255), accent_color, 74),
+                    ]
+                else:
+                    cards = [
+                        ("输入", (55, 115, 175, 220), (120, 175, 235, 255), 74),
+                        (f"路由器\n(选 {top_k}/{num_experts})", (176, 68, 88, 230), (235, 130, 150, 255), 116),
+                        (f"专家池\n(共 {num_experts} 位)", (145, 75, 165, 235), (205, 140, 225, 255), 124),
+                        (
+                            "共享专家\n(Sigmoid 门控)" if (shared_exp and bool(node.params.get("shared_expert_gate", True))) else ("共享专家\n(直接相加)" if shared_exp else "共享专家\n(未启用)"),
+                            (66, 146, 86, 230) if shared_exp else (55, 60, 70, 110),
+                            (125, 210, 145, 255) if shared_exp else (110, 115, 125, 140),
+                            118,
+                        ),
+                        ("加权汇合", (102, 108, 124, 230), (165, 175, 195, 255), 96),
+                        ("输出", (185, 105, 45, 220), (240, 170, 100, 255), 74),
+                    ]
+                total_cw = sum(c[3] for c in cards) + 28 * (len(cards) - 1)
+                cx_c = max(14, (layout_w - total_cw) // 2)
+                for c_idx, (c_lbl, c_fill, c_bord, cw) in enumerate(cards):
+                    _draw_rectangle((cx_c, 54), (cx_c + cw, 122), fill=c_fill, color=c_bord, rounding=card_rounding, thickness=1)
+                    lines = c_lbl.split("\n")
+                    for li, ln in enumerate(lines):
+                        ty = 76 if len(lines) == 1 else 66 + li * 20
+                        _draw_text((cx_c + 12, ty), ln, size=13, color=text_primary if is_amber else (245, 248, 255, 255))
+                    if c_idx < len(cards) - 1:
+                        _draw_arrow((cx_c + cw + 24, 88), (cx_c + cw + 2, 88), color=arrow_color, thickness=2, size=5)
+                    cx_c += cw + 28
+            _LAST_MODULE_BOUNDS = Bounds(0.0, 0.0, float(canvas_w), float(canvas_h))
+
+        _draw_moe_flow()
+        _refit_drawlist(_draw_moe_flow, layout_w=layout_w, layout_h=layout_h, kind="L2-moe")
 
         if on_dive_l3 is not None:
-            with dpg.item_handler_registry() as ihr_moe:
-                dpg.add_item_clicked_handler(user_data=module_id, callback=lambda s, a, u: on_dive_l3(u))
-            dpg.bind_item_handler_registry(l2_moe_dl, ihr_moe)
+            _safe_bind_click(
+                drawlist_tag,
+                lambda *args: on_dive_l3(module_id),
+                user_data=module_id,
+                prefix="l2_moe_click",
+            )
 
         dpg.add_separator(parent=parent_tag)
 

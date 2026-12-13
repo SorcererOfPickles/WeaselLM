@@ -433,11 +433,17 @@ def selection_bounds(
 
 
 # ---------------------------------------------------------------------------
-# Wheel dispatch (Ctrl+Wheel zooms, plain wheel scrolls)
+# Wheel dispatch (Maya-style: the wheel always zooms over the canvas)
 # ---------------------------------------------------------------------------
 def wheel_should_zoom(*, ctrl_down: bool, wheel_zoom_mode: bool, over_canvas: bool) -> bool:
-    """Ctrl+Wheel (or an explicitly enabled wheel-zoom mode) zooms; a plain wheel scrolls."""
-    return bool(over_canvas and (ctrl_down or wheel_zoom_mode))
+    """The wheel zooms whenever the cursor is over the canvas.
+
+    Maya-style unified viewport keys: a plain wheel zooms at the cursor and
+    ``Ctrl+Wheel`` is kept as an alias (``ctrl_down``/``wheel_zoom_mode`` are accepted
+    for backward compatibility but no longer gate the zoom).  Outside the canvas the
+    wheel is left alone so panels keep scrolling normally.
+    """
+    return bool(over_canvas)
 
 
 def handle_wheel(
@@ -449,7 +455,7 @@ def handle_wheel(
     over_canvas: bool,
     anchor: Sequence[float],
 ) -> Viewport:
-    """Return the viewport after a wheel event (unchanged when the canvas should scroll)."""
+    """Return the viewport after a wheel event (unchanged when the cursor is elsewhere)."""
     if not wheel_should_zoom(ctrl_down=ctrl_down, wheel_zoom_mode=wheel_zoom_mode, over_canvas=over_canvas):
         return viewport
     factor = ZOOM_STEP if float(delta) > 0 else 1.0 / ZOOM_STEP

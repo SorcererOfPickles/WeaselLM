@@ -52,6 +52,61 @@ _CLICK_STATE: dict[str, object] = {"node_id": None, "time": 0.0}
 _PORT_SIZES = {"__in__": (196.0, 116.0), "__out__": (168.0, 96.0)}
 
 
+def _item_alive(tag) -> bool:
+    """``dpg.does_item_exist`` that also tolerates a destroyed context."""
+    if tag is None:
+        return False
+    try:
+        return bool(dpg.does_item_exist(tag))
+    except Exception:  # noqa: BLE001 - item registry not ready / context destroyed
+        return False
+
+
+def _safe_bind_theme(item_tag, theme) -> bool:
+    """Bind a theme only when the target still exists.
+
+    DearPyGui raises ``[1005] Item not found`` for a stale id, and a breadcrumb jump
+    rebuilds the node canvas while the previous node tags may still be referenced, so
+    every theme bind is guarded instead of aborting the whole UI refresh.
+    """
+    if theme is None or not _item_alive(item_tag):
+        return False
+    try:
+        dpg.bind_item_theme(item_tag, theme)
+    except Exception:  # noqa: BLE001 - item vanished between the check and the bind
+        return False
+    return True
+
+
+def _safe_delete(tag) -> None:
+    if not _item_alive(tag):
+        return
+    try:
+        dpg.delete_item(tag)
+    except Exception:  # noqa: BLE001 - already gone
+        pass
+
+
+def _safe_configure(tag, **kwargs) -> bool:
+    if not _item_alive(tag):
+        return False
+    try:
+        dpg.configure_item(tag, **kwargs)
+    except Exception:  # noqa: BLE001 - item vanished mid-rebuild
+        return False
+    return True
+
+
+def _safe_delete_children(parent_tag) -> None:
+    """Clear the previous canvas drawing without touching a destroyed parent."""
+    if not _item_alive(parent_tag):
+        return
+    try:
+        dpg.delete_item(parent_tag, children_only=True)
+    except Exception:  # noqa: BLE001 - parent disappeared mid-rebuild
+        pass
+
+
 def _graph_nodes(blueprint: ArchBlueprint, graph_key: str):
     if graph_key == "root":
         return blueprint.graph.nodes, blueprint.graph.edges
@@ -89,7 +144,10 @@ def _capture_live_sizes() -> None:
             pos = dpg.get_item_pos(tag)
         except Exception:  # noqa: BLE001 - layout not ready yet
             return None
-        size = dpg.get_item_rect_size(tag)
+        try:
+            size = dpg.get_item_rect_size(tag)
+        except Exception:  # noqa: BLE001 - id recycled by another widget type
+            return None
         if not pos or not size or size[0] <= 4 or size[1] <= 4:
             return None
         if pos[0] < 0 or pos[1] < 0:
@@ -129,7 +187,10 @@ def sync_node_positions(blueprint: ArchBlueprint) -> None:
     node_map = {n.id: n for n in nodes}
     for nid, (tag, _zoom) in list(_LIVE_NODE_TAGS.items()):
         if nid in node_map and dpg.does_item_exist(tag):
-            pos = dpg.get_item_pos(tag)
+            try:
+                pos = dpg.get_item_pos(tag)
+            except Exception:  # noqa: BLE001 - id recycled by another widget type
+                continue
             if pos:
                 graph_x, graph_y = _LIVE_PLACEMENT.unplace(pos)
                 node_map[nid].position = (round(graph_x, 1), round(graph_y, 1))
@@ -139,8 +200,29 @@ def get_selected_node_ids() -> list[str]:
     """Return node_ids currently selected in the active dpg.node_editor."""
     if _LIVE_EDITOR_ID is None or not dpg.does_item_exist(_LIVE_EDITOR_ID):
         return []
-    selected = dpg.get_selected_nodes(_LIVE_EDITOR_ID) or []
+    try:
+        selected = dpg.get_selected_nodes(_LIVE_EDITOR_ID) or []
+    except Exception:  # noqa: BLE001 - the id was recycled by another widget type
+        return []
     return [_LIVE_TAG_TO_NODE_ID[t] for t in selected if t in _LIVE_TAG_TO_NODE_ID]
+
+
+def clear_live_canvas() -> None:
+    """Forget the node canvas that was replaced by a diagram view (L0 overview / L2).
+
+    DearPyGui recycles item ids, so keeping a stale editor id around makes
+    ``get_selected_nodes`` fail with ``[1002] Incompatible type`` after the canvas is
+    torn down.  Node sizes are kept (``_LIVE_NODE_SIZES``) so Fit All stays accurate.
+    """
+    global _LIVE_EDITOR_ID, _LIVE_GRAPH_KEY, _LIVE_PLACEMENT, _LIVE_CANVAS_SIZE
+    _LIVE_EDITOR_ID = None
+    _LIVE_GRAPH_KEY = None
+    _LIVE_PLACEMENT = None
+    _LIVE_CANVAS_SIZE = (0.0, 0.0)
+    _LIVE_NODE_TAGS.clear()
+    _LIVE_TAG_TO_NODE_ID.clear()
+    _LIVE_PORT_TAGS.clear()
+    _LIVE_DIVE_TARGETS.clear()
 
 
 def get_canvas_viewport() -> Viewport:
@@ -380,7 +462,7 @@ def render_node_canvas(
     _LIVE_GRAPH_KEY = graph_key
     _LIVE_JUMP = on_jump_subgraph
 
-    dpg.delete_item(parent_tag, children_only=True)
+    _safe_delete_children(parent_tag)
     plain_mode = state.plain_mode if state is not None else True
 
     nodes, edges = _graph_nodes(blueprint, graph_key)
@@ -418,7 +500,7 @@ def render_node_canvas(
 
     def _on_delink(sender: int | str, app_data: int | str) -> None:
         eid = link_to_edge_id.pop(app_data, None)
-        dpg.delete_item(app_data)
+        _safe_delete(app_data)
         if state is not None and eid is not None:
             state.delete_edge(eid)
             if on_graph_change is not None:
@@ -453,15 +535,15 @@ def render_node_canvas(
 
     if graph_key != "root":
         hint = (
-            "拖拽端口连线 · Ctrl+滚轮 缩放 · Alt+中键 平移 · 双击已选节点钻入 · U 返回上一级"
+            "拖拽端口连线 · 滚轮 缩放 · Alt+中键 平移 · F 聚焦选中 · A 适配全图 · Home 重置视图 · 双击已选节点钻入 · U 返回上一级"
             if not is_en()
-            else "Drag ports to link · Ctrl+Wheel zoom · Alt+Middle pan · Double-click a selected node to dive · U to go up"
+            else "Drag ports to link · Wheel zoom · Alt+Middle pan · F frame · A fit all · Home reset · Double-click a selected node to dive · U to go up"
         )
     else:
         hint = (
-            "Ctrl+滚轮 缩放 · Alt+中键 平移 · 普通滚轮 滚动 · Fit All 适配全图"
+            "滚轮 缩放 (以鼠标为中心) · Alt+中键 平移 · F 聚焦选中 · A 适配全图 · Home 重置视图"
             if not is_en()
-            else "Ctrl+Wheel zoom · Alt+Middle pan · plain wheel scrolls · Fit All fits the graph"
+            else "Wheel zooms at the cursor · Alt+Middle pan · F frame selected · A fit all · Home reset view"
         )
     dpg.add_text(hint, parent=parent_tag, color=tok["text_secondary"])
 
@@ -475,7 +557,7 @@ def render_node_canvas(
         callback=_on_link,
         delink_callback=_on_delink,
     ) as editor_id:
-        dpg.bind_item_theme(editor_id, get_soft_grid_theme())
+        _safe_bind_theme(editor_id, get_soft_grid_theme())
 
         if plain_mode:
             if graph_key == "root":
@@ -537,7 +619,7 @@ def render_node_canvas(
             with dpg.node(label=label, pos=_screen((nx, ny))) as nid_tag:
                 _LIVE_NODE_TAGS[node.id] = (nid_tag, viewport.zoom)
                 _LIVE_TAG_TO_NODE_ID[nid_tag] = node.id
-                dpg.bind_item_theme(nid_tag, get_node_theme(node.type, shared_weight=is_shared_weight))
+                _safe_bind_theme(nid_tag, get_node_theme(node.type, shared_weight=is_shared_weight))
 
                 # Dive-in target: a Repeat opens its subgraph, a module opens L2/L3.
                 # DearPyGui item click handlers are unreliable on node items, so the
@@ -598,7 +680,7 @@ def render_node_canvas(
                                 user_data=node.id,
                                 callback=lambda s, a, u: on_jump_subgraph(u),
                             )
-                            dpg.bind_item_theme(btn_dive, get_accent_button_theme())
+                            _safe_bind_theme(btn_dive, get_accent_button_theme())
                             with dpg.tooltip(btn_dive):
                                 dpg.add_text(
                                     "双击已选中的节点也可进入内部"
@@ -635,8 +717,7 @@ def render_node_canvas(
 
     # Right-click context menu on the canvas container (node_editor itself rejects mvClickedHandler)
     ctx_tag = "canvas_context_menu"
-    if dpg.does_item_exist(ctx_tag):
-        dpg.delete_item(ctx_tag)
+    _safe_delete(ctx_tag)
     is_l3 = graph_key.startswith("L3:")
     with dpg.window(tag=ctx_tag, popup=True, show=False, no_title_bar=True, autosize=True):
         if on_add_node is not None:
@@ -686,12 +767,11 @@ def render_node_canvas(
 
     def _open_ctx() -> None:
         pos = dpg.get_mouse_pos(local=False)
-        if pos and pos[0] < 920 and dpg.does_item_exist(ctx_tag):
-            dpg.configure_item(ctx_tag, show=True, pos=[int(pos[0]), int(pos[1])])
+        if pos and pos[0] < 920 and _item_alive(ctx_tag):
+            _safe_configure(ctx_tag, show=True, pos=[int(pos[0]), int(pos[1])])
 
     ctx_hr = "canvas_ctx_handler_reg"
-    if dpg.does_item_exist(ctx_hr):
-        dpg.delete_item(ctx_hr)
+    _safe_delete(ctx_hr)
     with dpg.handler_registry(tag=ctx_hr):
         dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right, callback=lambda: _open_ctx())
 
@@ -767,4 +847,5 @@ __all__ = [
     "hit_test_node",
     "handle_canvas_click",
     "reset_click_state",
+    "clear_live_canvas",
 ]

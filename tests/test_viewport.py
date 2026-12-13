@@ -2,13 +2,16 @@
 
 These tests are headless on purpose: the viewport maths lives in
 ``weasellm.ui.viewport`` and is DearPyGui-free, so zoom/pan/Fit All can be
-verified without opening a window or touching the 3D pipeline.
+verified without opening a window or touching the 3D pipeline.  The Maya-style
+unified viewport keys (``F`` frame, ``A`` fit all, ``Home`` reset) are exercised
+through the real ``build_ui`` tag table so every level shares one code path.
 """
 
 from __future__ import annotations
 
 import math
 
+import dearpygui.dearpygui as dpg
 import pytest
 
 from weasellm.presets import (
@@ -17,6 +20,9 @@ from weasellm.presets import (
     build_photon_mod_loop_preset,
     build_selectively_tied_preset,
 )
+from weasellm.ui import app as app_module
+from weasellm.ui.app import build_ui
+from weasellm.ui.canvas import get_canvas_content_bounds, get_canvas_selection_bounds
 from weasellm.ui.state import AppState
 from weasellm.ui.viewport import (
     CANVAS_PADDING,
@@ -39,6 +45,18 @@ from weasellm.ui.viewport import (
 
 VIEW_W = 900.0
 VIEW_H = 620.0
+
+
+@pytest.fixture()
+def ui():
+    """A real (headless) studio UI plus its state, driven through the tag table."""
+    dpg.create_context()
+    try:
+        state = AppState()
+        tags = build_ui(state)
+        yield state, tags
+    finally:
+        dpg.destroy_context()
 
 
 def _alpha_blueprints():
@@ -257,50 +275,173 @@ def test_selection_bounds_cover_the_selected_node_only() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 4. Wheel conflict: plain wheel scrolls, Ctrl+Wheel zooms
+# 4. Wheel: Maya-style, the wheel always zooms over the canvas
 # ---------------------------------------------------------------------------
-def test_wheel_without_ctrl_does_not_change_zoom() -> None:
+def test_plain_wheel_zooms_at_the_cursor_and_ctrl_is_an_alias() -> None:
+    """Intentional spec change: a plain wheel now zooms (``Ctrl+Wheel`` is an alias).
+
+    The previous behaviour (plain wheel scrolls, Ctrl+Wheel zooms) is deliberately
+    gone because the user asked for Maya-style unified viewport keys.
+    """
     viewport = Viewport(1.0, 10.0, 20.0)
-    for delta in (1.0, -1.0):
-        unchanged = handle_wheel(
-            viewport,
-            delta=delta,
-            ctrl_down=False,
-            wheel_zoom_mode=False,
-            over_canvas=True,
-            anchor=(200.0, 150.0),
-        )
-        assert unchanged == viewport
-        assert unchanged.zoom == viewport.zoom
-
-    assert wheel_should_zoom(ctrl_down=False, wheel_zoom_mode=False, over_canvas=True) is False
-    # Never zoom when the cursor is outside the canvas, even with Ctrl held.
-    assert wheel_should_zoom(ctrl_down=True, wheel_zoom_mode=True, over_canvas=False) is False
-
-
-def test_ctrl_wheel_and_wheel_zoom_mode_zoom_and_keep_the_anchor() -> None:
-    viewport = Viewport(1.0, 0.0, 0.0)
     anchor = (310.0, 205.0)
     graph_point = viewport.screen_to_graph(anchor)
 
-    for kwargs in (
-        {"ctrl_down": True, "wheel_zoom_mode": False},
-        {"ctrl_down": False, "wheel_zoom_mode": True},
-    ):
-        zoomed = handle_wheel(
+    for ctrl_down in (False, True):
+        for delta in (1.0, -1.0):
+            zoomed = handle_wheel(
+                viewport,
+                delta=delta,
+                ctrl_down=ctrl_down,
+                wheel_zoom_mode=False,
+                over_canvas=True,
+                anchor=anchor,
+            )
+            assert zoomed.zoom != viewport.zoom, (ctrl_down, delta)
+            if delta > 0:
+                assert zoomed.zoom > viewport.zoom
+            else:
+                assert zoomed.zoom < viewport.zoom
+            # The graph point under the cursor must not move.
+            sx, sy = zoomed.graph_to_screen(graph_point)
+            assert math.isclose(sx, anchor[0], abs_tol=1e-6)
+            assert math.isclose(sy, anchor[1], abs_tol=1e-6)
+
+    # A plain wheel zooms now, with or without Ctrl.
+    assert wheel_should_zoom(ctrl_down=False, wheel_zoom_mode=False, over_canvas=True) is True
+    assert wheel_should_zoom(ctrl_down=True, wheel_zoom_mode=False, over_canvas=True) is True
+
+
+def test_wheel_outside_the_canvas_still_never_zooms() -> None:
+    """Panels keep their normal wheel scrolling; only the canvas owns the wheel."""
+    viewport = Viewport(1.0, 10.0, 20.0)
+    for ctrl_down in (False, True):
+        unchanged = handle_wheel(
             viewport,
             delta=1.0,
-            over_canvas=True,
-            anchor=anchor,
-            **kwargs,
+            ctrl_down=ctrl_down,
+            wheel_zoom_mode=True,
+            over_canvas=False,
+            anchor=(200.0, 150.0),
         )
-        assert zoomed.zoom > viewport.zoom
-        sx, sy = zoomed.graph_to_screen(graph_point)
-        assert math.isclose(sx, anchor[0], abs_tol=1e-6)
-        assert math.isclose(sy, anchor[1], abs_tol=1e-6)
+        assert unchanged == viewport
+    assert wheel_should_zoom(ctrl_down=False, wheel_zoom_mode=True, over_canvas=False) is False
+    assert wheel_should_zoom(ctrl_down=True, wheel_zoom_mode=True, over_canvas=False) is False
 
-    out = handle_wheel(viewport, delta=-1.0, ctrl_down=True, wheel_zoom_mode=False, over_canvas=True, anchor=anchor)
-    assert out.zoom < viewport.zoom
+
+# ---------------------------------------------------------------------------
+# 5. Maya-style unified viewport keys at every level (shared command path)
+# ---------------------------------------------------------------------------
+def _dive_to_l2(state: AppState, tags: dict) -> None:
+    state.load_preset("llama")
+    state.dive_into("L1", "llama_block")
+    state.dive_into("L2", "attn")
+    tags["refresh_all"]()
+
+
+def test_viewport_command_is_the_single_shared_path(ui) -> None:
+    _state, tags = ui
+    for name in ("frame", "fit", "reset", "frame_selected", "fit_all", "reset_view", "f", "a", "home"):
+        assert callable(tags["viewport_command"])
+        tags["viewport_command"](name)  # must never raise, at any level
+    assert tags["view_kind"]() == "diagram"  # L0 overview after construction
+    # No cursor position in a headless run: the hotkey wrapper is a safe no-op.
+    tags["viewport_hotkey"]("frame")
+    tags["viewport_hotkey"]("fit")
+    tags["viewport_hotkey"]("reset")
+
+
+def test_wheel_zoom_on_the_l0_diagram_changes_zoom_and_keeps_the_anchor(ui) -> None:
+    """The wheel handler routes through _apply_zoom; drawlist views defer their scroll."""
+    state, tags = ui
+    assert tags["view_kind"]() == "diagram"
+    before = state.graph_zoom
+    tags["apply_zoom"](before * 1.1, (300.0, 240.0))  # exactly what _on_mouse_wheel calls
+    assert state.graph_zoom > before
+    assert tags["zoom_state"]["pending_scroll"] is not None
+    tags["render_view"]()  # the rebuild consumes the deferred scroll offset
+    assert tags["zoom_state"]["pending_scroll"] is None
+
+
+def test_hotkey_f_frames_the_selected_node(ui, monkeypatch) -> None:
+    state, tags = ui
+    state.dive_into("L1", "llama_block")
+    tags["refresh_all"]()
+    assert tags["view_kind"]() == "graph"
+
+    target = state.blueprint.subgraphs["llama_block"].nodes[0]
+    monkeypatch.setattr(app_module, "get_selected_node_ids", lambda: [target.id])
+    state.set_viewport(Viewport(1.0, 0.0, 0.0))
+
+    tags["viewport_command"]("frame")
+
+    bounds = get_canvas_selection_bounds(state.blueprint, "llama_block", [target.id])
+    assert bounds is not None
+    view_w, view_h = tags["zoom_state"]["view_size"]
+    expected = Viewport(1.0).fit(bounds, view_w, view_h, padding=56.0, max_zoom=1.5)
+    assert state.graph_zoom == pytest.approx(expected.zoom)
+    assert state.pan_x == pytest.approx(expected.pan_x)
+    assert state.pan_y == pytest.approx(expected.pan_y)
+    assert "聚焦" in state.last_log or "Framed" in state.last_log
+
+
+def test_hotkey_a_fits_all_and_f_without_selection_falls_back_to_fit(ui, monkeypatch) -> None:
+    state, tags = ui
+    state.dive_into("L1", "llama_block")
+    tags["refresh_all"]()
+    monkeypatch.setattr(app_module, "get_selected_node_ids", lambda: [])
+
+    state.set_viewport(Viewport(1.8, 40.0, 30.0))
+    tags["viewport_command"]("fit")
+
+    bounds = get_canvas_content_bounds(state.blueprint, "llama_block")
+    assert bounds is not None
+    view_w, view_h = tags["zoom_state"]["view_size"]
+    expected = Viewport().fit(bounds.expanded(4.0), view_w, view_h, padding=CANVAS_PADDING + 8.0)
+    assert state.graph_zoom == pytest.approx(expected.zoom)
+    assert state.pan_x == pytest.approx(expected.pan_x)
+    assert state.pan_y == pytest.approx(expected.pan_y)
+
+    # F with nothing selected == Fit All.
+    state.set_viewport(Viewport(1.8, 40.0, 30.0))
+    tags["viewport_command"]("frame")
+    assert state.graph_zoom == pytest.approx(expected.zoom)
+    assert state.pan_x == pytest.approx(expected.pan_x)
+    assert state.pan_y == pytest.approx(expected.pan_y)
+
+
+def test_hotkeys_work_at_the_l2_diagram_level(ui) -> None:
+    state, tags = ui
+    _dive_to_l2(state, tags)
+    assert tags["view_kind"]() == "module"
+
+    # Zoom in first so Fit All / Reset View have something to undo.
+    state.set_viewport(Viewport(1.7, 20.0, 10.0))
+    tags["viewport_command"]("frame")  # no node selection at L2 -> Fit All fallback
+    assert (state.graph_zoom, state.pan_x, state.pan_y) == (1.0, 0.0, 0.0)
+
+    state.set_viewport(Viewport(1.4, 12.0, 6.0))
+    tags["viewport_command"]("fit")
+    assert (state.graph_zoom, state.pan_x, state.pan_y) == (1.0, 0.0, 0.0)
+
+    state.set_viewport(Viewport(1.9, -30.0, 25.0))
+    tags["viewport_command"]("home")  # Home = Reset View
+    assert (state.graph_zoom, state.pan_x, state.pan_y) == (1.0, 0.0, 0.0)
+    assert state.last_log
+
+
+def test_alt_middle_pan_is_not_gated_to_node_editors(ui) -> None:
+    """Panning must stay available on the drawlist levels (L0 overview, L2)."""
+    state, tags = ui
+    assert tags["view_kind"]() == "diagram"
+    before = (state.graph_zoom, state.pan_x, state.pan_y)
+    tags["pan_by"](18.0, -12.0)  # used to early-return when no node canvas exists
+    assert (state.graph_zoom, state.pan_x, state.pan_y) != before
+    assert state.graph_zoom == before[0]  # panning never changes zoom
+
+    _dive_to_l2(state, tags)
+    tags["pan_by"](-8.0, 5.0)
+    assert tags["view_kind"]() == "module"
 
 
 def test_app_state_keeps_explicit_viewport_state() -> None:
