@@ -8,14 +8,18 @@ version = "0.4.0"
 description = "Native desktop CAD and zero-runtime PyTorch compiler for LLM architecture ablation"
 readme = "README.md"
 requires-python = ">=3.10"
+# The editor is the product, so DearPyGui is a base dependency: `pip install -e .` and
+# `uv run weasellm ui` must work on a fresh machine (F-07). PyTorch stays optional so a
+# user who only designs/analyzes/exports does not download 500 MB of it.
 dependencies = [
     "pydantic>=2.0",
+    "dearpygui>=2.0",
 ]
 
 [project.optional-dependencies]
-ui = [
-    "dearpygui>=2.0",
-]
+# Kept for backwards compatibility with earlier instructions (`.[ui]`); it is a no-op
+# now that DearPyGui is a base dependency.
+ui = []
 torch = [
     "torch>=2.2",
     "datasets>=2.18",

@@ -16,7 +16,8 @@
 
 - **四级 Houdini 式钻取**
   - **L0 宏观图** —— 可自由编辑的模型 DAG：Chunk/Unchunk 梯形、MoD 菱形、虚线 `Repeat` 容器、
-    跨层 skip 弧线，连线上直接标 `[B,S,D]` 张量形状
+    跨层 skip 弧线，连线上直接标 `[B,S,D]` 张量形状。官方四预设为 llama / looped /
+    selectively_tied / photon_mod_loop（另附 moe、yoco、photon 参考架构）
   - **L1 层内** —— `RMSNorm → Attention → Add → FFN → Add`，权重共享按组可见
   - **L2 模块内部** —— GQA、RoPE、QK-Norm、值残差、logit 软截断、SwiGLU 倍率
   - **L3 算子图** —— Q/K/V/O 投影、`SDPA_Core`，以及直接写公式的 `TensorWrangle`
@@ -47,6 +48,18 @@ uv run --extra ui weasellm ui
 ```
 
 > 直接 `uv run weasellm ui` **不会**装 GUI 额外依赖，程序会明确提示你加上 `--extra ui`。
+> 需要风洞时用 `uv run --extra ui --extra torch weasellm ui`。
+
+## 下载哪个包
+
+| 包 | 解开后 | 压缩包 | 能做什么 |
+|---|---|---|---|
+| **lite** | 161.5 MB | **57.7 MB** | 编辑 / 静态分析 / 导出 / CLI（**不含风洞**，不需要 PyTorch） |
+| **full** | 659.6 MB | 186.7 MB | 全套，含风洞（CPU 版 PyTorch） |
+| **dev** | 1.6 MB | 0.5 MB | 只有源码，自备虚拟环境 |
+
+体积构成与取舍见 [docs/DISTRIBUTION_AUDIT.md](docs/DISTRIBUTION_AUDIT.md)；
+自己打包：`python scripts/make_dist.py --profile lite --out dist_pkgs`。
 
 ## 快速开始
 

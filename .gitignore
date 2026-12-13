@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 .pipcache/
 dist/
+dist_pkgs/
 build/
 *.spec
 # local screenshot / tour output (never commit binaries)

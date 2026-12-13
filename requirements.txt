@@ -1,5 +1,6 @@
 # WeaselLM runtime dependencies.
-# Mirrors pyproject.toml: [project].dependencies + the [ui] and [torch] extras.
+# Mirrors pyproject.toml: [project].dependencies + the [torch] extra.
+# DearPyGui is a base dependency (the editor is the product); PyTorch stays optional.
 # Dev-only tooling (pytest, hypothesis) stays in the [dev] extra:
 #     pip install -e ".[dev]"
 pydantic>=2.0

@@ -7,7 +7,7 @@
 ## 0. 安装
 
 ```bash
-pip install -e ".[ui]"
+pip install -e ".[ui]"     # 或：uv run --extra ui weasellm ui
 weasellm ui
 ```
 
