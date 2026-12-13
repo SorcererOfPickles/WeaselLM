@@ -821,3 +821,32 @@ def test_export_dry_run_survives_a_timeout_and_relative_paths(tmp_path, monkeypa
     log2 = state.run_dry_run_subprocess(tmp_path / "bundle")
     assert state.last_dry_run_ok is True, log2
     assert "DRY-RUN OK" in log2
+
+
+def test_export_directory_is_selectable(tmp_path) -> None:
+    """"Export Code" must say where it writes, and the folder must be selectable."""
+    import dearpygui.dearpygui as dpg
+
+    from weasellm.ui import app as ui_app
+    from weasellm.ui.state import AppState
+
+    dpg.create_context()
+    try:
+        state = AppState()
+        tags = ui_app.build_ui(state)
+        state.load_preset("llama")
+
+        default = tags["export_target"]()
+        assert default.name == "weasellm_exports"
+
+        tags["export_to"]()
+        assert dpg.does_item_exist("file_panel")
+        assert dpg.does_item_exist("file_panel_dir")
+        assert not dpg.does_item_exist("file_panel_name")  # folder-only chooser
+        dpg.delete_item("file_panel")
+
+        state.export_dir = tmp_path
+        assert tags["export_target"]() == tmp_path
+        assert state.export_dir == tmp_path
+    finally:
+        dpg.destroy_context()

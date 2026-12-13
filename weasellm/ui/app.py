@@ -328,6 +328,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 dpg.add_menu_item(label=t("file.save"), callback=lambda: _save_loom())
                 dpg.add_menu_item(label=t("file.save_as"), callback=lambda: _save_loom_as())
                 dpg.add_menu_item(label=t("file.export_png"), callback=lambda: _export_png())
+                dpg.add_menu_item(
+                    label="导出代码到… / Export Code to…",
+                    callback=lambda: _open_export_panel(),
+                )
             with dpg.menu(label=t("menu.presets"), tag="menu_presets"):
                 dpg.add_menu_item(label=t("preset.llama"), callback=lambda: _switch_preset("llama"))
                 dpg.add_menu_item(label=t("preset.looped"), callback=lambda: _switch_preset("looped"))
@@ -389,6 +393,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                         else "风洞需要 PyTorch，请使用 Full 发行版。",
                     )
             dpg.add_button(label=t("action.export_code"), tag="btn_dry_run", callback=lambda: _run_dry_run())
+            _exp_btn = dpg.add_button(label="导出到…", tag="btn_export_to", callback=lambda: _open_export_panel())
             _log_btn = dpg.add_button(label="日志 Log", tag="btn_log", callback=lambda: _toggle_log_window())
 
         # Left column has a fixed width (so the canvas is never squeezed) and the right
@@ -665,10 +670,28 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         return float(rmin[0]), float(rmin[1])
 
     def _mouse_over_canvas() -> bool:
-        """True when the cursor is over the left-hand graph column (canvas area)."""
+        """True when the cursor is genuinely over the graph canvas.
+
+        A floating window (the system log) sits on top of the canvas, so the geometry test
+        alone claimed "over the canvas" and scrolling inside the log also zoomed the graph.
+        DearPyGui knows which item is hovered, and that answer already accounts for window
+        stacking, so it is tried first; the geometry test stays as a fallback.
+        """
         pos = dpg.get_mouse_pos(local=False)
         if not pos:
             return False
+        try:
+            for overlay in ("log_window", "file_panel"):
+                if dpg.does_item_exist(overlay) and dpg.get_item_configuration(overlay).get("show"):
+                    if dpg.is_item_hovered(overlay):
+                        return False
+            if dpg.does_item_exist("canvas_container") and dpg.is_item_hovered("canvas_container"):
+                return True
+            if dpg.does_item_exist("canvas_container"):
+                # Hover API available and says "not the canvas": respect it.
+                return False
+        except Exception:  # noqa: BLE001 - older DPG builds: fall back to geometry
+            pass
         x, y = float(pos[0]), float(pos[1])
         right_w = 420.0
         try:
@@ -2159,14 +2182,24 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _file_panel_body(mode: str) -> None:
         from weasellm.paths import get_projects_dir
 
-        start_dir = state.project_path.parent if state.project_path else get_projects_dir()
+        if mode == "export":
+            start_dir = _export_target()
+        else:
+            start_dir = state.project_path.parent if state.project_path else get_projects_dir()
         if not start_dir.exists():
             start_dir = get_projects_dir()
         tokens = get_tokens()
-        dpg.add_text(
-            ("保存工程 / SAVE PROJECT" if mode == "save" else "打开工程 / OPEN PROJECT"),
-            color=tokens["accent"],
-        )
+        title = {
+            "save": "保存工程 / SAVE PROJECT",
+            "open": "打开工程 / OPEN PROJECT",
+            "export": "选择导出目录 / EXPORT TO…",
+        }.get(mode, "保存工程 / SAVE PROJECT")
+        dpg.add_text(title, color=tokens["accent"])
+        if mode == "export":
+            dpg.add_text(
+                f"当前导出目录: {_export_target()}" if not is_en() else f"current export folder: {_export_target()}",
+                color=tokens["text_secondary"], wrap=560,
+            )
         dpg.add_text("快捷位置 / Quick paths", color=tokens["border_l1_ctrl"])
         with dpg.group(horizontal=True):
             for label, path in _quick_paths():
@@ -2196,16 +2229,19 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.bind_item_theme(new_btn, get_accent_button_theme())
         with dpg.child_window(tag="file_panel_list", height=140, border=True):
             pass
-        dpg.add_input_text(
-            tag="file_panel_name",
-            label="文件名 Name",
-            default_value=(state.project_path.name if state.project_path else "untitled.loom"),
-            width=-1,
-        )
+        if mode != "export":
+            dpg.add_input_text(
+                tag="file_panel_name",
+                label="文件名 Name",
+                default_value=(state.project_path.name if state.project_path else "untitled.loom"),
+                width=-1,
+            )
         dpg.add_separator()
         with dpg.group(horizontal=True):
             if mode == "save":
                 ok = dpg.add_button(label="保存 Save", callback=lambda: _panel_save())
+            elif mode == "export":
+                ok = dpg.add_button(label="导出到此处 Export here", callback=lambda: _panel_export())
             else:
                 ok = dpg.add_button(label="打开 Open", callback=lambda: _panel_open())
             dpg.bind_item_theme(ok, get_accent_button_theme())
@@ -2255,7 +2291,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             modal=True,
             show=True,
             width=620,
-            height=430 if mode == "open" else 300,
+            height={"open": 430, "save": 320, "export": 430}.get(mode, 320),
             pos=[240, 160],
         )
         dpg.push_container_stack("file_panel")
@@ -2264,7 +2300,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if mode == "open":
             _refresh_file_panel_list()
             dpg.configure_item("file_panel_dir", callback=lambda: _refresh_file_panel_list())
-        dpg.focus_item("file_panel_name")
+        if dpg.does_item_exist("file_panel_name"):
+            dpg.focus_item("file_panel_name")
 
     def _panel_target() -> Path | None:
         folder = Path(str(dpg.get_value("file_panel_dir") or "")).expanduser()
@@ -2572,13 +2609,40 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         zoom_state["refresh_all"] = True
         dpg.set_value("log_text", state.last_log)
 
-    def _run_dry_run() -> None:
+    def _export_target() -> Path:
+        """Directory that Export Code / Wind Tunnel write into (user-selectable)."""
+        chosen = getattr(state, "export_dir", None)
+        if chosen is not None:
+            return Path(chosen)
+        return Path.home() / "weasellm_exports"
+
+    def _open_export_panel() -> None:
+        """File -> Export to...: pick the output folder in the in-app browser."""
+        _open_file_panel("export")
+
+    def _panel_export() -> None:
+        folder = Path(str(dpg.get_value("file_panel_dir") or "")).expanduser()
         try:
-            out = state.run_dry_run_subprocess(Path.home() / "weasellm_exports")
+            folder.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:  # noqa: BLE001
+            dpg.set_value("file_panel_status", f"无法创建导出目录: {exc}")
+            return
+        state.export_dir = folder
+        if dpg.does_item_exist("file_panel"):
+            dpg.delete_item("file_panel")
+        _run_dry_run()
+
+    def _run_dry_run() -> None:
+        target = _export_target()
+        try:
+            log_text = state.run_dry_run_subprocess(target)
         except ValueError as exc:
             state.last_dry_run_ok = False
-            out = str(exc)
-        dpg.set_value("log_text", out)
+            log_text = f"导出失败: {exc}"
+        dpg.set_value("log_text", log_text)
+        # Show where the code went: people asked "导出到哪儿?" after a successful export.
+        state.last_log = f"[导出] {state.last_log}\n目录: {target}"
+        dpg.set_value("log_text", state.last_log)
 
     def _toggle_wind_tunnel() -> None:
         _backend = detect_compute_backend()
@@ -2595,7 +2659,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.bind_item_theme("btn_wind_tunnel", get_primary_button_theme())
         else:
             try:
-                state.start_wind_tunnel_subprocess(Path.home() / "weasellm_exports")
+                state.start_wind_tunnel_subprocess(_export_target())
             except ValueError as exc:
                 state.last_log = str(exc)
                 dpg.set_value("log_text", state.last_log)
@@ -2625,6 +2689,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["open_file_panel"] = _open_file_panel  # type: ignore[assignment]
     tags["tab_search"] = _open_tab_search  # type: ignore[assignment]
     tags["make_folder"] = _make_folder  # type: ignore[assignment]
+    tags["export_to"] = _open_export_panel  # type: ignore[assignment]
+    tags["export_target"] = _export_target  # type: ignore[assignment]
     tags["nav_file_panel"] = _nav_file_panel  # type: ignore[assignment]
     tags["save_loom"] = _save_loom  # type: ignore[assignment]
     tags["on_loom_selected"] = _on_loom_selected  # type: ignore[assignment]

@@ -101,6 +101,9 @@ class AppState:
         self.wt_seeds: str = "42,43"
         self.last_dry_run_ok: bool = False
         self.project_path: Path | None = None
+        # Where "Export Code" and the Wind Tunnel write their bundle.  ``None`` means
+        # the default (~/weasellm_exports); the studio can pick another folder.
+        self.export_dir: Path | None = None
         # Bumped whenever a *new document* is loaded (preset / .loom / blank).
         # The UI keys its one-shot Fit All camera on this, so loading a project
         # re-frames the view while editing a node never does.
