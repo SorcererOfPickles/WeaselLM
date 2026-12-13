@@ -1191,16 +1191,37 @@ class AppState:
         from weasellm.main import export_blueprint
 
         export_blueprint(self.blueprint, out_dir)
-        model_py = out_dir / "full_model" / "model.py"
-        proc = subprocess.run(
+        # absolute paths: the child runs with cwd=full_model, so a relative out_dir would
+        # be resolved twice (".../full_model/build/.../model.py")
+        out_dir = Path(out_dir).resolve()
+        model_py = (out_dir / "full_model" / "model.py").resolve()
+        # A large export legitimately needs a while to build its parameters (200 M params
+        # on a cold file cache); 60 s was hit in the wild and the resulting
+        # ``TimeoutExpired`` bubbled up and killed the UI.  Run it ourselves so a timeout
+        # kills the child and becomes a readable log line instead of a traceback.
+        timeout_s = 300
+        proc = subprocess.Popen(
             [sys.executable, str(model_py), "--dry-run"],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
-            timeout=60,
+            cwd=str(out_dir / "full_model"),
         )
-        output = (proc.stdout or "") + (proc.stderr or "")
-        self.last_dry_run_ok = proc.returncode == 0 and "DRY-RUN OK" in output
-        self.last_log = output.strip() or f"Exit code: {proc.returncode}"
+        try:
+            output, _ = proc.communicate(timeout=timeout_s)
+            returncode = proc.returncode
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            output, _ = proc.communicate()
+            self.last_dry_run_ok = False
+            self.last_log = (
+                f"导出校验超时（>{timeout_s}s）：模型较大或首次加载较慢。"
+                f"代码已写到 {out_dir}，可自行运行 `python full_model/model.py --dry-run` 复核。"
+            )
+            return self.last_log
+        output = output or ""
+        self.last_dry_run_ok = returncode == 0 and "DRY-RUN OK" in output
+        self.last_log = output.strip() or f"Exit code: {returncode}"
         return self.last_log
 
     def wind_tunnel_blocker(self) -> str | None:

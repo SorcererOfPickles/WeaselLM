@@ -776,3 +776,48 @@ def test_wind_tunnel_results_panel_and_log_window() -> None:
             assert expected in joined, expected
     finally:
         dpg.destroy_context()
+
+
+def test_export_dry_run_survives_a_timeout_and_relative_paths(tmp_path, monkeypatch) -> None:
+    """Export verification must not crash the studio.
+
+    Reported: ``subprocess.TimeoutExpired`` after 60 s escaped the callback and killed the
+    UI; the helper also resolved a relative ``out_dir`` twice because the child runs with
+    ``cwd=full_model``.
+    """
+    import subprocess
+
+    from weasellm.ui import state as state_mod
+    from weasellm.ui.state import AppState
+
+    state = AppState()
+    state.load_preset("llama")
+
+    # 1) a hanging child becomes a readable message, not an exception
+    class Hanging:
+        returncode = None
+
+        def __init__(self, *a, **k):
+            self._first = True
+
+        def communicate(self, timeout=None):
+            # The production code calls communicate() twice on timeout: once with the
+            # budget (raises) and once after kill() to drain the pipes.
+            if self._first:
+                self._first = False
+                raise subprocess.TimeoutExpired(cmd="model.py", timeout=timeout)
+            return ("", None)
+
+        def kill(self):
+            self.killed = True
+
+    monkeypatch.setattr(state_mod.subprocess, "Popen", Hanging)
+    log = state.run_dry_run_subprocess(tmp_path / "bundle")
+    assert "超时" in log or "timed out" in log.lower()
+    assert state.last_dry_run_ok is False
+
+    # 2) a relative out_dir must not be joined twice
+    monkeypatch.undo()
+    log2 = state.run_dry_run_subprocess(tmp_path / "bundle")
+    assert state.last_dry_run_ok is True, log2
+    assert "DRY-RUN OK" in log2

@@ -74,7 +74,9 @@ from weasellm.ui.tutorial import TUTORIAL_STEPS, render_tutorial_banner
 # The log moved into its own window (View -> System Log), like a DCC script editor;
 # the freed height goes to the Wind Tunnel results panel.
 SECTION_ORDER = ["inspector", "ledger", "plot"]
-DEFAULT_SECTION_HEIGHTS = {"inspector": 196, "ledger": 232, "plot": 212, "log": -1}
+# The Wind Tunnel takes every pixel the log panel used to occupy: `-1` means
+# "stretch to fill the remaining height of the right panel".
+DEFAULT_SECTION_HEIGHTS = {"inspector": 196, "ledger": 232, "plot": -1}
 
 #: Comfortable framing ceiling for Frame Selected in the node editor.  It is *not* the
 #: hard limit: every node-editor camera is clamped to
@@ -1251,12 +1253,16 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             state.active_graph = "root"
 
     def _render_wt_results() -> None:
-        """Draw the Wind Tunnel result cards (val loss, ppl, throughput, tokens, params, time)."""
+        """Wind Tunnel result cards.
+
+        The labels are always visible so the panel reads as an instrument panel even
+        before a run; values show ``N/A`` until a summary exists.
+        """
         if not dpg.does_item_exist("wt_results_group"):
             return
         dpg.delete_item("wt_results_group", children_only=True)
         tokens = get_tokens()
-        status = state.wt_status
+        status = getattr(state, "wt_status", "idle")
         status_text = {
             "idle": "IDLE",
             "live": "LIVE",
@@ -1266,59 +1272,73 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         status_color = tokens["success"] if status == "completed" else (
             tokens["error"] if status == "failed" else tokens["accent"]
         )
+        result = state.wt_result or {}
         with dpg.group(horizontal=True, parent="wt_results_group"):
             dpg.add_text(f"STATUS: {status_text}", color=status_color)
-            result = state.wt_result or {}
             mode = result.get("mode")
-            if mode:
-                dpg.add_text(
-                    "MODE: " + ("SMOKE TEST" if mode == "synthetic" else "REAL CORPUS"),
-                    color=tokens["text_primary"],
-                )
-            if result.get("seeds"):
-                dpg.add_text(f"SEEDS: {len(result['seeds'])}", color=tokens["text_secondary"])
-        if not state.wt_result:
-            dpg.add_text(
-                "运行一次风洞后这里会显示 VAL LOSS / PPL / 吞吐 / 参数量 / 耗时。"
-                if not is_en() else "Run the Wind Tunnel to fill in the result cards.",
-                parent="wt_results_group", color=tokens["border_l1_ctrl"], wrap=380,
-            )
-            return
-        result = state.wt_result
+            mode_text = ("SMOKE TEST" if mode == "synthetic" else "REAL CORPUS") if mode else "N/A"
+            dpg.add_text(f"MODE: {mode_text}", color=tokens["text_primary"])
+            seeds = result.get("seeds")
+            dpg.add_text(f"SEEDS: {len(seeds) if seeds else 'N/A'}", color=tokens["text_secondary"])
+
         models = {m.get("model"): m for m in result.get("models", [])}
         proxy = models.get("Proxy", {})
         base = models.get("LlamaBaseline", {})
-        device = str(result.get("device", "?"))
-        dtype = str(result.get("dtype", "?"))
+        device = str(result.get("device") or "N/A")
+        dtype = str(result.get("dtype") or "N/A")
         peak = float(proxy.get("peak_vram_mb") or 0.0)
-        device_line = f"DEVICE: {device}  |  DTYPE: {dtype}"
-        if peak > 0:
-            device_line += f"  |  PEAK VRAM: {peak:.0f} MB"
-        else:
-            device_line += "  |  VRAM: n/a (CPU run)"
-        dpg.add_text(device_line, parent="wt_results_group", color=tokens["text_secondary"])
+        vram_text = f"{peak:.0f} MB" if peak > 0 else ("n/a (CPU run)" if result else "N/A")
+        dpg.add_text(
+            f"DEVICE: {device}  |  DTYPE: {dtype}  |  PEAK VRAM: {vram_text}",
+            parent="wt_results_group", color=tokens["text_secondary"],
+        )
 
-        def _card(label: str, value: str, sub: str = "") -> None:
-            with dpg.group(parent="wt_results_group"):
+        def _fmt(value, spec: str, fallback: str = "N/A") -> str:
+            if value is None:
+                return fallback
+            try:
+                return format(float(value), spec)
+            except (TypeError, ValueError):
+                return fallback
+
+        def _fmt_int(value) -> str:
+            if value is None:
+                return "N/A"
+            try:
+                return f"{int(value):,}"
+            except (TypeError, ValueError):
+                return "N/A"
+
+        cards = [
+            ("VAL LOSS",
+             _fmt(proxy.get("val_loss"), ".4f"),
+             f"baseline {_fmt(base.get('val_loss'), '.4f')}" if base else ""),
+            ("PERPLEXITY",
+             _fmt(proxy.get("val_ppl"), ".2f"),
+             f"baseline {_fmt(base.get('val_ppl'), '.2f')}" if base else ""),
+            ("THROUGHPUT",
+             (f"{_fmt_int(proxy.get('tokens_per_sec'))} tok/s") if proxy else "N/A", ""),
+            ("EFFECTIVE TOKENS", _fmt_int(proxy.get("effective_tokens")), ""),
+            ("BODY PARAMS",
+             (f"{float(proxy.get('body_params')) / 1e6:.2f} M" if proxy.get("body_params") else "N/A"),
+             ""),
+            ("FLOPs / TOKEN", _fmt_int(proxy.get("flops_per_token")),
+             f"baseline {_fmt_int(base.get('flops_per_token'))}" if base.get("flops_per_token") else ""),
+            ("ELAPSED", (f"{_fmt(proxy.get('elapsed_s'), '.2f')} s") if proxy else "N/A", ""),
+            ("VOCAB", _fmt_int(result.get("vocab_size")), ""),
+        ]
+
+        def _card(label: str, value: str, sub: str) -> None:
+            with dpg.group():
                 dpg.add_text(label, color=tokens["border_l1_ctrl"])
-                dpg.add_text(value, color=tokens["accent"])
+                color = tokens["accent"] if value != "N/A" else tokens["border_l1_ctrl"]
+                dpg.add_text(value, color=color)
                 if sub:
                     dpg.add_text(sub, color=tokens["text_secondary"])
 
-        cards = [
-            ("VAL LOSS", f"{float(proxy.get('val_loss', 0.0)):.4f}",
-             f"baseline {float(base.get('val_loss', 0.0)):.4f}" if base else ""),
-            ("PERPLEXITY", f"{float(proxy.get('val_ppl', 0.0)):.2f}",
-             f"baseline {float(base.get('val_ppl', 0.0)):.2f}" if base else ""),
-            ("THROUGHPUT", f"{float(proxy.get('tokens_per_sec', 0.0)):,.0f} tok/s", ""),
-            ("EFFECTIVE TOKENS", f"{int(proxy.get('effective_tokens', 0) or 0):,}", ""),
-            ("BODY PARAMS", f"{int(proxy.get('body_params', 0) or 0) / 1e6:.2f} M", ""),
-            ("FLOPs / TOKEN", f"{int(proxy.get('flops_per_token', 0) or 0):,}", ""),
-            ("ELAPSED", f"{float(proxy.get('elapsed_s', 0.0)):.2f} s", ""),
-            ("VOCAB", f"{int(result.get('vocab_size', 0) or 0):,}", ""),
-        ]
-        with dpg.table(header_row=False, parent="wt_results_group", policy=dpg.mvTable_SizingStretchProp,
-                       borders_innerH=False, borders_innerV=False, pad_outerX=False):
+        with dpg.table(header_row=False, parent="wt_results_group",
+                       policy=dpg.mvTable_SizingStretchProp, borders_innerH=False,
+                       borders_innerV=False, pad_outerX=False):
             dpg.add_table_column()
             dpg.add_table_column()
             for i in range(0, len(cards), 2):
@@ -1326,11 +1346,18 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     for label, value, sub in cards[i:i + 2]:
                         with dpg.table_cell():
                             _card(label, value, sub)
-        if mode_is_smoke := (state.wt_result.get("mode") == "synthetic"):
+
+        if result.get("mode") == "synthetic":
             dpg.add_text(
                 "随机语料测试，仅用于运行正确性检查，不用于架构能力排名。"
                 if not is_en() else "Synthetic run: execution check only, not a capability ranking.",
                 parent="wt_results_group", color=tokens["error"], wrap=380,
+            )
+        elif not result:
+            dpg.add_text(
+                "运行风洞后这里会填入本次实验的实测数据。"
+                if not is_en() else "Run the Wind Tunnel to fill these cards with measured values.",
+                parent="wt_results_group", color=tokens["border_l1_ctrl"], wrap=380,
             )
 
     def _ensure_diagram_context_menu() -> None:
