@@ -31,5 +31,11 @@ weasellm = "weasellm.main:main"
 [tool.setuptools.packages.find]
 include = ["weasellm*"]
 
+# Non-Python resources shipped inside the package. Without this, `pip install .`
+# builds a wheel that is missing templates/bench.py.tmpl and export_blueprint()
+# silently writes a bundle without wind_tunnel/bench.py.
+[tool.setuptools.package-data]
+weasellm = ["templates/*.tmpl"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

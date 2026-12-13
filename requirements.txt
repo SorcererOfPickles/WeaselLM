@@ -1,0 +1,8 @@
+# WeaselLM runtime dependencies.
+# Mirrors pyproject.toml: [project].dependencies + the [ui] and [torch] extras.
+# Dev-only tooling (pytest, hypothesis) stays in the [dev] extra:
+#     pip install -e ".[dev]"
+pydantic>=2.0
+dearpygui>=2.0
+torch>=2.2
+datasets>=2.18
