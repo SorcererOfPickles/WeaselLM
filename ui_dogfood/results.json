@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-13T21:59:43.005804+00:00",
-  "git_sha": "9b1b8d2212995ac9c9e1799149664be58c774b6a",
-  "duration_s": 30.5,
+  "generated_at": "2026-12-13T22:02:19.865781+00:00",
+  "git_sha": "de9dafdda738d5f651ae0c3cae9164f5a9cef175",
+  "duration_s": 27.1,
   "viewport": "1680x1000",
   "workflows": [
     {
@@ -253,7 +253,7 @@
         {
           "label": "blank -> new block -> Repeat -> connect exports successfully",
           "ok": true,
-          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.5 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.3 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
         },
         {
           "label": "Repeat deleted",
@@ -529,12 +529,12 @@
         {
           "label": "head-override L3 conversion is offered (not silently disabled)",
           "ok": true,
-          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x000002A68EF82980>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
+          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x000001E2F01E2980>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
         },
         {
           "label": "head-override L3 export verifies (no reshape crash)",
           "ok": true,
-          "evidence": "last_dry_run_ok=True; log='已导出到 C:\\\\Users\\\\Zian Xu\\\\weasellm_exports\\n导出完成 (0.0 s)\\n校验通过 (2.5 s)\\nDRY-RUN OK: logits shape=(2, 16, 32000)'"
+          "evidence": "last_dry_run_ok=True; log='已导出到 C:\\\\Users\\\\Zian Xu\\\\weasellm_exports\\n导出完成 (0.0 s)\\n校验通过 (2.2 s)\\nDRY-RUN OK: logits shape=(2, 16, 32000)'"
         },
         {
           "label": "K/V projections use literal widths that match SDPA_Core",
@@ -584,7 +584,7 @@
         {
           "label": "convert button is enabled",
           "ok": true,
-          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x000002A68EF82CA0>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
+          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x000001E2F01E2CA0>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
         },
         {
           "label": "L3 graph is custom after conversion",
@@ -609,7 +609,7 @@
         {
           "label": "export after the L3 edit succeeded",
           "ok": true,
-          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.6 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.3 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
         },
         {
           "label": "emitted model code changed",
@@ -789,7 +789,7 @@
         {
           "label": "MoD export verified",
           "ok": true,
-          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.9 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.4 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
         },
         {
           "label": "emitted code contains the MoD wrapper",
@@ -905,12 +905,12 @@
         {
           "label": "project file written",
           "ok": true,
-          "evidence": "project_path=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_j5tggl7o\\dogfood_project.loom"
+          "evidence": "project_path=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_3mkwc8k9\\dogfood_project.loom"
         },
         {
           "label": "saved file is a .loom",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_j5tggl7o\\dogfood_project.loom"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_3mkwc8k9\\dogfood_project.loom"
         },
         {
           "label": "project is clean after save",
@@ -954,7 +954,7 @@
         }
       ],
       "notes": [
-        "Save uses the shared FileBrowserDialog: navigate -> name -> accept() wrote C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_j5tggl7o\\dogfood_project.loom (no direct save_to_path shortcut)."
+        "Save uses the shared FileBrowserDialog: navigate -> name -> accept() wrote C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_3mkwc8k9\\dogfood_project.loom (no direct save_to_path shortcut)."
       ],
       "error": null
     },
@@ -1028,7 +1028,7 @@
         {
           "label": "wind tunnel finished",
           "ok": true,
-          "evidence": "log='p32 autocast=off grad_scaler=off capability=n/a | equal_tokens=True | autocast_verified=False\\nModel | Body Params | Total Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,318,656 (exact) | 6,367,232 (exact) | 16,046,064 (estimated) | 8.3045+-0.0000 | 4042.14 | n/a | 2830 | 256 | 0.09\\nLlamaBaseline | 5,359,680 (exact) | 6,015,040 (exact) | 61,837,440 (estimated) | 7.9296+-0.0000 | 2778.25 | n/a | 2154 | 256 | 0.12'"
+          "evidence": "log='p32 autocast=off grad_scaler=off capability=n/a | equal_tokens=True | autocast_verified=False\\nModel | Body Params | Total Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,318,656 (exact) | 6,367,232 (exact) | 16,046,064 (estimated) | 8.3045+-0.0000 | 4042.14 | n/a | 3722 | 256 | 0.07\\nLlamaBaseline | 5,359,680 (exact) | 6,015,040 (exact) | 61,837,440 (estimated) | 7.9296+-0.0000 | 2778.25 | n/a | 2697 | 256 | 0.09'"
         },
         {
           "label": "wind tunnel produced loss points",
@@ -1048,7 +1048,7 @@
         {
           "label": "val_ppl produced for both models",
           "ok": true,
-          "evidence": "run output tail='p32 autocast=off grad_scaler=off capability=n/a | equal_tokens=True | autocast_verified=False\\nModel | Body Params | Total Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,318,656 (exact) | 6,367,232 (exact) | 16,046,064 (estimated) | 8.3045+-0.0000 | 4042.14 | n/a | 2830 | 256 | 0.09\\nLlamaBaseline | 5,359,680 (exact) | 6,015,040 (exact) | 61,837,440 (estimated) | 7.9296+-0.0000 | 2778.25 | n/a | 2154 | 256 | 0.12'; record keys=['compare_label', 'compare_mode', 'device', 'dtype', 'equal_tokens', 'event', 'execution', 'flops_basis', 'flops_match', 'match_error', 'match_mode', 'mode', 'models', 'seeds', 'vocab_size']"
+          "evidence": "run output tail='p32 autocast=off grad_scaler=off capability=n/a | equal_tokens=True | autocast_verified=False\\nModel | Body Params | Total Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,318,656 (exact) | 6,367,232 (exact) | 16,046,064 (estimated) | 8.3045+-0.0000 | 4042.14 | n/a | 3722 | 256 | 0.07\\nLlamaBaseline | 5,359,680 (exact) | 6,015,040 (exact) | 61,837,440 (estimated) | 7.9296+-0.0000 | 2778.25 | n/a | 2697 | 256 | 0.09'; record keys=['compare_label', 'compare_mode', 'device', 'dtype', 'equal_tokens', 'event', 'execution', 'flops_basis', 'flops_match', 'match_error', 'match_mode', 'mode', 'models', 'seeds', 'vocab_size']"
         },
         {
           "label": "per-step JSONL carries the training loss",
@@ -1063,7 +1063,7 @@
         {
           "label": "wind tunnel reported a measured MoD activation rate",
           "ok": true,
-          "evidence": "run output tail=' (s)\\nProxy | 5,318,656 (exact) | 6,367,232 (exact) | 16,046,064 (estimated) | 8.3045+-0.0000 | 4042.14 | n/a | 2830 | 256 | 0.09\\nLlamaBaseline | 5,359,680 (exact) | 6,015,040 (exact) | 61,837,440 (estimated) | 7.9296+-0.0000 | 2778.25 | n/a | 2154 | 256 | 0.12'"
+          "evidence": "run output tail=' (s)\\nProxy | 5,318,656 (exact) | 6,367,232 (exact) | 16,046,064 (estimated) | 8.3045+-0.0000 | 4042.14 | n/a | 3722 | 256 | 0.07\\nLlamaBaseline | 5,359,680 (exact) | 6,015,040 (exact) | 61,837,440 (estimated) | 7.9296+-0.0000 | 2778.25 | n/a | 2697 | 256 | 0.09'"
         },
         {
           "label": "state.mod_actual_rate captured the measured rate",
@@ -1083,12 +1083,12 @@
         {
           "label": "non-synthetic run really used the local corpus",
           "ok": true,
-          "evidence": "log='put (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,318,656 (exact) | 6,367,232 (exact) | 16,046,064 (estimated) | 8.3045+-0.0000 | 4042.14 | n/a | 2830 | 256 | 0.09\\nLlamaBaseline | 5,359,680 (exact) | 6,015,040 (exact) | 61,837,440 (estimated) | 7.9296+-0.0000 | 2778.25 | n/a | 2154 | 256 | 0.12'"
+          "evidence": "log='put (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,318,656 (exact) | 6,367,232 (exact) | 16,046,064 (estimated) | 8.3045+-0.0000 | 4042.14 | n/a | 3722 | 256 | 0.07\\nLlamaBaseline | 5,359,680 (exact) | 6,015,040 (exact) | 61,837,440 (estimated) | 7.9296+-0.0000 | 2778.25 | n/a | 2697 | 256 | 0.09'"
         },
         {
           "label": "export action verified the model",
           "ok": true,
-          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.7 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.3 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
         },
         {
           "label": "bundle contains full_model/model.py",
@@ -1123,7 +1123,7 @@
         {
           "label": "exported bench.py --dry-run passes",
           "ok": true,
-          "evidence": "rc=0 out='[wind tunnel] requested device=auto dtype=fp32\\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\\n[wind tunnel] compare mode=body equal_tokens=True\\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.4629\\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n'"
+          "evidence": "rc=0 out='[wind tunnel] requested device=auto dtype=fp32\\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\\n[wind tunnel] compare mode=body equal_tokens=True\\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.4891\\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n'"
         }
       ],
       "notes": [
@@ -1140,6 +1140,6 @@
     "manifest": null,
     "loom": null
   },
-  "bench_dry_run": "[wind tunnel] requested device=auto dtype=fp32\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\n[wind tunnel] compare mode=body equal_tokens=True\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.4629\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a",
+  "bench_dry_run": "[wind tunnel] requested device=auto dtype=fp32\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\n[wind tunnel] compare mode=body equal_tokens=True\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.4891\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a",
   "failed": []
 }
