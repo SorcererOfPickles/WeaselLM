@@ -9,7 +9,15 @@ import dearpygui.dearpygui as dpg
 
 from weasellm.ui.i18n import is_en, t
 from weasellm.ui.state import AppState
-from weasellm.ui.theme import TEXT_ACCENT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SUCCESS, TEXT_WARN
+from weasellm.ui.theme import get_tokens
+
+# Single-theme build: the tutorial paints with the same Amber tokens as the studio.
+_TOK = get_tokens()
+TEXT_PRIMARY = _TOK["text_primary"]
+TEXT_MUTED = _TOK["text_secondary"]
+TEXT_ACCENT = _TOK["accent"]
+TEXT_SUCCESS = _TOK["success"]
+TEXT_WARN = _TOK["error"]
 
 
 @dataclass(frozen=True)

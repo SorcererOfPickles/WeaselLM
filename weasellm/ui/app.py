@@ -67,7 +67,6 @@ from weasellm.ui.theme import (
     get_primary_button_theme,
     get_splitter_theme,
     get_tokens,
-    set_active_theme,
 )
 from weasellm.ui.tutorial import TUTORIAL_STEPS, render_tutorial_banner
 
@@ -355,9 +354,6 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             with dpg.menu(label=t("menu.language"), tag="menu_language"):
                 dpg.add_menu_item(label="简体中文", callback=lambda: _set_lang("zh"))
                 dpg.add_menu_item(label="English", callback=lambda: _set_lang("en"))
-            with dpg.menu(label="Theme / 主题", tag="menu_theme"):
-                dpg.add_menu_item(label="Amber Laboratory", callback=lambda: _set_theme("amber"))
-                dpg.add_menu_item(label="Classic Slate", callback=lambda: _set_theme("slate"))
             dpg.add_spacer(tag="toolbar_spacer", width=700)
             _wt_backend = detect_compute_backend()
             btn_wt = dpg.add_button(label=t("action.wind_tunnel"), tag="btn_wind_tunnel", callback=lambda: _toggle_wind_tunnel())
@@ -2274,11 +2270,6 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _set_lang(code: str) -> None:
         set_lang(code)
         state.lang = code if code == "en" else "zh"
-        _refresh_all()
-
-    def _set_theme(name: str) -> None:
-        set_active_theme(name)
-        apply_global_theme()
         _refresh_all()
 
     def _toggle_tutorial() -> None:

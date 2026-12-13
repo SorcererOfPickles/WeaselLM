@@ -6,55 +6,6 @@ from typing import Any
 
 import dearpygui.dearpygui as dpg
 
-# Backwards-compatible Classic Slate module-level constants
-BG_WINDOW = (24, 28, 38, 255)
-BG_PANEL = (32, 37, 49, 255)
-BG_CANVAS = (36, 42, 56, 255)
-BG_CARD = (42, 49, 66, 255)
-GRID_LINE = (78, 90, 116, 80)
-BORDER_SUBTLE = (62, 72, 92, 255)
-LINK_COLOR = (145, 195, 245, 220)
-ARROW_COLOR = (165, 195, 228, 230)
-
-TEXT_PRIMARY = (240, 244, 252, 255)
-TEXT_MUTED = (172, 184, 204, 255)
-TEXT_ACCENT = (132, 202, 255, 255)
-TEXT_SUCCESS = (138, 230, 162, 255)
-TEXT_WARN = (248, 210, 120, 255)
-
-NODE_ROUNDING = 8
-FRAME_ROUNDING = 6
-CARD_ROUNDING = 8
-WINDOW_PADDING = (10, 10)
-ITEM_SPACING = (8, 6)
-NODE_PADDING = (10, 6)
-LINK_THICKNESS = 2.2
-
-# Classic Slate functional node title bar colors (R, G, B)
-NODE_COLORS: dict[str, tuple[int, int, int]] = {
-    "TokenEmbedding": (66, 134, 202),
-    "Linear": (66, 134, 202),
-    "RMSNorm": (72, 158, 148),
-    "Attention": (212, 126, 56),
-    "SwiGLU": (74, 166, 98),
-    "MoE": (158, 92, 188),
-    "Repeat": (196, 82, 104),
-    "Add": (112, 124, 146),
-    "Chunk": (56, 168, 184),
-    "Unchunk": (56, 168, 184),
-    "Split": (92, 142, 194),
-    "Concat": (92, 142, 194),
-    "Reshape": (92, 142, 194),
-    "Permute": (92, 142, 194),
-    "MathOp": (118, 156, 108),
-    "Activation": (118, 156, 108),
-    "Norm": (72, 158, 148),
-    "LearnableParam": (182, 142, 72),
-    "SDPA_Core": (216, 114, 54),
-    "Scan_Core": (216, 114, 54),
-    "TensorWrangle": (166, 88, 198),
-}
-
 # Amber Laboratory high-contrast Soyuz/BRT FUI node headers (R, G, B)
 # Dark bronze / olive-amber headers paired with bright #FFD77A text and 2px #F5B82E outline.
 AMBER_NODE_COLORS: dict[str, tuple[int, int, int]] = {
@@ -141,77 +92,23 @@ THEME_TOKENS: dict[str, dict[str, Any]] = {
         "plot_line_secondary": (164, 181, 121, 255),
         "node_colors": AMBER_NODE_COLORS,
     },
-    "slate": {
-        "name": "slate",
-        "bg_canvas": BG_CANVAS,
-        "bg_panel": BG_PANEL,
-        "bg_window": BG_WINDOW,
-        "bg_card": BG_CARD,
-        "border": BORDER_SUBTLE,
-        "border_structural": BORDER_SUBTLE,
-        # Same #FFD166 L3-active outline as Amber: selected nodes must read identically.
-        "border_l3_active": (255, 209, 102, 255),
-        "grid_line": GRID_LINE,
-        "text_secondary": TEXT_MUTED,
-        "text_primary": TEXT_PRIMARY,
-        "text_black": (24, 28, 38, 255),
-        "accent": TEXT_ACCENT,
-        "success": TEXT_SUCCESS,
-        "error": (255, 105, 105, 255),
-        "link_color": LINK_COLOR,
-        "link_hovered": (190, 225, 255, 255),
-        "arrow_color": ARROW_COLOR,
-        "pin_color": (214, 196, 96, 255),
-        "rounding": FRAME_ROUNDING,
-        "node_rounding": NODE_ROUNDING,
-        "card_rounding": CARD_ROUNDING,
-        "border_size": 1,
-        "window_padding": WINDOW_PADDING,
-        "item_spacing": ITEM_SPACING,
-        "node_padding": NODE_PADDING,
-        "link_thickness": LINK_THICKNESS,
-        "button_bg": (48, 56, 70, 255),
-        "button_hover": (64, 76, 96, 255),
-        "button_active": (78, 94, 120, 255),
-        "frame_bg": (38, 44, 58, 255),
-        "frame_bg_hover": (48, 56, 74, 255),
-        "frame_bg_active": (58, 68, 88, 255),
-        "header_bg": (44, 52, 68, 255),
-        "header_hover": (58, 68, 88, 255),
-        "header_active": (68, 80, 104, 255),
-        "node_bg_hovered": (48, 56, 76, 255),
-        "node_bg_selected": (54, 64, 86, 255),
-        "primary_btn_bg": (46, 138, 82, 255),
-        "primary_btn_hover": (60, 165, 100, 255),
-        "primary_btn_active": (38, 118, 70, 255),
-        "primary_btn_text": (255, 255, 255, 255),
-        "accent_btn_bg": (52, 68, 92, 255),
-        "accent_btn_hover": (68, 92, 124, 255),
-        "accent_btn_active": (44, 58, 78, 255),
-        "accent_btn_text": (158, 214, 255, 255),
-        "accent_btn_border": (98, 138, 178, 255),
-        "danger_btn_bg": (185, 52, 58, 255),
-        "danger_btn_hover": (215, 68, 74, 255),
-        "danger_btn_active": (155, 42, 48, 255),
-        "danger_btn_text": (255, 255, 255, 255),
-        "plot_line_primary": (132, 202, 255, 255),
-        "plot_line_secondary": (138, 230, 162, 255),
-        "node_colors": NODE_COLORS,
-    },
 }
 
 _ACTIVE_THEME: str = "amber"
 
 
 def set_active_theme(name: str) -> None:
-    """Switch active UI theme ('amber' or 'slate')."""
+    """Kept for API compatibility; WeaselLM ships a single theme (Amber Laboratory).
+
+    The old "Classic Slate" palette was removed in RC1 so the product has one visual
+    identity; passing its name is accepted but has no effect.
+    """
     global _ACTIVE_THEME
-    if name in THEME_TOKENS:
-        _ACTIVE_THEME = name
+    _ACTIVE_THEME = "amber"
 
 
 def get_active_theme() -> str:
-    """Return active UI theme name ('amber' or 'slate')."""
+    """Return the active UI theme name (always ``"amber"`` in RC1)."""
     return _ACTIVE_THEME
 
 
