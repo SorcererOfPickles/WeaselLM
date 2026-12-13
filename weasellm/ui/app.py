@@ -63,6 +63,8 @@ from weasellm.ui.state import (
     WT_DTYPE_CHOICES,
     WT_FAILED,
     WT_IDLE,
+    WT_RESULT_DISK,
+    WT_RUNNING,
     blueprint_hash,
     normalize_wt_status,
     split_l3_key,
@@ -544,7 +546,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     callback=lambda: _apply_zoom(1.0),
                 )
             with dpg.menu(label=t("menu.actions"), tag="menu_actions"):
-                dpg.add_menu_item(label=t("action.dry_run"), callback=lambda: _run_dry_run())
+                dpg.add_menu_item(label=t("action.export_code"),
+                                  callback=lambda: _run_dry_run(verify=False))
+                dpg.add_menu_item(label=t("action.dry_run"),
+                                  callback=lambda: _run_dry_run(verify=True))
                 dpg.add_menu_item(label=t("action.wind_tunnel"), callback=lambda: _toggle_wind_tunnel())
             with dpg.menu(label=t("menu.help"), tag="menu_help"):
                 dpg.add_menu_item(label=t("help.diag_zip"), callback=lambda: _export_diag_zip())
@@ -1523,11 +1528,20 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.delete_item("wt_results_group", children_only=True)
         tokens = get_tokens()
         status = normalize_wt_status(getattr(state, "wt_status", WT_IDLE))
-        status_text = status
-        status_color = tokens["success"] if status == WT_COMPLETED else (
-            tokens["error"] if status in (WT_FAILED, WT_CANCELLED) else tokens["accent"]
-        )
         result = state.wt_result or {}
+        origin = getattr(state, "wt_result_origin", None)
+        loaded_at = getattr(state, "wt_result_loaded_at", None)
+        # A previous session's last_run.json is context, not the current run: label it.
+        from_disk = origin == WT_RESULT_DISK and bool(result)
+        if from_disk and status not in (WT_FAILED, WT_CANCELLED, WT_RUNNING):
+            # The cards below are a previous run, not this session's result.
+            status_text = "LAST RUN (disk)"
+            status_color = tokens["accent"]
+        else:
+            status_text = status
+            status_color = tokens["success"] if status == WT_COMPLETED else (
+                tokens["error"] if status in (WT_FAILED, WT_CANCELLED) else tokens["accent"]
+            )
         with dpg.group(horizontal=True, parent="wt_results_group"):
             dpg.add_text(f"STATUS: {status_text}", color=status_color)
             mode = result.get("mode")
@@ -1535,6 +1549,26 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.add_text(f"MODE: {mode_text}", color=tokens["text_primary"])
             seeds = result.get("seeds")
             dpg.add_text(f"SEEDS: {len(seeds) if seeds else 'N/A'}", color=tokens["text_secondary"])
+        if from_disk:
+            when = loaded_at or ("未知时间" if not is_en() else "unknown time")
+            same_session = bool(getattr(state, "wt_result_from_session", False))
+            if is_en():
+                tail = ("previous run in this session" if same_session
+                        else "no run in this session")
+                label = f"LAST RUN (loaded from disk): {when} — {tail}"
+            else:
+                tail = ("本次会话的上一次运行，尚未产生新结果" if same_session
+                        else "本次会话尚未运行")
+                label = f"LAST RUN (loaded from disk): {when} — {tail}"
+            dpg.add_text(
+                label, parent="wt_results_group", color=tokens["accent"], wrap=380,
+            )
+        if status == WT_FAILED:
+            # A refusal/failure must be readable even when every card is still N/A.
+            dpg.add_text(
+                f"FAILED: {getattr(state, 'wt_error', None) or 'see the System Log for the first bad tensor'}",
+                parent="wt_results_group", color=tokens["error"], wrap=380,
+            )
 
         models = {m.get("model"): m for m in result.get("models", [])}
         proxy = models.get("Proxy", {})
@@ -1568,7 +1602,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             for note in execution.get("notes") or []:
                 dpg.add_text(f"NOTE: {note}", parent="wt_results_group",
                              color=tokens["error"], wrap=380)
-        else:
+        elif result:
             dpg.add_text(
                 "AUTOCAST: not reported by this (older) run  |  GRAD SCALER: not reported",
                 parent="wt_results_group", color=tokens["border_l1_ctrl"],
@@ -1673,12 +1707,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                         with dpg.table_cell():
                             _card(label, value, sub)
 
-        if status == WT_FAILED:
-            dpg.add_text(
-                f"FAILED: {state.wt_error or 'see the System Log for the first bad tensor'}",
-                parent="wt_results_group", color=tokens["error"], wrap=380,
-            )
-        elif status == WT_CANCELLED:
+        if status == WT_CANCELLED:
             dpg.add_text(
                 "CANCELLED: 本次运行已被手动停止。" if not is_en() else "CANCELLED: run stopped by the user.",
                 parent="wt_results_group", color=tokens["error"], wrap=380,
@@ -2649,6 +2678,19 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.add_text(
                 f"当前导出目录: {_export_target()}" if not is_en() else f"current export folder: {_export_target()}",
                 color=tokens["text_secondary"], wrap=560,
+            )
+            dpg.add_checkbox(
+                label=t("export.verify"),
+                tag="export_verify_checkbox",
+                default_value=False,
+            )
+            dpg.add_text(
+                "默认只导出代码，立即返回；勾选后额外运行 "
+                "python full_model/model.py --dry-run（较慢）。"
+                if not is_en()
+                else "Export only (fast) by default; tick to also run "
+                     "python full_model/model.py --dry-run (slower).",
+                color=tokens["border_l1_ctrl"], wrap=560,
             )
         dpg.add_text("快捷位置 / Quick paths", color=tokens["border_l1_ctrl"])
         with dpg.group(horizontal=True):
@@ -3644,20 +3686,35 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.set_value("file_panel_status", f"无法创建导出目录: {exc}")
             return
         state.export_dir = folder
+        # Read the opt-in before the panel (and its checkbox) is destroyed.
+        verify = bool(dpg.get_value("export_verify_checkbox")) if dpg.does_item_exist(
+            "export_verify_checkbox"
+        ) else False
         if dpg.does_item_exist("file_panel"):
             dpg.delete_item("file_panel")
-        _run_dry_run()
+        _run_dry_run(verify=verify)
 
-    def _run_dry_run() -> None:
+    def _run_dry_run(verify: bool | None = None) -> None:
+        """Export the code; run ``--dry-run`` only when explicitly requested.
+
+        The old default spawned ``python full_model/model.py --dry-run`` (torch import +
+        a 200 M-parameter build) and the button appeared stuck.  The default now writes
+        the bundle and returns immediately; verification lives behind the export
+        panel's checkbox and the Actions -> "导出并校验" menu item.
+        """
         target = _export_target()
+        if verify is None:
+            verify = bool(dpg.get_value("export_verify_checkbox")) if dpg.does_item_exist(
+                "export_verify_checkbox"
+            ) else bool(getattr(state, "export_verify", False))
+        state.export_verify = bool(verify)
         try:
-            log_text = state.run_dry_run_subprocess(target)
+            log_text = state.export_code_subprocess(target, verify=bool(verify))
         except ValueError as exc:
             state.last_dry_run_ok = False
+            state.last_export_ok = False
             log_text = f"导出失败: {exc}"
-        dpg.set_value("log_text", log_text)
-        # Show where the code went: people asked "导出到哪儿?" after a successful export.
-        state.last_log = f"[导出] {state.last_log}\n目录: {target}"
+        state.last_log = log_text
         dpg.set_value("log_text", state.last_log)
 
     def _stop_wind_tunnel() -> None:
@@ -3673,24 +3730,29 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _toggle_wind_tunnel() -> None:
         _backend = detect_compute_backend()
         if not _backend.wind_tunnel_available:
-            state.last_log = (
+            state.refuse_wind_tunnel(
                 "风洞不可用：当前安装没有 PyTorch（Lite 发行版）。编辑、静态分析与导出不受影响；"
-                "需要风洞请改用 Full 发行版。"
+                "需要风洞请改用 Full 发行版。",
+                _export_target(),
+                eta="风洞不可用（Lite 发行版）",
             )
             dpg.set_value("log_text", state.last_log)
+            _refresh_all()
             return
         if state.bench_proc is not None:
             _stop_wind_tunnel()
         else:
             try:
                 state.start_wind_tunnel_subprocess(_export_target())
-            except ValueError as exc:
-                state.last_log = str(exc)
+            except Exception as exc:  # noqa: BLE001 - a refusal must be visible, not a crash
+                state.refuse_wind_tunnel(f"风洞启动失败：{exc}", _export_target())
                 dpg.set_value("log_text", state.last_log)
+                _refresh_all()
                 return
             dpg.configure_item("btn_wind_tunnel", label=t("action.wind_tunnel_stop"))
             dpg.bind_item_theme("btn_wind_tunnel", get_danger_red_button_theme())
         dpg.set_value("log_text", state.last_log)
+        _refresh_all()
 
     _refresh_all()
     tags["main_window"] = "main_window"
@@ -3715,6 +3777,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["make_folder"] = _make_folder  # type: ignore[assignment]
     tags["export_to"] = _open_export_panel  # type: ignore[assignment]
     tags["export_target"] = _export_target  # type: ignore[assignment]
+    tags["export_code"] = lambda verify=False: _run_dry_run(verify=verify)  # type: ignore[assignment]
     tags["nav_file_panel"] = _nav_file_panel  # type: ignore[assignment]
     tags["save_loom"] = _save_loom  # type: ignore[assignment]
     tags["on_loom_selected"] = _on_loom_selected  # type: ignore[assignment]
@@ -3879,7 +3942,7 @@ def run_dogfood_tour(out_dir: Path) -> None:
         timeout=90,
     )
     state.bench_log_path = bench_jsonl
-    state.poll_wind_tunnel()
+    state.poll_wind_tunnel(force=True)
     state.last_log = (bench_proc.stdout or bench_proc.stderr or f"Wind tunnel rc={bench_proc.returncode}").strip()
     if state.proxy_steps:
         dpg.set_value("wt_proxy_series", [state.proxy_steps, state.proxy_losses])

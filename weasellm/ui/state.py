@@ -36,7 +36,15 @@ from weasellm.presets import (
     build_yoco_preset,
 )
 from weasellm.registry.nodes import NODE_REGISTRY, derive_model_semantics
-from weasellm.schema import ArchBlueprint, EdgeDef, NodeDef, NodeType, ParamValue, SubgraphDef
+from weasellm.schema import (
+    ArchBlueprint,
+    EdgeDef,
+    NodeDef,
+    NodeType,
+    ParamValue,
+    ProxyScaleLockError,
+    SubgraphDef,
+)
 from weasellm.ui.history import UndoRedoStack
 from weasellm.ui.viewport import Viewport
 
@@ -70,6 +78,11 @@ WT_COMPARE_LABELS = {
 #: Result artefacts written next to the exported bundle.
 WIND_TUNNEL_LAST_RUN = "last_run.json"
 WIND_TUNNEL_FIDELITY = "fidelity_report.json"
+
+#: Provenance of ``AppState.wt_result``.  A result loaded from ``last_run.json`` is a
+#: *previous* run and must never be presented as the run of this session.
+WT_RESULT_DISK = "disk"
+WT_RESULT_SESSION = "session"
 
 
 def normalize_wt_status(status: str | None) -> str:
@@ -364,6 +377,9 @@ class AppState:
         self.wt_compare_mode: str = "body"
         self.wt_equal_tokens: bool = True
         self.last_dry_run_ok: bool = False
+        #: Fast export is the default; ``--dry-run`` verification is explicit opt-in.
+        self.export_verify: bool = False
+        self.last_export_ok: bool = False
         self.project_path: Path | None = None
         # Where "Export Code" and the Wind Tunnel write their bundle.  ``None`` means
         # the default (~/weasellm_exports); the studio can pick another folder.
@@ -392,6 +408,14 @@ class AppState:
         # Wind Tunnel lifecycle + last summary, rendered by the results panel.
         self.wt_status: str = WT_IDLE
         self.wt_result: dict | None = None
+        #: ``None`` (nothing shown), ``"session"`` (this run) or ``"disk"`` (last_run.json).
+        self.wt_result_origin: str | None = None
+        #: Timestamp of the previous run shown from disk (never of the current session).
+        self.wt_result_loaded_at: str | None = None
+        #: True when the disk record is the run this session already completed.
+        self.wt_result_from_session: bool = False
+        #: True once a wind-tunnel process has been started in this session.
+        self.wt_session_started: bool = False
         self.wt_error: str | None = None
         self.wt_started_at: str | None = None
         self.wt_finished_at: str | None = None
@@ -1472,12 +1496,31 @@ class AppState:
             proxy_bp,
         )
 
-    def run_dry_run_subprocess(self, out_dir: Path) -> str:
+    def export_code_subprocess(self, out_dir: Path, verify: bool = False) -> str:
+        """Export the bundle and return immediately.
+
+        Exporting the code is cheap (well under a second for the shipped presets);
+        the old default also spawned ``python full_model/model.py --dry-run`` (torch
+        import + a 200 M-parameter build, up to a 300 s budget), which made the
+        button feel stuck.  Verification is now explicit opt-in (``verify=True``)
+        and reports its own honest timing.
+        """
         from weasellm.main import export_blueprint
 
+        start = time.perf_counter()
         export_blueprint(self.blueprint, out_dir)
-        # absolute paths: the child runs with cwd=full_model, so a relative out_dir would
-        # be resolved twice (".../full_model/build/.../model.py")
+        export_s = time.perf_counter() - start
+        target = Path(out_dir).resolve()
+        self.last_export_ok = True
+        self.last_dry_run_ok = False  # a fast export verifies nothing by default
+        lines = [f"已导出到 {target}", f"导出完成 ({export_s:.1f} s)"]
+        if verify:
+            lines.append(self._verify_export(target))
+        self.last_log = "\n".join(lines)
+        return self.last_log
+
+    def _verify_export(self, out_dir: Path) -> str:
+        """Run the exported ``full_model/model.py --dry-run`` (explicit opt-in)."""
         out_dir = Path(out_dir).resolve()
         model_py = (out_dir / "full_model" / "model.py").resolve()
         # A large export legitimately needs a while to build its parameters (200 M params
@@ -1485,13 +1528,18 @@ class AppState:
         # ``TimeoutExpired`` bubbled up and killed the UI.  Run it ourselves so a timeout
         # kills the child and becomes a readable log line instead of a traceback.
         timeout_s = 300
-        proc = subprocess.Popen(
-            [sys.executable, str(model_py), "--dry-run"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            cwd=str(out_dir / "full_model"),
-        )
+        start = time.perf_counter()
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, str(model_py), "--dry-run"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                cwd=str(out_dir / "full_model"),
+            )
+        except OSError as exc:  # missing model.py / interpreter: a log line, never a crash
+            self.last_dry_run_ok = False
+            return f"导出校验未启动 ({time.perf_counter() - start:.1f} s): {exc}"
         try:
             output, _ = proc.communicate(timeout=timeout_s)
             returncode = proc.returncode
@@ -1499,15 +1547,20 @@ class AppState:
             proc.kill()
             output, _ = proc.communicate()
             self.last_dry_run_ok = False
-            self.last_log = (
+            return (
                 f"导出校验超时（>{timeout_s}s）：模型较大或首次加载较慢。"
                 f"代码已写到 {out_dir}，可自行运行 `python full_model/model.py --dry-run` 复核。"
             )
-            return self.last_log
+        verify_s = time.perf_counter() - start
         output = output or ""
         self.last_dry_run_ok = returncode == 0 and "DRY-RUN OK" in output
-        self.last_log = output.strip() or f"Exit code: {returncode}"
-        return self.last_log
+        verdict = "校验通过" if self.last_dry_run_ok else "校验失败"
+        detail = output.strip() or f"Exit code: {returncode}"
+        return f"{verdict} ({verify_s:.1f} s)\n{detail}"
+
+    def run_dry_run_subprocess(self, out_dir: Path) -> str:
+        """Export + verify (kept for callers/tests that explicitly want the dry-run)."""
+        return self.export_code_subprocess(out_dir, verify=True)
 
     def wind_tunnel_blocker(self) -> str | None:
         """Reason the Wind Tunnel cannot run on this project, or ``None``.
@@ -1524,7 +1577,7 @@ class AppState:
         """
         try:
             normalized_proxy_scale(self.blueprint)
-        except ProxyGQARatioError as exc:
+        except (ProxyGQARatioError, ProxyScaleLockError) as exc:
             return f"无法运行风洞：{exc}"
         if not self.blueprint.l3_graphs:
             return None
@@ -1618,6 +1671,78 @@ class AppState:
         self.wt_last_run_path = path
         return path
 
+    def load_last_wind_tunnel_results(self, out_dir: Path | None = None) -> dict | None:
+        """Load a *previous* run from ``wind_tunnel/last_run.json`` (never this run).
+
+        The persisted file is the only place a previous session's numbers survive, so
+        they are tagged ``WT_RESULT_DISK``: the panel must label them as "last run
+        (loaded from disk)" instead of presenting them as the current run.  The
+        summary may come from an older schema (no ``execution`` block); it is loaded
+        as-is rather than dropped, but it can never acquire session provenance.
+        """
+        path: Path | None
+        if out_dir is not None:
+            path = Path(out_dir) / "wind_tunnel" / WIND_TUNNEL_LAST_RUN
+        else:
+            path = self.wt_last_run_path
+        if path is None or not path.is_file():
+            return None
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:  # noqa: BLE001 - a corrupt file must not kill the panel
+            self.last_log = f"无法读取上次风洞结果: {exc}"
+            return None
+        if not isinstance(payload, dict):
+            return None
+        summary = payload.get("summary")
+        if not isinstance(summary, dict) or not summary:
+            # Pre-RC2 files stored the summary fields at the top level; accept them but
+            # only when they actually contain a result (not just a status record).
+            summary = payload if any(
+                key in payload for key in ("models", "execution", "val_loss", "mode")
+            ) else None
+        if not summary:
+            return None
+        self.wt_last_run_path = path
+        self.wt_out_dir = path.parent.parent
+        self.wt_result = summary
+        self.wt_result_origin = WT_RESULT_DISK
+        loaded_at = payload.get("finished_at") or payload.get("started_at")
+        if not loaded_at:
+            try:
+                loaded_at = datetime.fromtimestamp(
+                    path.stat().st_mtime, tz=timezone.utc
+                ).astimezone().isoformat(timespec="seconds")
+            except OSError:  # pragma: no cover - file vanished between read and stat
+                loaded_at = None
+        self.wt_result_loaded_at = str(loaded_at) if loaded_at else None
+        self.wt_result_from_session = bool(
+            self.wt_session_started
+            and self.wt_finished_at
+            and self.wt_result_loaded_at
+            and self.wt_result_loaded_at == str(self.wt_finished_at)
+        )
+        return summary
+
+    def refuse_wind_tunnel(self, message: str, out_dir: Path | None = None,
+                           eta: str = "风洞未启动（见日志）") -> None:
+        """Record a refused start visibly: FAILED + reason, never a silent IDLE.
+
+        Any previous result is cleared first; a stale ``last_run.json`` may then be
+        loaded back **labelled as a previous run**, so the panel shows why nothing
+        happened *and* which older numbers it is displaying.
+        """
+        self.wt_status = WT_FAILED
+        self.wt_error = str(message)
+        self.last_log = str(message)
+        self.bench_eta_text = eta
+        self.wt_result = None
+        self.wt_result_origin = None
+        self.wt_result_loaded_at = None
+        self.wt_result_from_session = False
+        if out_dir is not None:
+            self.load_last_wind_tunnel_results(out_dir)
+
     def start_wind_tunnel_subprocess(self, out_dir: Path) -> None:
         from weasellm.main import export_blueprint
 
@@ -1627,40 +1752,42 @@ class AppState:
         if not backend.wind_tunnel_available:
             # Lite build: the Wind Tunnel is an optional compute feature. Refuse clearly
             # instead of exporting and then failing to launch bench.py.
-            self.wt_status = WT_FAILED
-            self.wt_error = "compute backend unavailable (Lite build)"
-            self.last_log = (
+            self.refuse_wind_tunnel(
                 "风洞不可用：当前安装没有 PyTorch（Lite 发行版）。"
                 + (f"原因：{backend.error}" if backend.error else "")
-                + " 编辑、静态分析与导出不受影响；需要风洞请改用 Full 发行版。"
+                + " 编辑、静态分析与导出不受影响；需要风洞请改用 Full 发行版。",
+                out_dir,
+                eta="风洞不可用（Lite 发行版）",
             )
-            self.bench_eta_text = "风洞不可用（Lite 发行版）"
             return
 
         blocker = self.wind_tunnel_blocker()
         if blocker is not None:
-            self.wt_status = WT_FAILED
-            self.wt_error = blocker
-            self.last_log = blocker
-            self.bench_eta_text = "风洞未启动（见日志）"
+            self.refuse_wind_tunnel(blocker, out_dir)
             return
 
         # Explicit tokenizer selection only: a real corpus without one is refused with
         # instructions instead of silently guessing what the machine has installed.
         tokenizer = self.wt_tokenizer.strip()
         if not self.wt_synthetic and not tokenizer:
-            self.wt_status = WT_FAILED
-            self.wt_error = "no tokenizer selected for a real corpus"
-            self.last_log = (
+            self.refuse_wind_tunnel(
                 "风洞未启动：未选择分词器。请在 Tokenizer 字段填写显式分词器"
                 "（如 bytes，或 HuggingFace AutoTokenizer 名称/路径），"
-                "不会根据已安装的包自动选择。"
+                "不会根据已安装的包自动选择。",
+                out_dir,
+                eta="风洞未启动（未选择分词器）",
             )
-            self.bench_eta_text = "风洞未启动（未选择分词器）"
             return
 
         export_blueprint(self.blueprint, out_dir)
         wt_dir = out_dir / "wind_tunnel"
+        bench_py = wt_dir / "bench.py"
+        if not bench_py.is_file():
+            self.refuse_wind_tunnel(
+                f"风洞未启动：导出包缺少 bench.py（{bench_py}）。请重新导出代码后再试。",
+                out_dir,
+            )
+            return
         log_path = wt_dir / "bench_log.jsonl"
         if log_path.exists():
             log_path.unlink()
@@ -1677,6 +1804,9 @@ class AppState:
         self.mod_actual_rate = None
         self.wt_status = WT_RUNNING
         self.wt_result = None
+        self.wt_result_origin = None
+        self.wt_result_loaded_at = None
+        self.wt_result_from_session = False
         self.wt_error = None
         self.wt_returncode = None
         self.wt_started_at = _now_iso()
@@ -1719,13 +1849,21 @@ class AppState:
             cmd.extend(["--dataset_file", self.wt_dataset_file.strip()])
         if tokenizer:
             cmd.extend(["--tokenizer", tokenizer])
-        self.bench_proc = subprocess.Popen(
-            cmd,
-            cwd=str(wt_dir),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
+        try:
+            self.bench_proc = subprocess.Popen(
+                cmd,
+                cwd=str(wt_dir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+        except OSError as exc:
+            # e.g. bench.py disappeared or the interpreter cannot be spawned: make it a
+            # visible FAILED refusal instead of an exception from a button callback.
+            self.bench_log_path = None
+            self.refuse_wind_tunnel(f"风洞启动失败：{exc}", out_dir)
+            return
+        self.wt_session_started = True
         self.last_log = self.bench_eta_text
         self.write_wind_tunnel_results(WT_RUNNING)
 
@@ -1774,8 +1912,14 @@ class AppState:
                 return value
         return None
 
-    def poll_wind_tunnel(self) -> bool:
-        if self.bench_log_path is not None and self.bench_log_path.exists():
+    def poll_wind_tunnel(self, force: bool = False) -> bool:
+        # Only ingest the log while a run is actually active.  After a refusal (Lite,
+        # L3 literal dims, missing tokenizer/bench.py) no run exists, so re-reading a
+        # leftover ``bench_log.jsonl`` would resurrect a previous run's summary and the
+        # panel would show old numbers as if they were current.  ``force`` is for a
+        # driver that launched bench.py itself and wants to ingest its log.
+        active = force or self.bench_proc is not None or normalize_wt_status(self.wt_status) == WT_RUNNING
+        if active and self.bench_log_path is not None and self.bench_log_path.exists():
             lines = self.bench_log_path.read_text(encoding="utf-8").splitlines()
             self.proxy_steps.clear()
             self.proxy_losses.clear()
@@ -1791,6 +1935,9 @@ class AppState:
                     continue
                 if rec.get("event") == "summary":
                     self.wt_result = rec
+                    self.wt_result_origin = WT_RESULT_SESSION
+                    self.wt_result_loaded_at = None
+                    self.wt_result_from_session = False
                     continue
                 if rec.get("model") == "Proxy":
                     self.proxy_steps.append(float(len(self.proxy_steps) + 1))

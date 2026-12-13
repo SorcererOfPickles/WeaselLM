@@ -661,13 +661,28 @@ class Gui:
         return ""
 
     # -- GUI actions -----------------------------------------------------
-    def export_code(self, rec: Recording | None = None) -> str:
-        btn = self.find(label=t("action.export_code"), parent="main_window", kinds=(BUTTON,))
+    def export_code(self, rec: Recording | None = None, verify: bool = True) -> str:
+        """Export through the real UI path.
+
+        ``verify=True`` (the default for this acceptance driver) fires the explicit
+        Actions -> "导出并校验 (--dry-run)" menu item; verification is opt-in in the
+        shipped UI and no longer blocks the plain export button.
+        """
+        if verify:
+            btn = self.find(label=t("action.dry_run"), parent="menu_actions", kinds=(MENU_ITEM,))
+        else:
+            btn = self.find(label=t("action.export_code"), parent="main_window", kinds=(BUTTON,))
+        if btn is None and not verify:
+            btn = self.find(label=t("action.export_code"), parent="menu_actions", kinds=(MENU_ITEM,))
         if btn is None:
-            btn = self.find(label=t("action.export_code"), parent="main_window", kinds=(MENU_ITEM,))
-        if btn is None:
-            raise AssertionError("Export Code button not found")
-        self.fire(btn, rec=rec, describe="press '导出代码' (Export Code / --dry-run)")
+            raise AssertionError(
+                f"export path not found (verify={verify}); "
+                f"menu={self.find_all_labels('menu_actions')}"
+            )
+        self.fire(
+            btn, rec=rec,
+            describe="press '导出并校验 (--dry-run)'" if verify else "press '导出代码' (fast export)",
+        )
         self.frame(2)
         return self.log_text()
 

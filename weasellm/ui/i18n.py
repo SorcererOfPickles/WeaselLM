@@ -44,6 +44,7 @@ _TABLE: dict[str, tuple[str, str]] = {
     "action.wind_tunnel": ("启动风洞测试", "Start Wind Tunnel"),
     "action.wind_tunnel_stop": ("中断风洞测试", "Stop Wind Tunnel"),
     "action.export_code": ("导出代码", "Export Code"),
+    "export.verify": ("导出后校验 (--dry-run)", "Verify after export (--dry-run)"),
     # help
     "help.diag_zip": ("导出报错诊断包 (.zip)", "Export Diagnostic Bundle (.zip)"),
     # panels
