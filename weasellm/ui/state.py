@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 import subprocess
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -13,6 +17,7 @@ from weasellm.compiler.dag import CompiledDAG, analyze_dag
 from weasellm.compiler.proxy_scale import BaselineSpec, build_proxy_blueprint, solve_analytical_baseline
 from weasellm.compiler.resolve import resolve_blueprint
 from weasellm.compiler.shape_infer import InferenceResult, infer_shapes_and_ledger
+from weasellm.compiler.weight_binding import resolve_weight_bindings
 from weasellm.formatting import format_params
 from weasellm.presets import (
     build_block_subgraph,
@@ -24,13 +29,209 @@ from weasellm.presets import (
     build_selectively_tied_preset,
     build_yoco_preset,
 )
-from weasellm.registry.nodes import NODE_REGISTRY
+from weasellm.registry.nodes import NODE_REGISTRY, derive_model_semantics
 from weasellm.schema import ArchBlueprint, EdgeDef, NodeDef, NodeType, ParamValue, SubgraphDef
 from weasellm.ui.history import UndoRedoStack
 from weasellm.ui.viewport import Viewport
 
 #: Scope label used for nodes that live directly in the root graph.
 ROOT_SCOPE = "root"
+
+# ---------------------------------------------------------------------------
+# Wind-Tunnel lifecycle: a closed set of states, never a free-form string.
+# ---------------------------------------------------------------------------
+WT_IDLE = "IDLE"
+WT_RUNNING = "RUNNING"
+WT_COMPLETED = "COMPLETED"
+WT_FAILED = "FAILED"
+WT_CANCELLED = "CANCELLED"
+WT_STATUSES = (WT_IDLE, WT_RUNNING, WT_COMPLETED, WT_FAILED, WT_CANCELLED)
+#: Legacy lower-case spellings accepted on input (older sessions/tests).
+WT_STATUS_ALIASES = {"idle": WT_IDLE, "live": WT_RUNNING, "completed": WT_COMPLETED, "failed": WT_FAILED, "cancelled": WT_CANCELLED}
+
+#: Explicit execution controls (device/dtype) and comparison modes.
+#: The UI never imports torch, so it offers the canonical device names and lets bench.py
+#: validate the index against the devices that are really visible.
+WT_DEVICE_CHOICES = ("auto", "cpu", *[f"cuda:{index}" for index in range(8)])
+WT_DTYPE_CHOICES = ("fp32", "bf16", "fp16")
+WT_COMPARE_MODES = ("body", "total")
+WT_COMPARE_LABELS = {"body": "EQUAL BODY PARAMS", "total": "EQUAL TOTAL PARAMS"}
+
+#: Result artefacts written next to the exported bundle.
+WIND_TUNNEL_LAST_RUN = "last_run.json"
+WIND_TUNNEL_FIDELITY = "fidelity_report.json"
+
+
+def normalize_wt_status(status: str | None) -> str:
+    """Map a (possibly legacy) status string onto the canonical lifecycle enum."""
+    raw = str(status or "").strip()
+    if raw in WT_STATUSES:
+        return raw
+    return WT_STATUS_ALIASES.get(raw.lower(), WT_IDLE)
+
+
+def wind_tunnel_compare_label(mode: str | None) -> str:
+    """Human label of the active comparison mode (shown in the panel and the JSON)."""
+    return WT_COMPARE_LABELS.get(str(mode or "body"), WT_COMPARE_LABELS["body"])
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def wind_tunnel_failure_message(text: str | None) -> str | None:
+    """The most actionable line of a failed run (names the bad tensor when present)."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    for line in reversed(lines):
+        low = line.lower()
+        if "failed" in low or "non-finite" in low or "refused" in low or "error" in low:
+            return line
+    return lines[-1] if lines else None
+
+
+def _ratio_text(n_heads: int, n_kv_heads: int) -> str:
+    n_heads = max(1, int(n_heads))
+    n_kv_heads = max(1, int(n_kv_heads))
+    common = math.gcd(n_heads, n_kv_heads)
+    return f"{n_heads // common}:{n_kv_heads // common}"
+
+
+def _fidelity_row(key: str, label: str, before: str, after: str) -> dict:
+    status = "PRESERVED" if before == after else "CHANGED"
+    return {
+        "key": key,
+        "label": label,
+        "status": status,
+        "before": before,
+        "after": after,
+        "display": "PRESERVED" if status == "PRESERVED" else f"{before} → {after}",
+    }
+
+
+def _topology_signature(blueprint: ArchBlueprint) -> tuple:
+    return (
+        tuple(node.type for node in blueprint.graph.nodes),
+        len(blueprint.graph.edges),
+        tuple(
+            (sg_id, tuple(node.type for node in sg.nodes), len(sg.edges))
+            for sg_id, sg in sorted(blueprint.subgraphs.items())
+        ),
+    )
+
+
+def _residual_signature(blueprint: ArchBlueprint) -> tuple[int, tuple[int, ...]]:
+    root_adds = sum(1 for node in blueprint.graph.nodes if node.type == "Add")
+    per_block: set[int] = set()
+    for node in blueprint.graph.nodes:
+        if node.type != "Repeat":
+            continue
+        subgraph = blueprint.subgraphs.get(str(node.params.get("subgraph", "")))
+        if subgraph is not None:
+            per_block.add(sum(1 for inner in subgraph.nodes if inner.type == "Add"))
+    return root_adds, tuple(sorted(per_block))
+
+
+def _execution_depth(blueprint: ArchBlueprint) -> int:
+    depth = 0
+    for node in blueprint.graph.nodes:
+        if node.type != "Repeat":
+            continue
+        times = node.params.get("times", 1)
+        if isinstance(times, (int, float)) and not isinstance(times, bool):
+            depth += int(times)
+    return depth
+
+
+def _binding_text(semantics) -> str:
+    if not semantics.tied:
+        return "unique"
+    ties = sorted(f"{head}->{source}" for head, source in semantics.tie_map.items())
+    return ("tied: " + ", ".join(ties)) if ties else "tied"
+
+
+def build_proxy_fidelity_report(blueprint: ArchBlueprint) -> dict:
+    """Compare the original architecture with the downscaled Wind-Tunnel proxy.
+
+    Each axis is either ``PRESERVED`` or reported as ``before → after``.  Topology,
+    residual wiring, head dim, GQA grouping, execution depth, vocabulary and weight
+    binding are derived from the compiler's own resolved blueprints/semantics, so the
+    report can never disagree with what codegen actually emits.
+    """
+    original = resolve_blueprint(blueprint, proxy=False).blueprint
+    proxy = resolve_blueprint(build_proxy_blueprint(blueprint), proxy=False).blueprint
+    original_sem = derive_model_semantics(
+        original, binding_plan=resolve_weight_bindings(original)
+    )
+    proxy_sem = derive_model_semantics(proxy, binding_plan=resolve_weight_bindings(proxy))
+
+    original_topology = _topology_signature(original)
+    proxy_topology = _topology_signature(proxy)
+    topology_before = (
+        f"{len(original.graph.nodes)} root nodes / {len(original.graph.edges)} edges / "
+        f"{len(original.subgraphs)} subgraphs"
+    )
+    topology_after = (
+        f"{len(proxy.graph.nodes)} root nodes / {len(proxy.graph.edges)} edges / "
+        f"{len(proxy.subgraphs)} subgraphs"
+    )
+    original_root_adds, original_per_block = _residual_signature(original)
+    proxy_root_adds, proxy_per_block = _residual_signature(proxy)
+    residual_before = f"{list(original_per_block)} per block, {original_root_adds} at root"
+    residual_after = f"{list(proxy_per_block)} per block, {proxy_root_adds} at root"
+
+    oc, pc = original.global_config, proxy.global_config
+    rows = [
+        _fidelity_row("topology", "Graph topology", topology_before, topology_after),
+        _fidelity_row("residual", "Residual connections", residual_before, residual_after),
+        _fidelity_row(
+            "head_dim",
+            "Head dim",
+            str(int(oc.d_model) // max(1, int(oc.n_heads))),
+            str(int(pc.d_model) // max(1, int(pc.n_heads))),
+        ),
+        _fidelity_row(
+            "gqa",
+            "GQA grouping",
+            _ratio_text(oc.n_heads, oc.n_kv_heads),
+            _ratio_text(pc.n_heads, pc.n_kv_heads),
+        ),
+        _fidelity_row(
+            "depth",
+            "Execution depth",
+            str(_execution_depth(original)),
+            str(_execution_depth(proxy)),
+        ),
+        _fidelity_row(
+            "vocabulary", "Vocabulary", str(original_sem.vocab_size), str(proxy_sem.vocab_size)
+        ),
+        _fidelity_row(
+            "binding", "Weight binding", _binding_text(original_sem), _binding_text(proxy_sem)
+        ),
+    ]
+    notices: list[str] = []
+    gqa_row = next(row for row in rows if row["key"] == "gqa")
+    if gqa_row["status"] == "CHANGED":
+        notices.append(
+            f"GQA grouping changed {gqa_row['before']} → {gqa_row['after']}: the proxy shares "
+            "key/value heads differently than the original architecture."
+        )
+    depth_row = next(row for row in rows if row["key"] == "depth")
+    if depth_row["status"] == "CHANGED":
+        notices.append(
+            f"Execution depth changed {depth_row['before']} → {depth_row['after']}: the proxy "
+            "executes fewer residual stages than the original architecture."
+        )
+    return {
+        "event": "fidelity",
+        "available": True,
+        "generated_by": "weasellm.ui.state",
+        "rows": rows,
+        "notices": notices,
+        "notice": " ".join(notices) if notices else None,
+        "signatures": {
+            "topology_preserved": original_topology == proxy_topology,
+        },
+    }
 
 
 def blueprint_hash(blueprint: ArchBlueprint) -> str:
@@ -95,10 +296,17 @@ class AppState:
         self.wt_synthetic: bool = True
         self.wt_dataset: str = "roneneldan/TinyStories"
         self.wt_dataset_file: str = ""
-        self.wt_tokenizer: str = ""
+        #: Explicit tokenizer selection (never auto-detected).  ``bytes`` is the built-in
+        #: UTF-8 byte tokenizer; any other value is a HuggingFace AutoTokenizer id/path.
+        self.wt_tokenizer: str = "bytes"
         self.wt_max_tokens: int = 4096
         self.wt_seq_len: int = 128
         self.wt_seeds: str = "42,43"
+        #: Explicit execution + comparison controls (the GUI passes these to bench.py).
+        self.wt_device: str = "auto"
+        self.wt_dtype: str = "fp32"
+        self.wt_compare_mode: str = "body"
+        self.wt_equal_tokens: bool = True
         self.last_dry_run_ok: bool = False
         self.project_path: Path | None = None
         # Where "Export Code" and the Wind Tunnel write their bundle.  ``None`` means
@@ -126,8 +334,17 @@ class AppState:
         #: Measured MoD activation rate from a wind-tunnel run (None = never measured).
         self.mod_actual_rate: float | None = None
         # Wind Tunnel lifecycle + last summary, rendered by the results panel.
-        self.wt_status: str = "idle"          # idle | live | completed | failed
+        self.wt_status: str = WT_IDLE
         self.wt_result: dict | None = None
+        self.wt_error: str | None = None
+        self.wt_started_at: str | None = None
+        self.wt_finished_at: str | None = None
+        self.wt_duration_s: float | None = None
+        self.wt_returncode: int | None = None
+        self.wt_out_dir: Path | None = None
+        self.wt_last_run_path: Path | None = None
+        self._wt_started_perf: float = 0.0
+        self._fidelity_cache: tuple[str, dict] | None = None
         self.proxy_steps: list[float] = []
         self.proxy_losses: list[float] = []
         self.base_steps: list[float] = []
@@ -1255,8 +1472,69 @@ class AppState:
                         )
         return None
 
+    # ------------------------------------------------------------------
+    # Wind Tunnel: explicit execution controls, results file, lifecycle
+    # ------------------------------------------------------------------
+    def proxy_fidelity_report(self) -> dict:
+        """Original-vs-proxy fidelity rows for the current blueprint (cached by hash)."""
+        stamp = blueprint_hash(self.blueprint)
+        if self._fidelity_cache is not None and self._fidelity_cache[0] == stamp:
+            return self._fidelity_cache[1]
+        report = build_proxy_fidelity_report(self.blueprint)
+        self._fidelity_cache = (stamp, report)
+        return report
+
+    def _wind_tunnel_results_payload(self, status: str) -> dict:
+        """Machine-readable Wind-Tunnel results record (status is a closed enum)."""
+        summary = self.wt_result
+        execution = (summary or {}).get("execution") or None
+        try:
+            fidelity = self.proxy_fidelity_report()
+        except Exception:  # noqa: BLE001 - a report failure must not hide the run result
+            fidelity = None
+        mode = (summary or {}).get("mode") or ("synthetic" if self.wt_synthetic else "real_corpus")
+        compare_mode = (summary or {}).get("compare_mode") or self.wt_compare_mode
+        return {
+            "schema_version": 1,
+            "status": normalize_wt_status(status),
+            "mode": mode,
+            "compare_mode": compare_mode,
+            "compare_label": (summary or {}).get("compare_label") or wind_tunnel_compare_label(compare_mode),
+            "equal_tokens": bool((summary or {}).get("equal_tokens", self.wt_equal_tokens)),
+            "controls": {
+                "device": self.wt_device,
+                "dtype": self.wt_dtype,
+                "compare_mode": self.wt_compare_mode,
+                "equal_tokens": bool(self.wt_equal_tokens),
+                "tokenizer": self.wt_tokenizer,
+            },
+            "execution": execution,
+            "started_at": self.wt_started_at,
+            "finished_at": self.wt_finished_at,
+            "duration_s": self.wt_duration_s,
+            "returncode": self.wt_returncode,
+            "summary": summary,
+            "fidelity": fidelity,
+            "error": self.wt_error,
+            "log_path": str(self.bench_log_path) if self.bench_log_path is not None else None,
+        }
+
+    def write_wind_tunnel_results(self, status: str | None = None) -> Path | None:
+        """Write the results file next to the bundle (``wind_tunnel/last_run.json``)."""
+        if self.bench_log_path is None:
+            return None
+        path = self.bench_log_path.parent / WIND_TUNNEL_LAST_RUN
+        payload = self._wind_tunnel_results_payload(status or self.wt_status)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001 - never take the UI down for a report file
+            self.last_log = f"风洞结果文件写入失败: {exc}"
+            return None
+        self.wt_last_run_path = path
+        return path
+
     def start_wind_tunnel_subprocess(self, out_dir: Path) -> None:
-        import time
         from weasellm.main import export_blueprint
 
         from weasellm.runtime_caps import detect_compute_backend
@@ -1265,6 +1543,8 @@ class AppState:
         if not backend.wind_tunnel_available:
             # Lite build: the Wind Tunnel is an optional compute feature. Refuse clearly
             # instead of exporting and then failing to launch bench.py.
+            self.wt_status = WT_FAILED
+            self.wt_error = "compute backend unavailable (Lite build)"
             self.last_log = (
                 "风洞不可用：当前安装没有 PyTorch（Lite 发行版）。"
                 + (f"原因：{backend.error}" if backend.error else "")
@@ -1275,8 +1555,24 @@ class AppState:
 
         blocker = self.wind_tunnel_blocker()
         if blocker is not None:
+            self.wt_status = WT_FAILED
+            self.wt_error = blocker
             self.last_log = blocker
             self.bench_eta_text = "风洞未启动（见日志）"
+            return
+
+        # Explicit tokenizer selection only: a real corpus without one is refused with
+        # instructions instead of silently guessing what the machine has installed.
+        tokenizer = self.wt_tokenizer.strip()
+        if not self.wt_synthetic and not tokenizer:
+            self.wt_status = WT_FAILED
+            self.wt_error = "no tokenizer selected for a real corpus"
+            self.last_log = (
+                "风洞未启动：未选择分词器。请在 Tokenizer 字段填写显式分词器"
+                "（如 bytes，或 HuggingFace AutoTokenizer 名称/路径），"
+                "不会根据已安装的包自动选择。"
+            )
+            self.bench_eta_text = "风洞未启动（未选择分词器）"
             return
 
         export_blueprint(self.blueprint, out_dir)
@@ -1285,19 +1581,29 @@ class AppState:
         if log_path.exists():
             log_path.unlink()
         self.bench_log_path = log_path
+        self.wt_out_dir = out_dir
+        self.wt_last_run_path = wt_dir / WIND_TUNNEL_LAST_RUN
         self.bench_start_time = time.perf_counter()
+        self._wt_started_perf = self.bench_start_time
         seeds_list = [s.strip() for s in self.wt_seeds.split(",") if s.strip()] or ["42", "43"]
         steps_per_seed = max(1, int(self.wt_max_tokens) // (4 * max(1, int(self.wt_seq_len))))
         self.bench_total_steps = len(seeds_list) * steps_per_seed
         self.bench_eta_text = "[Smoke Test] 风洞启动中，预计约 5-15 秒..." if self.wt_synthetic else "风洞启动中..."
         # B9: a new run has not measured anything yet; never show a stale rate.
         self.mod_actual_rate = None
-        self.wt_status = "live"
+        self.wt_status = WT_RUNNING
         self.wt_result = None
+        self.wt_error = None
+        self.wt_returncode = None
+        self.wt_started_at = _now_iso()
+        self.wt_finished_at = None
+        self.wt_duration_s = None
         self.proxy_steps.clear()
         self.proxy_losses.clear()
         self.base_steps.clear()
         self.base_losses.clear()
+        compare_mode = self.wt_compare_mode if self.wt_compare_mode in WT_COMPARE_MODES else "body"
+        dtype = self.wt_dtype if self.wt_dtype in WT_DTYPE_CHOICES else "fp32"
         cmd = [
             sys.executable,
             "bench.py",
@@ -1311,15 +1617,24 @@ class AppState:
             "4",
             "--log_jsonl",
             str(log_path),
+            "--device",
+            self.wt_device or "auto",
+            "--dtype",
+            dtype,
+            "--compare-mode",
+            compare_mode,
+            "--fidelity-report",
+            str(wt_dir / WIND_TUNNEL_FIDELITY),
         ]
+        cmd.append("--equal-tokens" if self.wt_equal_tokens else "--no-equal-tokens")
         if self.wt_synthetic:
             cmd.append("--synthetic")
         if self.wt_dataset.strip():
             cmd.extend(["--dataset", self.wt_dataset.strip()])
         if self.wt_dataset_file.strip():
             cmd.extend(["--dataset_file", self.wt_dataset_file.strip()])
-        if self.wt_tokenizer.strip():
-            cmd.extend(["--tokenizer", self.wt_tokenizer.strip()])
+        if tokenizer:
+            cmd.extend(["--tokenizer", tokenizer])
         self.bench_proc = subprocess.Popen(
             cmd,
             cwd=str(wt_dir),
@@ -1328,14 +1643,35 @@ class AppState:
             text=True,
         )
         self.last_log = self.bench_eta_text
+        self.write_wind_tunnel_results(WT_RUNNING)
 
     def stop_wind_tunnel_subprocess(self) -> None:
-        self.wt_status = "idle" if self.bench_proc is None else "idle"
-        if self.bench_proc is not None:
-            self.bench_proc.terminate()
-            self.bench_proc = None
-            self.bench_eta_text = ""
-            self.last_log = "风洞测试已手动中断。"
+        """Stop the run and record it as CANCELLED (never silently as 'idle')."""
+        proc = self.bench_proc
+        if proc is None:
+            if self.wt_status == WT_RUNNING:
+                self.wt_status = WT_CANCELLED
+                self.wt_finished_at = _now_iso()
+                self.write_wind_tunnel_results(WT_CANCELLED)
+            return
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001 - already gone / terminate raced with exit
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+        self.bench_proc = None
+        self.wt_status = WT_CANCELLED
+        self.wt_error = "cancelled by user"
+        self.wt_returncode = proc.returncode
+        self.wt_finished_at = _now_iso()
+        if self._wt_started_perf:
+            self.wt_duration_s = max(0.0, time.perf_counter() - self._wt_started_perf)
+        self.bench_eta_text = ""
+        self.last_log = "风洞测试已手动中断 (CANCELLED)."
+        self.write_wind_tunnel_results(WT_CANCELLED)
 
     @staticmethod
     def parse_mod_active_rate(text: str) -> float | None:
@@ -1345,8 +1681,6 @@ class AppState:
         ``state.mod_actual_rate``, so the ledger's ACTUAL cell could never leave
         "N/A".  Returns ``None`` when the run printed only ``N/A`` (no MoD wrapper).
         """
-        import re
-
         for raw in re.findall(r"mod_active_rate=([0-9]*\.?[0-9]+)", text or ""):
             try:
                 value = float(raw)
@@ -1357,9 +1691,6 @@ class AppState:
         return None
 
     def poll_wind_tunnel(self) -> bool:
-        import json
-        import time
-
         if self.bench_log_path is not None and self.bench_log_path.exists():
             lines = self.bench_log_path.read_text(encoding="utf-8").splitlines()
             self.proxy_steps.clear()
@@ -1369,7 +1700,11 @@ class AppState:
             for ln in lines:
                 if not ln.strip():
                     continue
-                rec = json.loads(ln)
+                try:
+                    rec = json.loads(ln)
+                except ValueError:
+                    # A partially flushed line: never take the UI down mid-run.
+                    continue
                 if rec.get("event") == "summary":
                     self.wt_result = rec
                     continue
@@ -1390,13 +1725,29 @@ class AppState:
             out = self.bench_proc.stdout.read() if self.bench_proc.stdout else ""
             raw_log = out.strip() or f"Wind tunnel finished (code {self.bench_proc.returncode})"
             # B9: capture the measured MoD activation rate so the ledger ACTUAL cell
-            # reflects the run (stays None/“N/A” when the model has no MoD wrapper).
+            # reflects the run (stays None/"N/A" when the model has no MoD wrapper).
             measured = self.parse_mod_active_rate(out)
             if measured is not None:
                 self.mod_actual_rate = measured
             self.last_log = raw_log if raw_log.startswith("[Smoke Test]") else f"[Smoke Test] {raw_log}"
-            self.wt_status = "completed" if (self.bench_proc.returncode or 0) == 0 else "failed"
+            returncode = int(self.bench_proc.returncode or 0)
+            self.wt_returncode = returncode
+            self.wt_finished_at = _now_iso()
+            if self._wt_started_perf:
+                self.wt_duration_s = max(0.0, time.perf_counter() - self._wt_started_perf)
+            if returncode == 0 and self.wt_result is not None:
+                self.wt_status = WT_COMPLETED
+                self.wt_error = None
+            elif returncode == 0:
+                self.wt_status = WT_FAILED
+                self.wt_error = "bench.py exited 0 but wrote no summary record"
+            else:
+                self.wt_status = WT_FAILED
+                self.wt_error = wind_tunnel_failure_message(out) or (
+                    f"bench.py exited with code {returncode}"
+                )
             self.bench_proc = None
             self.bench_eta_text = ""
+            self.write_wind_tunnel_results()
             return True
         return False

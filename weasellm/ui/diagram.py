@@ -17,6 +17,7 @@ from typing import Callable, Iterable
 import dearpygui.dearpygui as dpg
 
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
+from weasellm.registry.nodes import derive_model_semantics
 from weasellm.schema import GlobalConfig, NodeDef, SymbolicDim, TensorShape
 from weasellm.ui.i18n import is_en, t
 from weasellm.ui.state import AppState
@@ -46,6 +47,31 @@ SELECTED_BORDER: tuple[int, int, int, int] = (255, 209, 102, 255)
 
 #: Monotonic counter for globally unique DearPyGui tags (drawlists, handler registries).
 _TAG_SEQ = itertools.count(1)
+
+
+def _head_node_ids(blueprint) -> frozenset[str]:
+    """Output-projection node ids, resolved through canonical roles (never names).
+
+    The renderer draws an extra wire / tensor pill after the output head.  Asking the
+    semantics layer keeps that behaviour for a renamed head (``lm_head`` -> ``zz2``);
+    a blueprint the semantics layer cannot resolve falls back to the structural
+    ``Linear`` test used below.
+    """
+    try:
+        return frozenset(derive_model_semantics(blueprint).head)
+    except Exception:  # noqa: BLE001 - unresolved/partial blueprint: stay renderable
+        return frozenset()
+
+
+def _embedding_node_id(blueprint) -> str:
+    """Node id of the output embedding, resolved through canonical roles (never names)."""
+    try:
+        semantics = derive_model_semantics(blueprint)
+        if semantics.embedding:
+            return semantics.embedding[0]
+    except Exception:  # noqa: BLE001 - unresolved/partial blueprint: stay renderable
+        pass
+    return next((node.id for node in blueprint.graph.nodes if node.type == "TokenEmbedding"), "")
 
 
 def _unique_tag(prefix: str) -> str:
@@ -998,6 +1024,7 @@ def _topology_design_rects(state: AppState, layout_w: float) -> dict[str, Rect]:
     flow_nodes = [
         n for n in ordered if not (n.type == "MTP" and float(n.params.get("weight", 0.0)) <= 0.0)
     ]
+    head_ids = _head_node_ids(bp)
     cx = layout_w / 2.0
     box_w = 340.0
     box_h = 28.0
@@ -1031,8 +1058,8 @@ def _topology_design_rects(state: AppState, layout_w: float) -> dict[str, Rect]:
         else:
             y += box_h
         # Outgoing wire + tensor-shape pill: every stage but the last reserves a gap;
-        # the last node also gets one when it is the explicitly drawn LM head.
-        if idx < len(flow_nodes) - 1 or node.id == "lm_head" or node.type == "Linear":
+        # the last node also gets one when it is the output head (resolved by role).
+        if idx < len(flow_nodes) - 1 or node.id in head_ids or node.type == "Linear":
             y += arrow_gap
     return rects
 
@@ -1104,6 +1131,7 @@ def _render_topological_flow(
         n for n in ordered_nodes
         if not (n.type == "MTP" and float(n.params.get("weight", 0.0)) <= 0.0)
     ]
+    head_ids = _head_node_ids(bp)
 
     out_shapes = _node_out_shapes(state)
     parent_w, parent_h = _parent_extent(parent_tag)
@@ -1561,7 +1589,7 @@ def _render_topological_flow(
                 if shp:
                     _draw_shape_pill(cx + int(12 * zoom), y + arrow_gap // 2, shp, max(9, fs_sm - 1))
                 y += arrow_gap
-            elif n.id == "lm_head" or n.type == "Linear":
+            elif n.id in head_ids or n.type == "Linear":
                 _draw_arrow((cx, y + arrow_gap - 2), (cx, y + 2), color=arrow_color, thickness=2, size=5)
                 shp = out_shapes.get(n.id, "[B, S, V]") or "[B, S, V]"
                 _draw_shape_pill(cx + int(12 * zoom), y + arrow_gap // 2, shp, max(9, fs_sm - 1))
@@ -1676,6 +1704,7 @@ def render_2d_diagram(
         return
 
     out_shapes = _node_out_shapes(state)
+    embedding_id = _embedding_node_id(state.blueprint)
 
     gc = state.blueprint.global_config
     n_layers = max(1, gc.n_layers)
@@ -1790,7 +1819,7 @@ def render_2d_diagram(
         emb_fill, emb_bord = ((32, 34, 20, 255), border_subtle) if is_amber else ((66, 134, 202, 235), (132, 192, 248, 255))
         _draw_centered_box(cx - box_w // 2, y, box_w, box_h, emb_lbl, emb_fill, emb_bord, fs)
         _draw_arrow((cx, y + box_h + gap - 2), (cx, y + box_h + 2), color=arrow_color, thickness=2, size=5)
-        emb_shp = out_shapes.get("embed", "")
+        emb_shp = out_shapes.get(embedding_id, "") if embedding_id else ""
         if emb_shp:
             _draw_shape_pill(cx + int(12 * zoom), y + box_h + gap // 2, emb_shp, max(9, fs_sm - 1))
         y += box_h + gap

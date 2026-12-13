@@ -53,7 +53,21 @@ from weasellm.ui.i18n import is_en, set_lang, t
 from weasellm.ui.history import PreviewUndoRedoStack
 from weasellm.ui.inspector import render_inspector_panel
 from weasellm.ui.ledger import render_ledger_panel
-from weasellm.ui.state import AppState, blueprint_hash, split_l3_key
+from weasellm.ui.state import (
+    AppState,
+    WT_COMPARE_LABELS,
+    WT_COMPARE_MODES,
+    WT_CANCELLED,
+    WT_COMPLETED,
+    WT_DEVICE_CHOICES,
+    WT_DTYPE_CHOICES,
+    WT_FAILED,
+    WT_IDLE,
+    blueprint_hash,
+    normalize_wt_status,
+    split_l3_key,
+    wind_tunnel_compare_label,
+)
 from weasellm.ui.viewport import (
     CAMERA_MAX_ZOOM,
     CANVAS_PADDING,
@@ -627,6 +641,43 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                                         default_value=state.wt_synthetic,
                                         callback=lambda _s, a: setattr(state, "wt_synthetic", bool(a)),
                                     )
+                                    dpg.add_combo(
+                                        label="Device",
+                                        tag="wt_device_combo",
+                                        items=list(WT_DEVICE_CHOICES),
+                                        default_value=state.wt_device,
+                                        width=150,
+                                        callback=lambda _s, a: setattr(state, "wt_device", str(a)),
+                                    )
+                                    dpg.add_combo(
+                                        label="Dtype",
+                                        tag="wt_dtype_combo",
+                                        items=list(WT_DTYPE_CHOICES),
+                                        default_value=state.wt_dtype,
+                                        width=150,
+                                        callback=lambda _s, a: setattr(state, "wt_dtype", str(a)),
+                                    )
+                                    dpg.add_combo(
+                                        label="Comparison",
+                                        tag="wt_compare_combo",
+                                        items=[WT_COMPARE_LABELS[mode] for mode in WT_COMPARE_MODES],
+                                        default_value=WT_COMPARE_LABELS.get(state.wt_compare_mode, WT_COMPARE_LABELS["body"]),
+                                        width=190,
+                                        callback=lambda _s, a: setattr(
+                                            state,
+                                            "wt_compare_mode",
+                                            next(
+                                                (mode for mode, label in WT_COMPARE_LABELS.items() if label == str(a)),
+                                                "body",
+                                            ),
+                                        ),
+                                    )
+                                    dpg.add_checkbox(
+                                        label="Equal token budget",
+                                        tag="wt_equal_tokens",
+                                        default_value=state.wt_equal_tokens,
+                                        callback=lambda _s, a: setattr(state, "wt_equal_tokens", bool(a)),
+                                    )
                                     dpg.add_input_text(
                                         label="Dataset",
                                         default_value=state.wt_dataset,
@@ -639,6 +690,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                                     )
                                     dpg.add_input_text(
                                         label="Tokenizer",
+                                        tag="wt_tokenizer_input",
                                         default_value=state.wt_tokenizer,
                                         callback=lambda _s, a: setattr(state, "wt_tokenizer", str(a)),
                                     )
@@ -661,8 +713,24 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                                         default_value=state.wt_seeds,
                                         callback=lambda _s, a: setattr(state, "wt_seeds", str(a)),
                                     )
+                                    with dpg.group(horizontal=True):
+                                        dpg.add_button(
+                                            label="Stop 停止",
+                                            tag="btn_wt_stop",
+                                            enabled=False,
+                                            callback=lambda: _stop_wind_tunnel(),
+                                        )
+                                        dpg.add_text(
+                                            "sets status CANCELLED",
+                                            color=(120, 130, 110),
+                                        )
                                 with dpg.group(tag="wt_results_group"):
                                     pass
+                                with dpg.collapsing_header(
+                                    label="[05] PROXY FIDELITY", tag="wt_fidelity_header", default_open=True
+                                ):
+                                    with dpg.group(tag="wt_fidelity_group"):
+                                        pass
                                 with dpg.plot(label=t("panel.plot"), tag="wt_plot", height=-1, width=-1):
                                     dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast, outside=True)
                                     dpg.add_plot_axis(dpg.mvXAxis, label="", tag="wt_x_axis")
@@ -1456,15 +1524,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             return
         dpg.delete_item("wt_results_group", children_only=True)
         tokens = get_tokens()
-        status = getattr(state, "wt_status", "idle")
-        status_text = {
-            "idle": "IDLE",
-            "live": "LIVE",
-            "completed": "COMPLETED",
-            "failed": "FAILED",
-        }.get(status, status.upper())
-        status_color = tokens["success"] if status == "completed" else (
-            tokens["error"] if status == "failed" else tokens["accent"]
+        status = normalize_wt_status(getattr(state, "wt_status", WT_IDLE))
+        status_text = status
+        status_color = tokens["success"] if status == WT_COMPLETED else (
+            tokens["error"] if status in (WT_FAILED, WT_CANCELLED) else tokens["accent"]
         )
         result = state.wt_result or {}
         with dpg.group(horizontal=True, parent="wt_results_group"):
@@ -1478,13 +1541,52 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         models = {m.get("model"): m for m in result.get("models", [])}
         proxy = models.get("Proxy", {})
         base = models.get("LlamaBaseline", {})
-        device = str(result.get("device") or "N/A")
-        dtype = str(result.get("dtype") or "N/A")
+        execution = result.get("execution") or {}
+        device = str(execution.get("device") or result.get("device") or "N/A")
+        dtype = str(execution.get("dtype") or result.get("dtype") or "N/A")
         peak = float(proxy.get("peak_vram_mb") or 0.0)
         vram_text = f"{peak:.0f} MB" if peak > 0 else ("n/a (CPU run)" if result else "N/A")
         dpg.add_text(
             f"DEVICE: {device}  |  DTYPE: {dtype}  |  PEAK VRAM: {vram_text}",
             parent="wt_results_group", color=tokens["text_secondary"],
+        )
+        # Honest execution report: what the run really executed, never what was asked.
+        if execution:
+            autocast_on = bool(execution.get("autocast"))
+            scaler_on = bool(execution.get("grad_scaler"))
+            auto_dtype = execution.get("autocast_dtype") or "-"
+            cap = execution.get("capability") or "n/a"
+            dpg.add_text(
+                f"AUTOCAST: {'on' if autocast_on else 'off'} ({auto_dtype})  |  "
+                f"GRAD SCALER: {'on' if scaler_on else 'off'}  |  CAPABILITY: {cap}",
+                parent="wt_results_group", color=tokens["border_l1_ctrl"],
+            )
+            fallback = execution.get("fallback_reason")
+            if fallback:
+                dpg.add_text(
+                    f"DTYPE FALLBACK: {fallback}",
+                    parent="wt_results_group", color=tokens["error"], wrap=380,
+                )
+            for note in execution.get("notes") or []:
+                dpg.add_text(f"NOTE: {note}", parent="wt_results_group",
+                             color=tokens["error"], wrap=380)
+        else:
+            dpg.add_text(
+                "AUTOCAST: not reported by this (older) run  |  GRAD SCALER: not reported",
+                parent="wt_results_group", color=tokens["border_l1_ctrl"],
+            )
+        compare_mode = result.get("compare_mode") or state.wt_compare_mode
+        compare_label = result.get("compare_label") or wind_tunnel_compare_label(compare_mode)
+        equal_tokens = result.get("equal_tokens", state.wt_equal_tokens)
+        tokens_n = (
+            f"{int(proxy['effective_tokens']):,}"
+            if proxy.get("effective_tokens") is not None
+            else "N/A"
+        )
+        tokens_text = f"equal ({tokens_n} each)" if equal_tokens else f"unequal (proxy {tokens_n})"
+        dpg.add_text(
+            f"COMPARE: {compare_label}  |  TOKENS: {tokens_text}",
+            parent="wt_results_group", color=tokens["accent"] if result else tokens["border_l1_ctrl"],
         )
 
         def _fmt(value, spec: str, fallback: str = "N/A") -> str:
@@ -1503,6 +1605,14 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             except (TypeError, ValueError):
                 return "N/A"
 
+        def _kind(value, kind) -> str:
+            """Three-state stat label: exact / estimated / unknown -- never a silent 0."""
+            if value is None or str(kind) == "unknown":
+                return "unknown"
+            if str(kind) == "estimated":
+                return "estimated"
+            return "exact"
+
         cards = [
             ("VAL LOSS",
              _fmt(proxy.get("val_loss"), ".4f"),
@@ -1512,12 +1622,15 @@ def build_ui(state: AppState) -> dict[str, int | str]:
              f"baseline {_fmt(base.get('val_ppl'), '.2f')}" if base else ""),
             ("THROUGHPUT",
              (f"{_fmt_int(proxy.get('tokens_per_sec'))} tok/s") if proxy else "N/A", ""),
-            ("EFFECTIVE TOKENS", _fmt_int(proxy.get("effective_tokens")), ""),
+            ("EFFECTIVE TOKENS", _fmt_int(proxy.get("effective_tokens")),
+             _kind(proxy.get("effective_tokens"), "exact")),
             ("BODY PARAMS",
              (f"{float(proxy.get('body_params')) / 1e6:.2f} M" if proxy.get("body_params") else "N/A"),
-             ""),
+             _kind(proxy.get("body_params"), proxy.get("body_params_kind", "exact"))),
             ("FLOPs / TOKEN", _fmt_int(proxy.get("flops_per_token")),
-             f"baseline {_fmt_int(base.get('flops_per_token'))}" if base.get("flops_per_token") else ""),
+             f"{_kind(proxy.get('flops_per_token'), proxy.get('flops_per_token_kind', 'unknown'))}"
+             + (f" | baseline {_fmt_int(base.get('flops_per_token'))}"
+                if base.get("flops_per_token") else "")),
             ("ELAPSED", (f"{_fmt(proxy.get('elapsed_s'), '.2f')} s") if proxy else "N/A", ""),
             ("VOCAB", _fmt_int(result.get("vocab_size")), ""),
         ]
@@ -1541,17 +1654,56 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                         with dpg.table_cell():
                             _card(label, value, sub)
 
+        if status == WT_FAILED:
+            dpg.add_text(
+                f"FAILED: {state.wt_error or 'see the System Log for the first bad tensor'}",
+                parent="wt_results_group", color=tokens["error"], wrap=380,
+            )
+        elif status == WT_CANCELLED:
+            dpg.add_text(
+                "CANCELLED: 本次运行已被手动停止。" if not is_en() else "CANCELLED: run stopped by the user.",
+                parent="wt_results_group", color=tokens["error"], wrap=380,
+            )
         if result.get("mode") == "synthetic":
             dpg.add_text(
                 "随机语料测试，仅用于运行正确性检查，不用于架构能力排名。"
                 if not is_en() else "Synthetic run: execution check only, not a capability ranking.",
                 parent="wt_results_group", color=tokens["error"], wrap=380,
             )
-        elif not result:
+        elif not result and status == WT_IDLE:
             dpg.add_text(
                 "运行风洞后这里会填入本次实验的实测数据。"
                 if not is_en() else "Run the Wind Tunnel to fill these cards with measured values.",
                 parent="wt_results_group", color=tokens["border_l1_ctrl"], wrap=380,
+            )
+
+    def _render_wt_fidelity() -> None:
+        """[05] PROXY FIDELITY: original vs proxy, each row PRESERVED or before → after."""
+        if not dpg.does_item_exist("wt_fidelity_group"):
+            return
+        dpg.delete_item("wt_fidelity_group", children_only=True)
+        tokens = get_tokens()
+        try:
+            report = state.proxy_fidelity_report()
+        except Exception as exc:  # noqa: BLE001 - the panel must never take the UI down
+            dpg.add_text(f"fidelity report unavailable: {exc}", parent="wt_fidelity_group",
+                         color=tokens["error"], wrap=380)
+            return
+        for row in report.get("rows", []):
+            preserved = row.get("status") == "PRESERVED"
+            with dpg.group(horizontal=True, parent="wt_fidelity_group"):
+                dpg.add_text(f"{row.get('label', '')}:", color=tokens["text_secondary"])
+                dpg.add_text(
+                    "PRESERVED" if preserved else row.get("display", ""),
+                    color=tokens["success"] if preserved else tokens["accent"],
+                )
+        for notice in report.get("notices", []):
+            dpg.add_text(f"NOTICE: {notice}", parent="wt_fidelity_group",
+                         color=tokens["error"], wrap=380)
+        if not report.get("notices"):
+            dpg.add_text(
+                "Proxy is structurally faithful on these axes.",
+                parent="wt_fidelity_group", color=tokens["border_l1_ctrl"], wrap=380,
             )
 
     def _ensure_diagram_context_menu() -> None:
@@ -1848,9 +2000,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     "plot_header_slot",
                     "[03]",
                     "WIND TUNNEL" if is_en() else "风洞实验",
-                    {"idle": "IDLE", "live": "LIVE", "completed": "COMPLETED", "failed": "FAILED"}.get(
-                        getattr(state, "wt_status", "idle"), "IDLE"
-                    ),
+                    normalize_wt_status(getattr(state, "wt_status", WT_IDLE)),
                     width=_hdr_w,
                 )
             else:
@@ -1895,6 +2045,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.bind_item_theme("wt_base_series", get_plot_series_theme(primary=False))
         _refresh_right_headers()
         _render_wt_results()
+        _render_wt_fidelity()
+        if dpg.does_item_exist("btn_wt_stop"):
+            dpg.configure_item("btn_wt_stop", enabled=state.bench_proc is not None)
         if dpg.does_item_exist("btn_wind_tunnel"):
             dpg.bind_item_theme(
                 "btn_wind_tunnel",
@@ -3464,6 +3617,16 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         state.last_log = f"[导出] {state.last_log}\n目录: {target}"
         dpg.set_value("log_text", state.last_log)
 
+    def _stop_wind_tunnel() -> None:
+        """Stop the running Wind Tunnel and record the run as CANCELLED."""
+        state.stop_wind_tunnel_subprocess()
+        if dpg.does_item_exist("btn_wind_tunnel"):
+            dpg.configure_item("btn_wind_tunnel", label=t("action.wind_tunnel"))
+            dpg.bind_item_theme("btn_wind_tunnel", get_primary_button_theme())
+        if dpg.does_item_exist("log_text"):
+            dpg.set_value("log_text", state.last_log)
+        _refresh_all()
+
     def _toggle_wind_tunnel() -> None:
         _backend = detect_compute_backend()
         if not _backend.wind_tunnel_available:
@@ -3474,9 +3637,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.set_value("log_text", state.last_log)
             return
         if state.bench_proc is not None:
-            state.stop_wind_tunnel_subprocess()
-            dpg.configure_item("btn_wind_tunnel", label=t("action.wind_tunnel"))
-            dpg.bind_item_theme("btn_wind_tunnel", get_primary_button_theme())
+            _stop_wind_tunnel()
         else:
             try:
                 state.start_wind_tunnel_subprocess(_export_target())
