@@ -1,0 +1,421 @@
+"""RC1 dogfood fixes: B2, B4, B5, B6, B7, B8, B9.
+
+These tests sit next to the GUI dogfood driver (``scripts/gui_dogfood.py``) and
+cover the *logic* of every dogfood finding that was fixed on this branch.  The
+GUI-layer tests use the same seam the driver uses: the real ``build_ui(state)``
+widgets and their own callbacks (dispatched through ``dpg.run_callbacks``); node
+selection is injected because DearPyGui 2.3 has no ``set_selected_nodes``.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import json
+import math
+import sys
+import time
+from pathlib import Path
+
+import dearpygui.dearpygui as dpg
+import pytest
+import torch
+
+from weasellm.compiler.proxy_scale import build_proxy_blueprint
+from weasellm.main import export_blueprint
+from weasellm.presets.llama import build_llama_preset
+from weasellm.schema import EdgeDef
+from weasellm.ui import app as app_module
+from weasellm.ui import inspector as inspector_module
+from weasellm.ui.app import build_ui
+from weasellm.ui.i18n import t
+from weasellm.ui.ledger import _measured_activation_rate
+from weasellm.ui.state import AppState
+
+TEXT = "mvAppItemType::mvText"
+BUTTON = "mvAppItemType::mvButton"
+MENU_ITEM = "mvAppItemType::mvMenuItem"
+INPUT_INT = "mvAppItemType::mvInputInt"
+COMBO = "mvAppItemType::mvCombo"
+
+
+# ---------------------------------------------------------------------------
+# DearPyGui helpers (the same introspection the dogfood driver uses)
+# ---------------------------------------------------------------------------
+@pytest.fixture()
+def ui():
+    """A real (headless) studio UI plus its state."""
+    dpg.create_context()
+    try:
+        state = AppState()
+        tags = build_ui(state)
+        yield state, tags
+    finally:
+        dpg.destroy_context()
+
+
+def _cfg(item) -> dict:
+    try:
+        return dpg.get_item_configuration(item) or {}
+    except Exception:  # noqa: BLE001 - item gone mid-walk
+        return {}
+
+
+def _kind(item) -> str:
+    try:
+        return dpg.get_item_type(item) or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _walk(root):
+    yield root
+    for kids in (dpg.get_item_children(root) or {}).values():
+        for kid in kids or []:
+            yield from _walk(kid)
+
+
+def _find(parent, label: str, kinds: tuple[str, ...] | None = None):
+    for item in _walk(parent):
+        if item == parent:
+            continue
+        if kinds is not None and _kind(item) not in kinds:
+            continue
+        if str(_cfg(item).get("label") or "") == label:
+            return item
+    return None
+
+
+def _fire(item, app_data=None) -> None:
+    cfg = _cfg(item)
+    cb = cfg.get("callback")
+    assert cb is not None, f"item {item!r} has no callback"
+    dpg.run_callbacks([(cb, item, app_data, cfg.get("user_data"))])
+
+
+@contextlib.contextmanager
+def _select_node(tags, node_id: str):
+    """Inject "this node is selected" (no DPG setter exists) and refresh the UI."""
+    old_app = app_module.get_selected_node_ids
+    old_insp = inspector_module.get_selected_node_ids
+    app_module.get_selected_node_ids = lambda: [node_id]
+    inspector_module.get_selected_node_ids = lambda: [node_id]
+    try:
+        tags["refresh_all"]()
+        yield
+    finally:
+        app_module.get_selected_node_ids = old_app
+        inspector_module.get_selected_node_ids = old_insp
+
+
+def _node_section_widget(key: str):
+    """Inspector widget for a *selected node* param (skipping GlobalConfig widgets)."""
+    items = list(_walk("inspector_container"))
+    start = 0
+    for idx, item in enumerate(items):
+        if _kind(item) != TEXT:
+            continue
+        value = ""
+        with contextlib.suppress(Exception):
+            value = str(dpg.get_value(item))
+        if "选中节点参数" in value or "Selected node" in value:
+            start = idx
+            break
+    for item in items[start:]:
+        cfg = _cfg(item)
+        if cfg.get("user_data") == key and str(cfg.get("label") or "") == key:
+            return item
+    return None
+
+
+# ---------------------------------------------------------------------------
+# B2 - a blank project can create a block subgraph and grow into a model
+# ---------------------------------------------------------------------------
+def test_b2_blank_to_block_subgraph_to_repeat_to_export(ui, tmp_path: Path) -> None:
+    state, tags = ui
+    _fire(_find("menu_file", t("file.new"), kinds=(MENU_ITEM,)))
+    tags["refresh_all"]()
+    assert state.blueprint.graph.nodes == []
+    assert state.blueprint.subgraphs == {}
+
+    # Edit -> New Block Subgraph (the new GUI action).
+    _fire(_find("menu_edit", t("edit.new_block"), kinds=(MENU_ITEM,)))
+    tags["refresh_all"]()
+    assert list(state.blueprint.subgraphs) == ["block_1"]
+    block = state.blueprint.subgraphs["block_1"]
+    assert [n.type for n in block.nodes] == ["RMSNorm", "Attention", "Add", "RMSNorm", "SwiGLU", "Add"]
+    assert block.inputs == ["x"] and block.outputs == ["out"]
+    assert len(block.edges) == 9
+
+    # The same action is a toolbar button next to the L0 edit-mode toggle.
+    assert _find("graph_tabs_bar", t("edit.new_block"), kinds=(BUTTON,)) is not None
+
+    # Adding a Repeat auto-creates a valid block when its target is missing.
+    _fire(_find("add_node_menu", "Repeat", kinds=(MENU_ITEM,)))
+    tags["refresh_all"]()
+    repeat = next(n for n in state.blueprint.graph.nodes if n.type == "Repeat")
+    assert repeat.params["subgraph"] in state.blueprint.subgraphs
+    auto_block = state.blueprint.subgraphs[str(repeat.params["subgraph"])]
+    assert [n.type for n in auto_block.nodes] == ["RMSNorm", "Attention", "Add", "RMSNorm", "SwiGLU", "Add"]
+
+    # The Repeat inspector offers a chooser that lists every registered subgraph.
+    with _select_node(tags, repeat.id):
+        combo = _node_section_widget("subgraph")
+        assert combo is not None and _kind(combo) == COMBO
+        items = [str(i) for i in (_cfg(combo).get("items") or [])]
+        assert set(state.blueprint.subgraphs) <= set(items)
+        dpg.set_value(combo, "block_1")
+        _fire(combo, "block_1")
+    tags["refresh_all"]()
+    assert repeat.params["subgraph"] == "block_1"
+
+    # Build the minimal root chain (state helper; the dogfood driver drags the
+    # node-editor's own link callback for the same edges).
+    for node_type in ("TokenEmbedding", "RMSNorm", "Linear"):
+        _fire(_find("add_node_menu", node_type, kinds=(MENU_ITEM,)))
+        tags["refresh_all"]()
+    by_type = {n.type: n.id for n in state.blueprint.graph.nodes}
+    emb, norm, head = by_type["TokenEmbedding"], by_type["RMSNorm"], by_type["Linear"]
+    head_node = next(n for n in state.blueprint.graph.nodes if n.id == head)
+    head_node.params["out_dim"] = "$vocab_size"
+    for src, dst in [
+        ("in:ids", f"{emb}:ids"),
+        (f"{emb}:out", f"{repeat.id}:x"),
+        (f"{repeat.id}:out", f"{norm}:x"),
+        (f"{norm}:out", f"{head}:x"),
+        (f"{head}:out", "out:logits"),
+    ]:
+        assert state.add_edge(src, dst) is not None
+    assert not any(d.level == "error" for d in state.inf_full.diagnostics), state.inf_full.diagnostics
+
+    # Export the GUI-built project and run it (small config keeps this fast).
+    gc = state.blueprint.global_config
+    gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 64, 32, 4, 2
+    gc.n_layers, gc.max_seq_len = 2, 32
+    state.recompute()
+    assert not any(d.level == "error" for d in state.inf_full.diagnostics), state.inf_full.diagnostics
+    export_blueprint(state.blueprint, tmp_path / "blank_export")
+    model = _load_model(tmp_path / "blank_export" / "full_model" / "model.py")
+    logits = model(torch.randint(0, gc.vocab_size, (2, 8)))
+    assert tuple(logits.shape) == (2, 8, gc.vocab_size)
+
+
+# ---------------------------------------------------------------------------
+# B4 - a second producer on one input port is refused and flagged on load
+# ---------------------------------------------------------------------------
+def test_b4_duplicate_input_link_rejected_and_linted(tmp_path: Path) -> None:
+    state = AppState()
+    state.dive_into("L1", "llama_block")
+    block = state.blueprint.subgraphs["llama_block"]
+    edges_before = [(e.source, e.target) for e in block.edges]
+
+    eid = state.add_edge("norm2:out", "res2:b")  # res2:b already fed by ffn:out
+    assert eid is None, "a second producer must be rejected"
+    assert [(e.source, e.target) for e in block.edges] == edges_before
+    assert "res2:b" in state.last_log and "ffn:out" in state.last_log
+
+    # An old *saved* project with the duplicate is flagged instead of re-interpreted.
+    legacy = state.blueprint.model_copy(deep=True)
+    legacy.subgraphs["llama_block"].edges.append(
+        EdgeDef(id="legacy_dup", **{"from": "norm2:out", "to": "res2:b"})
+    )
+    loom = tmp_path / "legacy_duplicate.loom"
+    loom.write_text(legacy.model_dump_json(by_alias=True), encoding="utf-8")
+    loaded = AppState()
+    loaded.load_loom(loom)
+
+    errors = [d.message for d in loaded.inf_full.diagnostics if d.level == "error"]
+    assert any("res2:b" in msg and "ffn:out" in msg and "norm2:out" in msg for msg in errors), errors
+    # The project itself is preserved (flagged, not silently rewritten).
+    assert any(
+        e.source == "norm2:out" and e.target == "res2:b"
+        for e in loaded.blueprint.subgraphs["llama_block"].edges
+    )
+
+
+# ---------------------------------------------------------------------------
+# B5 - the shipped blank-project label is the canonical one
+# ---------------------------------------------------------------------------
+def test_b5_blank_project_label_is_shipped_wording() -> None:
+    assert t("file.new") == "新建空白模型"
+    assert "工程" not in t("file.new")
+
+
+# ---------------------------------------------------------------------------
+# B6 - head counts are int widgets at L1 and read-only at L2
+# ---------------------------------------------------------------------------
+def test_b6_head_widgets_are_ints_and_l2_shows_them(ui) -> None:
+    state, tags = ui
+    state.dive_into("L1", "llama_block")
+    with _select_node(tags, "attn"):
+        heads = _node_section_widget("n_heads")
+        kv_heads = _node_section_widget("n_kv_heads")
+        assert heads is not None and kv_heads is not None
+        assert _kind(heads) == INPUT_INT and _kind(kv_heads) == INPUT_INT
+        heads_cfg, kv_cfg = _cfg(heads), _cfg(kv_heads)
+        assert float(heads_cfg["min_value"]) >= 1.0
+        assert float(kv_cfg["max_value"]) >= 1.0
+        dpg.set_value(heads, 8)
+        _fire(heads, 8)
+        dpg.set_value(kv_heads, 4)
+        _fire(kv_heads, 4)
+
+    attn = next(n for n in state.blueprint.subgraphs["llama_block"].nodes if n.id == "attn")
+    assert attn.params["n_heads"] == 8 and isinstance(attn.params["n_heads"], int)
+    assert attn.params["n_kv_heads"] == 4 and isinstance(attn.params["n_kv_heads"], int)
+    assert not any(d.level == "error" for d in state.inf_full.diagnostics)
+
+    # Clamping: n_kv_heads can never exceed n_heads.
+    with _select_node(tags, "attn"):
+        kv_heads = _node_section_widget("n_kv_heads")
+        dpg.set_value(kv_heads, 99)
+        _fire(kv_heads, 99)
+    assert attn.params["n_kv_heads"] == 8
+
+    # L2 Attention panel exposes both head counts read-only.
+    state.dive_into("L2", "attn")
+    tags["refresh_all"]()
+    texts = [str(dpg.get_value(i)) for i in _walk("canvas_container") if _kind(i) == TEXT]
+    assert any("n_heads = 8" in txt and "n_kv_heads = 8" in txt for txt in texts), texts
+
+
+# ---------------------------------------------------------------------------
+# B7 - per-run validation metrics reach the JSONL (never fabricated)
+# ---------------------------------------------------------------------------
+def _load_bench_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    export_blueprint(build_proxy_blueprint(build_llama_preset()), tmp_path / "bundle")
+    wind_tunnel = tmp_path / "bundle" / "wind_tunnel"
+    monkeypatch.syspath_prepend(str(wind_tunnel))
+    spec = importlib.util.spec_from_file_location("rc1_bench", wind_tunnel / "bench.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    baseline = json.loads((wind_tunnel / "baseline_spec.json").read_text(encoding="utf-8"))
+    return mod, int(baseline["vocab_size"])
+
+
+def test_b7_jsonl_writes_val_metrics_only_when_measured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bench, vocab = _load_bench_module(tmp_path, monkeypatch)
+    train_batches, val_batches = bench._build_batches(
+        vocab_size=vocab, batch_size=2, seq_len=16, seed=42, total_steps=2, val_steps=2, synthetic=True
+    )
+    log = tmp_path / "bench_log.jsonl"
+    bench._set_seed(42)
+    res = bench.train_one_run(
+        "Proxy", bench.WeaselLMModel(), 42, train_batches, val_batches, 3e-4, torch.device("cpu"), log
+    )
+    records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert records[-1].get("final") is True
+    assert records[-1]["val_loss"] == pytest.approx(res["val_loss"])
+    assert records[-1]["val_ppl"] == pytest.approx(res["val_ppl"])
+    assert records[-1]["val_ppl"] == pytest.approx(math.exp(min(20.0, records[-1]["val_loss"])))
+
+    # A run without a validation batch must not fabricate val fields.
+    log_no_val = tmp_path / "bench_log_no_val.jsonl"
+    bench._set_seed(7)
+    bench.train_one_run(
+        "Proxy", bench.WeaselLMModel(), 7, train_batches, [], 3e-4, torch.device("cpu"), log_no_val
+    )
+    no_val = [json.loads(line) for line in log_no_val.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert no_val and not any("val_loss" in rec or "val_ppl" in rec for rec in no_val)
+
+
+# ---------------------------------------------------------------------------
+# B8 - node-level head overrides produce a self-consistent L3 graph
+# ---------------------------------------------------------------------------
+def test_b8_head_override_l3_conversion_runs_forward(tmp_path: Path) -> None:
+    state = AppState()
+    gc = state.blueprint.global_config
+    gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 64, 64, 8, 4
+    gc.n_layers, gc.max_seq_len = 1, 32
+    attn = next(n for n in state.blueprint.subgraphs["llama_block"].nodes if n.id == "attn")
+    attn.params["n_heads"] = 4
+    attn.params["n_kv_heads"] = 1
+    state.recompute()
+    assert state.attention_l3_error(attn) is None
+
+    key = state.materialize_l3_graph("llama_block", "attn")
+    graph = state.blueprint.l3_graphs[key]
+    k_proj = next(n for n in graph.nodes if n.id == "k_proj")
+    v_proj = next(n for n in graph.nodes if n.id == "v_proj")
+    sdpa = next(n for n in graph.nodes if n.id == "sdpa")
+    assert k_proj.params["out_dim"] == 16 and v_proj.params["out_dim"] == 16
+    assert sdpa.params["dim"] == 64
+    assert sdpa.params["n_heads"] == 4 and sdpa.params["n_kv_heads"] == 1
+
+    export_blueprint(state.blueprint, tmp_path / "override_export")
+    model = _load_model(tmp_path / "override_export" / "full_model" / "model.py").eval()
+    with torch.no_grad():
+        logits = model(torch.randint(0, gc.vocab_size, (2, 8)))
+    assert tuple(logits.shape) == (2, 8, gc.vocab_size)
+
+
+def test_b8_unsatisfiable_head_override_is_refused() -> None:
+    state = AppState()
+    gc = state.blueprint.global_config
+    gc.d_model, gc.n_heads, gc.n_kv_heads, gc.n_layers = 64, 8, 4, 1
+    attn = next(n for n in state.blueprint.subgraphs["llama_block"].nodes if n.id == "attn")
+    attn.params["n_heads"] = 3  # 64 is not divisible by 3
+    attn.params["n_kv_heads"] = 1
+    state.recompute()
+
+    blocker = state.l3_conversion_blocker("llama_block.attn")
+    assert blocker is not None and "不能被" in blocker
+    with pytest.raises(ValueError) as excinfo:
+        state.materialize_l3_graph("llama_block", "attn")
+    assert "不能被" in str(excinfo.value)
+    assert state.blueprint.l3_graphs == {}
+
+
+# ---------------------------------------------------------------------------
+# B9 - the measured MoD activation rate is wired into the state/ledger
+# ---------------------------------------------------------------------------
+class _FakeBenchProc:
+    """Stands in for the finished wind-tunnel Popen (stdout is what matters)."""
+
+    def __init__(self, output: str) -> None:
+        self.stdout = io.StringIO(output)
+        self.returncode = 0
+
+    def poll(self):
+        return self.returncode
+
+    def terminate(self) -> None:  # pragma: no cover - never used here
+        pass
+
+
+def test_b9_mod_rate_is_captured_and_ledger_updates(ui) -> None:
+    state, tags = ui
+    state.load_preset("photon_mod_loop")
+    state.mod_actual_rate = None
+    state.bench_proc = _FakeBenchProc(
+        "mod_routing_mode=ema_threshold mod_active_rate=0.5531\n"
+        "mod_routing_mode=N/A mod_active_rate=N/A\n"
+    )
+    state.bench_start_time = time.perf_counter()
+    state.bench_log_path = None
+    assert state.poll_wind_tunnel() is True
+    assert state.mod_actual_rate == pytest.approx(0.5531)
+    assert _measured_activation_rate(state) == pytest.approx(0.5531)
+
+    tags["refresh_all"]()
+    ledger_texts = [str(dpg.get_value(i)) for i in _walk("ledger_container") if _kind(i) == TEXT]
+    assert any("ACTUAL RATE = 55%" in text for text in ledger_texts), ledger_texts[-6:]
+    assert not any("ACTUAL RATE = N/A" in text for text in ledger_texts)
+
+    # A run with no MoD wrapper (only "N/A" printed) keeps the unmeasured state.
+    assert AppState.parse_mod_active_rate("mod_routing_mode=N/A mod_active_rate=N/A") is None
+    state.mod_actual_rate = None
+    tags["refresh_all"]()
+    ledger_texts = [str(dpg.get_value(i)) for i in _walk("ledger_container") if _kind(i) == TEXT]
+    assert any("N/A" in text for text in ledger_texts)
+
+
+def _load_model(model_py: Path):
+    spec = importlib.util.spec_from_file_location(f"rc1_model_{time.time_ns()}", model_py)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod.WeaselLMModel()

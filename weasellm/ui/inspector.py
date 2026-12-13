@@ -134,8 +134,73 @@ def render_inspector_panel(
             state.recompute()
             on_change()
 
+        def _head_count(key: str) -> int:
+            """Effective integer for ``n_heads`` / ``n_kv_heads`` (``$var`` -> config)."""
+            raw = sel_node.params.get(key, f"${key}")
+            if isinstance(raw, bool):
+                return max(1, int(getattr(gc, key)))
+            if isinstance(raw, int):
+                return max(1, raw)
+            if isinstance(raw, str) and raw.startswith("$"):
+                return max(1, int(getattr(gc, key)))
+            try:
+                return max(1, int(raw))
+            except (TypeError, ValueError):
+                return max(1, int(getattr(gc, key)))
+
+        def _set_heads(key: str, val) -> None:
+            """Write an int head count with GQA clamping (RC1 B6).
+
+            These used to be free-text ``mvInputText`` widgets, so ``"8"`` became a
+            string.  The int widget keeps them numeric and keeps ``n_kv_heads <=
+            n_heads`` (the linter requires ``n_heads % n_kv_heads == 0``).
+            """
+            value = max(1, int(val))
+            state.history.push(state.blueprint)
+            if key == "n_heads":
+                value = min(value, max(1, int(gc.d_model)))
+                sel_node.params["n_heads"] = value
+                if _head_count("n_kv_heads") > value:
+                    sel_node.params["n_kv_heads"] = value
+            else:
+                sel_node.params["n_kv_heads"] = max(1, min(value, _head_count("n_heads")))
+            state.recompute()
+            on_change()
+
         for k, v in list(sel_node.params.items()):
             if isinstance(v, (list, dict)) or k in ("init_code", "forward_code", "label"):
+                continue
+            if k in ("n_heads", "n_kv_heads") and not isinstance(v, bool):
+                # B6: proper int widget (with clamping) instead of free text.
+                max_heads = _head_count("n_heads") if k == "n_kv_heads" else max(1, int(gc.d_model))
+                dpg.add_input_int(
+                    label=k,
+                    default_value=_head_count(k),
+                    step=1,
+                    min_value=1,
+                    max_value=max_heads,
+                    min_clamped=True,
+                    max_clamped=True,
+                    user_data=k,
+                    parent=parent_tag,
+                    callback=lambda s, a, key: _set_heads(key, a),
+                )
+                continue
+            if k == "subgraph" and sel_node.type == "Repeat":
+                # B2: the Repeat target is chosen from the registered subgraphs (the
+                # "New Block Subgraph" action therefore shows up here immediately).
+                options = sorted(state.blueprint.subgraphs)
+                current = str(v)
+                if current and current not in options:
+                    options = [current, *options]
+                dpg.add_combo(
+                    label=k,
+                    items=options or [""],
+                    default_value=current or (options[0] if options else ""),
+                    user_data=k,
+                    parent=parent_tag,
+                    callback=lambda s, a, key: _set_node_param(key, str(a)),
+                )
                 continue
             if isinstance(v, bool):
                 dpg.add_checkbox(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, bool(a)))

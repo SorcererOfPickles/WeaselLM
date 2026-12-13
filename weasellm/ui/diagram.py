@@ -816,6 +816,12 @@ def _repeat_times(node: NodeDef, blueprint) -> int:
     return max(1, gc.n_layers if raw_t == "$n_layers" else int(raw_t))
 
 
+def _measured_rate_text(state: AppState) -> str:
+    """ACTUAL MoD rate for tooltips/chips: measured value, or ``N/A`` if never run."""
+    rate = getattr(state, "mod_actual_rate", None)
+    return f"{int(round(float(rate) * 100))}%" if rate is not None else "N/A"
+
+
 def _expanded_pass_list(times: int) -> list[int | None]:
     if times <= 4:
         return list(range(1, times + 1))
@@ -1269,13 +1275,13 @@ def _render_topological_flow(
                 _draw_text((rx + int(10 * zoom), y + int(6 * zoom)), hdr, size=fs_sm, color=cont_border)
 
                 if expand_loops:
-                    # Capacity (target) is a schedule parameter; the measured activation rate
-                    # only exists after a wind-tunnel run, so it is explicitly N/A here.
+                    # Capacity (target) is a schedule parameter; the ACTUAL rate comes
+                    # from a wind-tunnel run and stays "N/A" until one has measured it.
                     if mod_cap < 1.0:
                         rate_note = (
-                            f"MoD TARGET {int(round(mod_cap * 100))}% · ACTUAL N/A"
+                            f"MoD TARGET {int(round(mod_cap * 100))}% · ACTUAL {_measured_rate_text(state)}"
                             if en
-                            else f"MoD 目标 {int(round(mod_cap * 100))}% · 实测 N/A"
+                            else f"MoD 目标 {int(round(mod_cap * 100))}% · 实测 {_measured_rate_text(state)}"
                         )
                         _draw_text(
                             (rx + cur_rep_w - int(196 * zoom), y + int(7 * zoom)),
@@ -1476,7 +1482,7 @@ def _render_topological_flow(
                         _draw_diamond(cx, d_cy, d_rx, d_ry, (48, 32, 18, 255), accent_color, f"MoD TARGET {int(round(mod_cap * 100))}%", fs_sm)
                         _draw_text(
                             (rx + int(10 * zoom), y + rh - int(15 * zoom)),
-                            f"TARGET {int(round(mod_cap * 100))}% · ACTUAL N/A" if en else f"目标 {int(round(mod_cap * 100))}% · 实测 N/A",
+                            f"TARGET {int(round(mod_cap * 100))}% · ACTUAL {_measured_rate_text(state)}" if en else f"目标 {int(round(mod_cap * 100))}% · 实测 {_measured_rate_text(state)}",
                             size=max(8, fs_sm - 3),
                             color=accent_color,
                         )
@@ -1606,9 +1612,9 @@ def _render_topological_flow(
             on = cap < 1.0
             on_off = ("开" if on else "关") if not is_en() else ("ON" if on else "OFF")
             lbl_mod = (
-                f"MoD TARGET {int(cap * 100)}% / ACTUAL N/A  [{on_off}]"
+                f"MoD TARGET {int(cap * 100)}% / ACTUAL {_measured_rate_text(state)}  [{on_off}]"
                 if is_en()
-                else f"MoD 目标 {int(cap * 100)}% / 实测 N/A  [{on_off}]"
+                else f"MoD 目标 {int(cap * 100)}% / 实测 {_measured_rate_text(state)}  [{on_off}]"
             )
             chips.append((lbl_mod, on, -11))
         if chips:
@@ -1988,9 +1994,9 @@ def render_2d_diagram(
             on = cap < 1.0
             on_off = ("开" if on else "关") if not is_en() else ("ON" if on else "OFF")
             lbl_mod = (
-                f"MoD TARGET {int(cap * 100)}% / ACTUAL N/A  [{on_off}]"
+                f"MoD TARGET {int(cap * 100)}% / ACTUAL {_measured_rate_text(state)}  [{on_off}]"
                 if is_en()
-                else f"MoD 目标 {int(cap * 100)}% / 实测 N/A  [{on_off}]"
+                else f"MoD 目标 {int(cap * 100)}% / 实测 {_measured_rate_text(state)}  [{on_off}]"
             )
             chips.append((lbl_mod, on, -11))
         if chips:
@@ -2089,6 +2095,20 @@ def render_module_internals(
         rope_display = "standard" if raw_rope in ("self", "standard") else "none"
         qk_norm = bool(node.params.get("qk_norm", False))
         attn_mode = str(node.params.get("attn_mode", "self"))
+
+        # B6: head counts are part of this panel, read-only (they are edited at L1
+        # with proper int widgets).  A symbolic "$n_heads" resolves to GlobalConfig.
+        def _effective_heads(raw: object, fallback: int) -> int:
+            if isinstance(raw, str) and raw.startswith("$"):
+                return max(1, int(fallback))
+            try:
+                return max(1, int(raw))  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                return max(1, int(fallback))
+
+        gc = state.blueprint.global_config
+        heads_eff = _effective_heads(node.params.get("n_heads", gc.n_heads), gc.n_heads)
+        kv_heads_eff = _effective_heads(node.params.get("n_kv_heads", gc.n_kv_heads), gc.n_kv_heads)
 
         # Visual horizontal ImDrawList flowchart for Level 2 (horizontally centered)
         parent_w, _ = _parent_extent(parent_tag)
@@ -2310,6 +2330,16 @@ def render_module_internals(
                 parent=parent_tag,
                 callback=lambda s, a: _set_p("attn_softcap", round(float(a), 2)),
             )
+
+        dpg.add_text(
+            (
+                f"注意力头数 n_heads = {heads_eff}    |    KV 分组头数 n_kv_heads = {kv_heads_eff}（L1 可编辑，此处只读）"
+                if not is_en()
+                else f"n_heads = {heads_eff}    |    n_kv_heads = {kv_heads_eff} (edit at L1; read-only here)"
+            ),
+            parent=parent_tag,
+            color=text_secondary,
+        )
 
         _render_explainer_card(
             parent_tag,

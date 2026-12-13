@@ -297,6 +297,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 dpg.add_menu_item(label=t("edit.undo"), callback=lambda: _undo())
                 dpg.add_menu_item(label=t("edit.redo"), callback=lambda: _redo())
                 dpg.add_menu_item(label=t("edit.autolayout"), callback=lambda: _auto_layout())
+                dpg.add_menu_item(label=t("edit.new_block"), callback=lambda: _new_block_subgraph())
                 dpg.add_menu_item(label=t("edit.copy_json"), callback=lambda: _copy_blueprint_json())
                 with dpg.menu(label=t("menu.add_node"), tag="add_node_menu"):
                     pass
@@ -1464,15 +1465,31 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     if is_en()
                     else "切换 L0 架构总览与宏观节点编图模式"
                 )
+            # B2: a blank project needs a valid block subgraph before Repeat can
+            # point at anything, so this action sits right next to the L0 toggle.
+            block_btn = dpg.add_button(
+                label=t("edit.new_block"),
+                parent="graph_tabs_bar",
+                callback=lambda: _new_block_subgraph(),
+            )
+            with dpg.tooltip(block_btn):
+                dpg.add_text(
+                    "Create a minimal, exportable Transformer block subgraph (Repeat can select it)"
+                    if is_en()
+                    else "新建一个最小可用的 Transformer 模块子图，Repeat 可直接选择它"
+                )
 
         # L3 module state: native -> derived (read-only preview) -> custom (editable)
         if top_lvl == "L3":
             dpg.add_text("│", parent="graph_tabs_bar", color=(88, 102, 124))
             try:
                 _l3_state = state.l3_state_for_key(top_id)
-                _l3_convertible = _l3_conversion_is_exact(top_id)
+                # B8: only offer conversion when the derived graph will be exact
+                # (this also refuses unsatisfiable node-level head overrides).
+                _l3_blocker = state.l3_conversion_blocker(top_id)
             except Exception:  # noqa: BLE001 - a malformed key must not break the bar
-                _l3_state, _l3_convertible = "native", False
+                _l3_state, _l3_blocker = "native", "无法定位该模块的 L3 定义"
+            _l3_convertible = _l3_blocker is None
             if _l3_state == "custom":
                 badge = dpg.add_text(
                     "已物化 · Custom" if not is_en() else "Custom graph",
@@ -1502,12 +1519,12 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                             else "派生视图是只读的，不会影响导出模型；转换为可编辑子图后才会接管 Codegen。"
                         )
                     else:
-                        dpg.add_text(
+                        dpg.add_text(_l3_blocker or (
                             "Conversion is disabled: this module type would not be numerically "
-                            "equivalent (FFN width is not expressible yet). Keep it native."
+                            "equivalent. Keep it native."
                             if is_en()
-                            else "暂不可转换：该模块类型转换后无法保证数值等价（FFN 宽度尚不可表达），请保持原生模块。"
-                        )
+                            else "暂不可转换：转换后无法保证数值等价，请保持原生模块。"
+                        ))
 
         # Loop fold/expand toggle in Level 0 Overview when root graph has Repeat
         if top_lvl == "L0" and not state.l0_edit_mode and any(n.type == "Repeat" for n in state.blueprint.graph.nodes):
@@ -1862,25 +1879,6 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         _enter_graph_view()
         _refresh_all()
 
-    def _l3_conversion_is_exact(key: str) -> bool:
-        """True when converting this module to an L3 subgraph is numerically exact.
-
-        Attention/SDPA_Core has a parameter-equivalent decomposition (and the window /
-        QK-norm / softcap / value-residual paths are emitted by codegen).  SwiGLU is not
-        yet width-equivalent because ``d_model * mult`` is not expressible with the
-        current ``$var`` pool, so the convert action is disabled for it instead of
-        silently producing a different model.
-        """
-        try:
-            sg_id, node_id = state._scope_for_key(key)
-            target = state._find_l3_target(sg_id, node_id)
-        except Exception:  # noqa: BLE001 - unknown module: do not offer conversion
-            return False
-        if target is None:
-            return False
-        _, node = target
-        return node.type == "Attention"
-
     def _materialize_l3() -> None:
         """Explicitly convert the module being viewed into an editable L3 subgraph.
 
@@ -1974,6 +1972,12 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         state.reset_blank()
         reset_click_state()
         _refresh_all()
+        dpg.set_value("log_text", state.last_log)
+
+    def _new_block_subgraph() -> None:
+        """B2: create a minimal valid block subgraph from the GUI."""
+        state.new_block_subgraph()
+        zoom_state["refresh_all"] = True
         dpg.set_value("log_text", state.last_log)
 
     def _run_dry_run() -> None:
@@ -2384,6 +2388,9 @@ def launch_app() -> None:
             dpg.configure_item("btn_wind_tunnel", label=t("action.wind_tunnel"))
             dpg.bind_item_theme("btn_wind_tunnel", get_primary_button_theme())
             dpg.set_value("log_text", state.last_log)
+            # B9: poll_wind_tunnel just captured the measured MoD rate; repaint the
+            # ledger so ACTUAL leaves "N/A" without requiring another manual refresh.
+            render_ledger_panel("ledger_container", state, show_header=False)
         elif state.bench_proc is not None and state.bench_eta_text:
             dpg.set_value("log_text", state.bench_eta_text)
         dpg.render_dearpygui_frame()

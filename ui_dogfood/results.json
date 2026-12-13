@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-13T02:56:06.353423+00:00",
-  "git_sha": "3a405429335b2510abbf1954c6a2104f585aef32",
-  "duration_s": 26.5,
+  "generated_at": "2026-12-13T03:08:41.590624+00:00",
+  "git_sha": "17db5e63f1122aa1eb558e8f65dc5f1e5cfe27a1",
+  "duration_s": 29.9,
   "viewport": "1680x1000",
   "workflows": [
     {
@@ -69,10 +69,22 @@
         {
           "label": "File menu is reachable",
           "ok": true,
-          "evidence": "file menu labels=['新建空白模型', '保存工程 (.loom) [Ctrl+S]', '导出当前画布图片 (PNG)']"
+          "evidence": "file menu labels=['新建空白模型', '打开工程 (.loom)…  [Ctrl+O]', '保存工程 (.loom) [Ctrl+S]', '导出当前画布图片 (PNG)']"
+        },
+        {
+          "label": "File menu offers Open Project (.loom)",
+          "ok": true,
+          "evidence": "file menu labels=['新建空白模型', '打开工程 (.loom)…  [Ctrl+O]', '保存工程 (.loom) [Ctrl+S]', '导出当前画布图片 (PNG)']"
+        },
+        {
+          "label": "blank-project label is the shipped '新建空白模型'",
+          "ok": true,
+          "evidence": "file.new='新建空白模型'; file menu labels=['新建空白模型', '打开工程 (.loom)…  [Ctrl+O]', '保存工程 (.loom) [Ctrl+S]', '导出当前画布图片 (PNG)']"
         }
       ],
-      "notes": [],
+      "notes": [
+        "B5 FIXED: the acceptance ticket's '新建空白工程' label was unified on the shipped '新建空白模型' (file.new); the Presets entry keeps its '从零新建空白模型' wording."
+      ],
       "error": null
     },
     {
@@ -83,6 +95,14 @@
         "Callback"
       ],
       "actions": [
+        {
+          "layer": "Callback",
+          "action": "Edit menu -> 新建模块子图"
+        },
+        {
+          "layer": "Callback",
+          "action": "L0 toolbar -> 新建模块子图"
+        },
         {
           "layer": "Callback",
           "action": "Add Node menu -> TokenEmbedding"
@@ -98,6 +118,10 @@
         {
           "layer": "Callback",
           "action": "Add Node menu -> Linear"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector Repeat.subgraph := block_1"
         },
         {
           "layer": "Callback",
@@ -121,15 +145,15 @@
         },
         {
           "layer": "Callback",
-          "action": "inspector widget 'subgraph' of repeat_1 := 'llama_block'"
-        },
-        {
-          "layer": "Callback",
           "action": "inspector widget 'out_dim' of linear_1 := '$vocab_size'"
         },
         {
           "layer": "Callback",
           "action": "menu item '整理排版 (L)'"
+        },
+        {
+          "layer": "Callback",
+          "action": "press '导出代码' (Export Code / --dry-run)"
         },
         {
           "layer": "Callback",
@@ -142,6 +166,36 @@
       ],
       "checks": [
         {
+          "label": "Edit menu created a block subgraph",
+          "ok": true,
+          "evidence": "subgraphs=['block_1']"
+        },
+        {
+          "label": "new block has the minimal valid structure",
+          "ok": true,
+          "evidence": "types=['RMSNorm', 'Attention', 'Add', 'RMSNorm', 'SwiGLU', 'Add']"
+        },
+        {
+          "label": "new block exposes x -> out ports",
+          "ok": true,
+          "evidence": "inputs=['x'] outputs=['out']"
+        },
+        {
+          "label": "new block ships 9 resolving edges",
+          "ok": true,
+          "evidence": "edges=9"
+        },
+        {
+          "label": "L0 toolbar has a new-block button",
+          "ok": true,
+          "evidence": "['总览视图', '新建模块子图', '模式: 新手模式', '新手教程', '-', '+', 'Fit All [A]', '聚焦选中 [F]', '重置视图 [Home]']"
+        },
+        {
+          "label": "toolbar action created a second block",
+          "ok": true,
+          "evidence": "subgraphs=['block_1', 'block_2']"
+        },
+        {
           "label": "four L0 nodes added",
           "ok": true,
           "evidence": "nodes=['tokenembedding_1', 'repeat_1', 'rmsnorm_1', 'linear_1']"
@@ -152,9 +206,29 @@
           "evidence": "ids=['tokenembedding_1', 'repeat_1', 'rmsnorm_1', 'linear_1']"
         },
         {
-          "label": "a fresh Repeat is rejected by the linter",
+          "label": "adding Repeat auto-created its referenced subgraph",
           "ok": true,
-          "evidence": "errors=[\"Node 'tokenembedding_1' (TokenEmbedding) has no connection into its 'ids' input port\", \"Node 'repeat_1' (Repeat) has no connection into its 'x' input port\", \"Node 'rmsnorm_1' (RMSNorm) has no connection into its 'x' input port\", \"Node 'linear_1' (Linear) has no connection into its 'x' input port\", \"Graph output 'logits' is not connected to any node\", \"Repeat references unknown subgraph ''\"]"
+          "evidence": "subgraph='block_3' registered=['block_1', 'block_2', 'block_3']"
+        },
+        {
+          "label": "auto-created subgraph is a valid block (not a dangling name)",
+          "ok": true,
+          "evidence": "types=['RMSNorm', 'Attention', 'Add', 'RMSNorm', 'SwiGLU', 'Add']"
+        },
+        {
+          "label": "Repeat.subgraph is a chooser (not free text)",
+          "ok": true,
+          "evidence": "widget=mvAppItemType::mvCombo"
+        },
+        {
+          "label": "chooser lists every registered block subgraph",
+          "ok": true,
+          "evidence": "items=['block_1', 'block_2', 'block_3'] subgraphs=['block_1', 'block_2', 'block_3']"
+        },
+        {
+          "label": "Repeat references the block created by the GUI action",
+          "ok": true,
+          "evidence": "params={'subgraph': 'block_1', 'times': '$n_layers', 'share_weights': False, 'inner_layers': 1, 'param_scope': 'per_layer', 'scalable': True}"
         },
         {
           "label": "chain edges wired through the GUI link callback",
@@ -162,34 +236,24 @@
           "evidence": "edges=[('in:ids', 'tokenembedding_1:ids'), ('linear_1:out', 'out:logits'), ('repeat_1:out', 'rmsnorm_1:x'), ('rmsnorm_1:out', 'linear_1:x'), ('tokenembedding_1:out', 'repeat_1:x')]"
         },
         {
-          "label": "inspector wrote Repeat.subgraph",
-          "ok": true,
-          "evidence": "params={'subgraph': 'llama_block', 'times': '$n_layers', 'share_weights': False, 'inner_layers': 1, 'param_scope': 'per_layer', 'scalable': True}"
-        },
-        {
           "label": "inspector wrote Linear.out_dim",
           "ok": true,
           "evidence": "params={'in_dim': '$d_model', 'out_dim': '$vocab_size', 'bias': False, 'tie_weights': False, 'tie_to': '', 'quant': 'fp16'}"
         },
         {
-          "label": "naming a missing subgraph is diagnosed (not silently ignored)",
+          "label": "the Repeat binding is no longer an unknown-subgraph error",
           "ok": true,
-          "evidence": "errors=[\"Repeat references unknown subgraph 'llama_block'\"]"
+          "evidence": "errors=[]"
         },
         {
-          "label": "the linter reports it in the ledger panel",
+          "label": "the fully wired blank project is error-free",
           "ok": true,
-          "evidence": "ledger tail=['  • 总参数量: -68%（相对锁定基准）', '  • 128K KV 缓存: -100%', '静态体检 (1)', \"  [ERROR] Repeat references unknown subgraph 'llama_block'\"]"
+          "evidence": "errors=[]"
         },
         {
-          "label": "the wiring itself produced no other error",
+          "label": "blank -> new block -> Repeat -> connect exports successfully",
           "ok": true,
-          "evidence": "errors=[\"Repeat references unknown subgraph 'llama_block'\"]"
-        },
-        {
-          "label": "blank project owns no block subgraph",
-          "ok": true,
-          "evidence": "subgraphs=[]"
+          "evidence": "DRY-RUN OK: logits shape=(2, 16, 32000)"
         },
         {
           "label": "Repeat deleted",
@@ -203,6 +267,7 @@
         }
       ],
       "notes": [
+        "B2 FIXED: a blank project now grows into a transformer through the GUI alone (Edit menu/toolbar '新建模块子图', Repeat auto-creates a valid block when missing, the Repeat chooser lists it, and export --dry-run passes).",
         "Node deletion went through the canvas context menu item; that menu item's callback reads get_selected_node_ids(), which this harness injects (no DPG selection setter exists)."
       ],
       "error": null
@@ -249,11 +314,11 @@
         },
         {
           "layer": "Callback",
-          "action": "inspector widget 'n_heads' of attn := '8'"
+          "action": "inspector widget 'n_heads' of attn := 8"
         },
         {
           "layer": "Callback",
-          "action": "inspector widget 'n_kv_heads' of attn := '4'"
+          "action": "inspector widget 'n_kv_heads' of attn := 4"
         },
         {
           "layer": "Callback",
@@ -296,17 +361,42 @@
         {
           "label": "SwiGLU linked into the block",
           "ok": true,
-          "evidence": "edges=[('in:x', 'norm1:x'), ('norm1:out', 'attn:x'), ('in:x', 'res1:a'), ('attn:out', 'res1:b'), ('res1:out', 'norm2:x'), ('norm2:out', 'ffn:x'), ('res1:out', 'res2:a'), ('ffn:out', 'res2:b'), ('res2:out', 'out:out'), ('norm2:out', 'swiglu_1:x'), ('swiglu_1:out', 'res2:b')]"
+          "evidence": "edges=[('in:x', 'norm1:x'), ('norm1:out', 'attn:x'), ('in:x', 'res1:a'), ('attn:out', 'res1:b'), ('res1:out', 'norm2:x'), ('norm2:out', 'ffn:x'), ('res1:out', 'res2:a'), ('ffn:out', 'res2:b'), ('res2:out', 'out:out'), ('norm2:out', 'swiglu_1:x')]"
         },
         {
-          "label": "both producers are recorded in the blueprint",
+          "label": "a second producer on one input port is rejected (blueprint unchanged)",
           "ok": true,
-          "evidence": "producers=['ffn:out', 'swiglu_1:out']"
+          "evidence": "edges=[('in:x', 'norm1:x'), ('norm1:out', 'attn:x'), ('in:x', 'res1:a'), ('attn:out', 'res1:b'), ('res1:out', 'norm2:x'), ('norm2:out', 'ffn:x'), ('res1:out', 'res2:a'), ('ffn:out', 'res2:b'), ('res2:out', 'out:out'), ('norm2:out', 'swiglu_1:x')] producers=['ffn:out']"
         },
         {
-          "label": "inspector stored the new head counts",
+          "label": "the rejection names the port and the existing producer",
           "ok": true,
-          "evidence": "params={'dim': '$d_model', 'n_heads': '8', 'n_kv_heads': '4', 'attn_mode': 'self', 'rope_mode': 'self', 'mask_type': 'causal', 'window_size': 512}"
+          "evidence": "last_log='已拒绝重复连线: 输入端口 res2:b 已有来源 ffn:out (duplicate input link rejected)'"
+        },
+        {
+          "label": "the rejection is surfaced in the log panel",
+          "ok": true,
+          "evidence": "log panel='已拒绝重复连线: 输入端口 res2:b 已有来源 ffn:out (duplicate input link rejected)'"
+        },
+        {
+          "label": "codegen still uses the surviving producer",
+          "ok": true,
+          "evidence": "last_dry_run_ok=True"
+        },
+        {
+          "label": "inspector renders n_heads / n_kv_heads as mvInputInt",
+          "ok": true,
+          "evidence": "kinds=mvAppItemType::mvInputInt / mvAppItemType::mvInputInt"
+        },
+        {
+          "label": "head widgets clamp their range",
+          "ok": true,
+          "evidence": "n_heads min=1 max=1024"
+        },
+        {
+          "label": "inspector stored the new head counts as ints",
+          "ok": true,
+          "evidence": "params={'dim': '$d_model', 'n_heads': 8, 'n_kv_heads': 4, 'attn_mode': 'self', 'rope_mode': 'self', 'mask_type': 'causal', 'window_size': 512}"
         },
         {
           "label": "ledger params changed with the Attention config",
@@ -327,10 +417,16 @@
           "label": "L2 view is the module drawlist",
           "ok": true,
           "evidence": "module"
+        },
+        {
+          "label": "L2 attention panel shows the head counts read-only",
+          "ok": true,
+          "evidence": "L2 texts=['模块内部结构：注意力模块', '注意力头数 n_heads = 8    |    KV 分组头数 n_kv_heads = 4（L1 可编辑，此处只读）', '工作原理科普：注意力模块如何“读懂上下文”？', '• 注意力模块会让句子里的每个词去“回头看”前面的词，找出最相关的信息并加权汇总，从而理解代词指代与前后文逻辑。', '• 切换到「局部滑窗」或「线性注意力」可大幅降低超长文本的显存占用；开启「QK 数值稳压」则能让深层网络训练更平稳、不易梯度爆炸。']"
         }
       ],
       "notes": [
-        "Whether a real mouse drag can create a second link into one input is unverified (DPG may or may not block it). The link callback itself accepts it."
+        "B4 FIXED: the GUI link callback now rejects a second incoming edge, names the occupied port and its existing producer in the log, and old .loom projects with such a duplicate are flagged by an 'Input port ... has N incoming links' lint error (see the new pytest).",
+        "B6 FIXED: head counts are int widgets at L1 and visible read-only at L2."
       ],
       "error": null
     },
@@ -352,19 +448,27 @@
         },
         {
           "layer": "Callback",
-          "action": "Attention node button '查看内部 →' (L1 -> L2)"
+          "action": "inspector GlobalConfig d_model := 256"
         },
         {
           "layer": "Callback",
-          "action": "L2 button '查看底层算子图' (L2 -> L3)"
+          "action": "inspector GlobalConfig n_heads := 8"
         },
         {
           "layer": "Callback",
-          "action": "breadcrumb '标准思考层' (L3 -> L1)"
+          "action": "inspector GlobalConfig n_kv_heads := 4"
         },
         {
           "layer": "Callback",
-          "action": "inspector widget 'n_heads' of attn := '8'"
+          "action": "inspector GlobalConfig n_layers := 2"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'n_heads' of attn := 4"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'n_kv_heads' of attn := 1"
         },
         {
           "layer": "Callback",
@@ -416,21 +520,36 @@
         }
       ],
       "screenshots": [
-        "04a_l3_head_override_broken.png",
+        "04a_l3_head_override_fixed.png",
         "04b_L3_derived.png",
         "04c_L3_custom.png",
         "04d_L3_param_edit.png"
       ],
       "checks": [
         {
-          "label": "breadcrumb returned to L1",
+          "label": "head-override L3 conversion is offered (not silently disabled)",
           "ok": true,
-          "evidence": "nav=[('L0', '模型总览'), ('L1', 'llama_block')]"
+          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x0000023ECF88DEE0>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
         },
         {
-          "label": "head-override L3 build is rejected by the export dry-run",
+          "label": "head-override L3 export verifies (no reshape crash)",
           "ok": true,
-          "evidence": "last_dry_run_ok=False; log='_in.reshape(bsz, kv_len, self.n_kv_heads, head_dim).transpose(1, 2)\\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\\n  File \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\.deps\\\\torch\\\\utils\\\\_device.py\", line 122, in __torch_function__\\n    return func(*args, **kwargs)\\n           ^^^^^^^^^^^^^^^^^^^^^\\nRuntimeError: shape \\'[2, 16, 4, 128]\\' is invalid for input of size 8192'"
+          "evidence": "last_dry_run_ok=True; log='DRY-RUN OK: logits shape=(2, 16, 32000)'"
+        },
+        {
+          "label": "K/V projections use literal widths that match SDPA_Core",
+          "ok": true,
+          "evidence": "global n_heads=8/kv=4/d=256; node n_heads=4/kv=1; k_proj=64 v_proj=64"
+        },
+        {
+          "label": "SDPA_Core inherits the node head counts",
+          "ok": true,
+          "evidence": "sdpa={'mask_type': 'causal', 'window_size': 512, 'scale': 0.0, 'dim': 256, 'n_heads': 4, 'n_kv_heads': 1, 'rope_mode': 'self', 'rope_base': 10000.0, 'attn_softcap': 0.0, 'qk_norm': False, 'value_residual': False, 'lambda_init': 1.0}"
+        },
+        {
+          "label": "exported head-override model runs a real forward pass",
+          "ok": true,
+          "evidence": "rc=0 out='FORWARD OK (2, 8, 32000)\\n'"
         },
         {
           "label": "L3 view entered",
@@ -465,7 +584,7 @@
         {
           "label": "convert button is enabled",
           "ok": true,
-          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x000001B69B8C5760>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
+          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x0000023ECF88E020>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
         },
         {
           "label": "L3 graph is custom after conversion",
@@ -508,7 +627,9 @@
           "evidence": "Attention module still emitted"
         }
       ],
-      "notes": [],
+      "notes": [
+        "B8 FIXED: _derive_attention_graph emits literal dim/kv_dim widths whenever the node-level head counts differ from GlobalConfig (or dim is literal); unsatisfiable overrides are refused with a clear log. The converted model exports and runs forward() without a reshape error."
+      ],
       "error": null
     },
     {
@@ -689,8 +810,7 @@
       "name": "Undo / redo / save / close / reload",
       "verdict": "PASS",
       "layers": [
-        "Callback",
-        "State API"
+        "Callback"
       ],
       "actions": [
         {
@@ -722,8 +842,8 @@
           "action": "File menu -> 保存工程 (.loom)"
         },
         {
-          "layer": "State API",
-          "action": "state.load_loom(C:\\Users\\Zian Xu\\.weasellm\\projects\\untitled.loom) -- no GUI Open action exists (see B1)"
+          "layer": "Callback",
+          "action": "file-dialog callback on_loom_selected({'file_path_name': 'C:\\\\Users\\\\Zian Xu\\\\.weasellm\\\\projects\\\\untitled.loom'})"
         }
       ],
       "screenshots": [
@@ -796,6 +916,11 @@
           "label": "rebuilt studio starts from the default preset",
           "ok": true,
           "evidence": ""
+        },
+        {
+          "label": "File menu offers Open Project",
+          "ok": true,
+          "evidence": "['新建空白模型', '打开工程 (.loom)…  [Ctrl+O]', '保存工程 (.loom) [Ctrl+S]', '导出当前画布图片 (PNG)']"
         },
         {
           "label": "restored blueprint_hash equals the saved one",
@@ -888,12 +1013,12 @@
         {
           "label": "wind tunnel finished",
           "ok": true,
-          "evidence": "log='[Smoke Test] seed=42 val_hash=d9c5adaae6c5f2c1\\nmod_routing_mode=ema_threshold mod_active_rate=0.5531\\nmod_routing_mode=N/A mod_active_rate=N/A\\n\\nModel | Body Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | - | 8.2581+-0.0000 | 3858.82 | 0.0 | 1808 | 256 | 0.14\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 5490 | 256 | 0.05'"
+          "evidence": "log='[Smoke Test] seed=42 val_hash=d9c5adaae6c5f2c1\\nmod_routing_mode=ema_threshold mod_active_rate=0.5531\\nmod_routing_mode=N/A mod_active_rate=N/A\\n\\nModel | Body Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | - | 8.2581+-0.0000 | 3858.82 | 0.0 | 1420 | 256 | 0.18\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 4925 | 256 | 0.05'"
         },
         {
           "label": "wind tunnel produced loss points",
           "ok": true,
-          "evidence": "proxy_steps=1"
+          "evidence": "proxy_steps=2"
         },
         {
           "label": "wind-tunnel log exists",
@@ -908,27 +1033,42 @@
         {
           "label": "val_ppl produced for both models",
           "ok": true,
-          "evidence": "run output tail='080 | 6.4833+-0.0000 | 654.15 | 0.0 | 5490 | 256 | 0.05\\n[Smoke Test] seed=42 val_hash=d9c5adaae6c5f2c1\\nmod_routing_mode=ema_threshold mod_active_rate=0.5531\\nmod_routing_mode=N/A mod_active_rate=N/A\\n\\nModel | Body Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | - | 8.2581+-0.0000 | 3858.82 | 0.0 | 1808 | 256 | 0.14\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 5490 | 256 | 0.05'; record keys=['loss', 'model', 'seed', 'step', 'tokens', 'train_aux_loss', 'train_ce_loss', 'train_total_loss']"
+          "evidence": "run output tail='080 | 6.4833+-0.0000 | 654.15 | 0.0 | 4925 | 256 | 0.05\\n[Smoke Test] seed=42 val_hash=d9c5adaae6c5f2c1\\nmod_routing_mode=ema_threshold mod_active_rate=0.5531\\nmod_routing_mode=N/A mod_active_rate=N/A\\n\\nModel | Body Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | - | 8.2581+-0.0000 | 3858.82 | 0.0 | 1420 | 256 | 0.18\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 4925 | 256 | 0.05'; record keys=['final', 'loss', 'model', 'seed', 'step', 'tokens', 'train_aux_loss', 'train_ce_loss', 'train_total_loss', 'val_loss', 'val_ppl']"
         },
         {
           "label": "per-step JSONL carries the training loss",
           "ok": true,
-          "evidence": "records=2 keys=['loss', 'model', 'seed', 'step', 'tokens', 'train_aux_loss', 'train_ce_loss', 'train_total_loss']"
+          "evidence": "records=4 keys=['loss', 'model', 'seed', 'step', 'tokens', 'train_aux_loss', 'train_ce_loss', 'train_total_loss']"
+        },
+        {
+          "label": "JSONL carries measured validation metrics (one final record per run)",
+          "ok": true,
+          "evidence": "val_records=2 keys=['final', 'loss', 'model', 'seed', 'step', 'tokens', 'train_aux_loss', 'train_ce_loss', 'train_total_loss', 'val_loss', 'val_ppl']"
         },
         {
           "label": "wind tunnel reported a measured MoD activation rate",
           "ok": true,
-          "evidence": "run output tail='s (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | - | 8.2581+-0.0000 | 3858.82 | 0.0 | 1808 | 256 | 0.14\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 5490 | 256 | 0.05'"
+          "evidence": "run output tail='s (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | - | 8.2581+-0.0000 | 3858.82 | 0.0 | 1420 | 256 | 0.18\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 4925 | 256 | 0.05'"
         },
         {
-          "label": "ledger still shows ACTUAL as unmeasured",
+          "label": "state.mod_actual_rate captured the measured rate",
+          "ok": true,
+          "evidence": "state.mod_actual_rate=0.5531"
+        },
+        {
+          "label": "ledger ACTUAL cell shows the measured rate",
+          "ok": true,
+          "evidence": "expected ACTUAL RATE = 55%; ledger tail=['  [WARN] Chunk.pad_to_multiple is always enabled (parameter is inert)', '  [WARN] Chunk.pad_to_multiple is always enabled (parameter is inert)', '  [WARN] Unchunk.source_chunk only wires orig_len; it is not emitted as a constructor argument', '  [WARN] Unchunk.source_chunk only wires orig_len; it is not emitted as a constructor argument']"
+        },
+        {
+          "label": "ledger no longer reports ACTUAL as N/A",
           "ok": true,
           "evidence": "ledger tail=['  [WARN] Chunk.pad_to_multiple is always enabled (parameter is inert)', '  [WARN] Chunk.pad_to_multiple is always enabled (parameter is inert)', '  [WARN] Unchunk.source_chunk only wires orig_len; it is not emitted as a constructor argument', '  [WARN] Unchunk.source_chunk only wires orig_len; it is not emitted as a constructor argument']"
         },
         {
           "label": "non-synthetic run really used the local corpus",
           "ok": true,
-          "evidence": "log='odel | Body Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | - | 8.2581+-0.0000 | 3858.82 | 0.0 | 1808 | 256 | 0.14\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 5490 | 256 | 0.05'"
+          "evidence": "log='odel | Body Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,646,336 | - | 8.2581+-0.0000 | 3858.82 | 0.0 | 1420 | 256 | 0.18\\nLlamaBaseline | 4,508,160 | 19,502,080 | 6.4833+-0.0000 | 654.15 | 0.0 | 4925 | 256 | 0.05'"
         },
         {
           "label": "export action verified the model",
@@ -968,86 +1108,23 @@
         {
           "label": "exported bench.py --dry-run passes",
           "ok": true,
-          "evidence": "rc=0 out='bench.py --dry-run OK on cpu: loss=8.5379\\n'"
+          "evidence": "rc=0 out='bench.py --dry-run OK on cpu: loss=8.4593\\n'"
         }
       ],
       "notes": [
-        "There is no dedicated 'run static analysis' button: diagnostics are recomputed and rendered by the shared refresh path (tags['refresh_all'] -> render_ledger_panel)."
+        "There is no dedicated 'run static analysis' button: diagnostics are recomputed and rendered by the shared refresh path (tags['refresh_all'] -> render_ledger_panel).",
+        "B7 FIXED: train_one_run appends a final JSONL record with the measured val_loss/val_ppl; no val fields are written when the run had no validation batch (covered by pytest).",
+        "B9 FIXED: poll_wind_tunnel parses mod_active_rate=<float> into state.mod_actual_rate (and the finish path repaints the ledger); a run without MoD keeps ACTUAL = N/A."
       ],
       "error": null
     }
   ],
-  "bugs": [
-    {
-      "id": "B1",
-      "severity": "High",
-      "title": "The File menu has no Open/Load entry: a saved .loom project cannot be reopened from the GUI (File only offers New / Save / Export PNG).",
-      "evidence": "File menu items: ['新建空白模型', '保存工程 (.loom) [Ctrl+S]', '导出当前画布图片 (PNG)']; app.py calls state.load_loom nowhere.",
-      "layer": "Callback",
-      "workflow": 1
-    },
-    {
-      "id": "B5",
-      "severity": "Low",
-      "title": "Spec/UI label mismatch: the acceptance ticket says '新建空白工程' while the shipped menu item is '新建空白模型' (and '从零新建空白模型' under Presets).",
-      "evidence": "File menu labels: ['新建空白模型', '保存工程 (.loom) [Ctrl+S]', '导出当前画布图片 (PNG)']",
-      "layer": "Callback",
-      "workflow": 1
-    },
-    {
-      "id": "B2",
-      "severity": "High",
-      "title": "A blank project cannot be grown into a transformer: nothing in the GUI creates a block subgraph, so a Repeat can only point at a name that does not exist. The linter catches it but offers no way forward (no 'create subgraph', no template picker), so the from-scratch path is a dead end.",
-      "evidence": "after 新建空白模型: subgraphs=[]; Add Node offers no 'create subgraph' action; Repeat.subgraph was typed by hand as 'llama_block' -> [\"Repeat references unknown subgraph 'llama_block'\"]",
-      "layer": "Callback",
-      "workflow": 2
-    },
-    {
-      "id": "B4",
-      "severity": "Medium",
-      "title": "Two links into the same input port are accepted silently: no lint diagnostic, and codegen keeps only one producer (the last one) while the orphaned module is still instantiated and counted. Topology changes with no warning.",
-      "evidence": "edges into res2:b = ['ffn:out', 'swiglu_1:out']; exported model.py has 'self.swiglu_1' and no 'v_ffn_out' (ffn dropped from the forward): False",
-      "layer": "Callback",
-      "workflow": 3
-    },
-    {
-      "id": "B6",
-      "severity": "Low",
-      "title": "Attention head counts are only editable as free text in the L1 inspector (the symbolic value '$n_heads' is rendered as an mvInputText and any string is accepted, e.g. '8'); the L2 Attention panel does not expose n_heads / n_kv_heads at all.",
-      "evidence": "inspector widget kind for n_heads = mvInputText, stored value = '8'; L2 attention panel labels = []",
-      "layer": "Callback",
-      "workflow": 3
-    },
-    {
-      "id": "B8",
-      "severity": "Medium",
-      "title": "Converting an Attention whose node-level n_heads differs from GlobalConfig produces an inconsistent L3 subgraph: SDPA_Core inherits the node's n_heads while the K/V projections keep the global $kv_dim, so the exported model raises a reshape error in forward(). The GUI only catches it at the export dry-run.",
-      "evidence": "node n_heads='8' (global n_heads=16); L3 k_proj out_dim='$kv_dim', sdpa n_heads='8' n_kv_heads='$n_kv_heads'; export log tail='^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\\n  File \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\.deps\\\\torch\\\\utils\\\\_device.py\", line 122, in __torch_function__\\n    return func(*args, **kwargs)\\n           ^^^^^^^^^^^^^^^^^^^^^\\nRuntimeError: shape \\'[2, 16, 4, 128]\\' is invalid for input of size 8192'",
-      "layer": "Callback",
-      "workflow": 4
-    },
-    {
-      "id": "B7",
-      "severity": "Low",
-      "title": "The per-step wind-tunnel JSONL that the GUI reads back (state.poll_wind_tunnel) contains only training losses: val_loss / val_ppl / tokens_per_sec are returned by bench.py and printed, but never written to the JSONL, so validation quality cannot be charted or persisted from the GUI.",
-      "evidence": "JSONL record keys=['loss', 'model', 'seed', 'step', 'tokens', 'train_aux_loss', 'train_ce_loss', 'train_total_loss']",
-      "layer": "Callback",
-      "workflow": 8
-    },
-    {
-      "id": "B9",
-      "severity": "Medium",
-      "title": "The wind tunnel prints the measured MoD activation rate (mod_active_rate=...), but nothing ever assigns state.mod_actual_rate, so the ledger's ACTUAL cell and the MoD note can never leave 'N/A (not measured)' even after a real run.",
-      "evidence": "printed 'mod_active_rate=0.xxxx'; state.mod_actual_rate=None; only reader is ledger._measured_activation_rate (grep: no writer in weasellm/).",
-      "layer": "Callback",
-      "workflow": 8
-    }
-  ],
+  "bugs": [],
   "artifacts": {
     "bundle": null,
     "manifest": null,
     "loom": null
   },
-  "bench_dry_run": "bench.py --dry-run OK on cpu: loss=8.5379",
+  "bench_dry_run": "bench.py --dry-run OK on cpu: loss=8.4593",
   "failed": []
 }

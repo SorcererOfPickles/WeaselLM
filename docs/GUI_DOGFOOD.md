@@ -150,6 +150,10 @@ frame loop polls the subprocess, the plot fills, and bench.py reports
 
 ## 4. Bugs found
 
+> **Post-fix status (branch `rc1/dogfood-fixes`):** B1 was fixed separately on main (`File ▸ Open`),
+> and B2 / B4 / B5 / B6 / B7 / B8 / B9 were fixed and re-verified — see §6. The text below is the
+> original acceptance record of the *unfixed* build.
+
 Severity is the integrator's call to re-triage; nothing here was fixed on this branch.
 
 | id | severity | title | layer it was reached through |
@@ -295,5 +299,32 @@ archloom-src\rc1-artifacts\bundle\
 
 ## 7. Regression status
 
-`pytest -q` (full CPU suite) is run at the end of this branch: **222 passed** — unchanged from the
-RC1 baseline, i.e. the dogfood scripts and docs add no test-suite regression (they add no tests).
+`pytest -q` (full CPU suite) was run at the end of the original dogfood branch: **222 passed** — the
+dogfood scripts and docs added no test-suite regression. On the `rc1/dogfood-fixes` branch the suite
+is **230 passed** (the eight RC1 regression tests in `tests/test_rc1_dogfood_fixes.py`), and the
+driver below was re-run: **8/8 PASS, exit 0**.
+
+---
+
+## 8. RC1 dogfood fixes (branch `rc1/dogfood-fixes`)
+
+Every live finding from §4 was fixed without changing the architecture set or refactoring the UI.
+The driver was updated from "assert the bug" to "assert the fixed workflow" and re-run.
+
+| id | status | fix | evidence |
+|---|---|---|---|
+| B2 | **FIXED** | `Edit ▸ 新建模块子图` + a button next to the L0 `编图模式` toggle create a minimal valid block subgraph (RMSNorm → Attention → Add → RMSNorm → SwiGLU → Add, `x`/`out`); adding a `Repeat` auto-creates a block when its target is missing; the Repeat inspector uses a subgraph **chooser** that lists every registered block. | Workflow 2: blank → block_1 → Repeat (auto block) → combo selects block_1 → 5 links → `导出代码` `--dry-run` OK. |
+| B4 | **FIXED** | `AppState.add_edge` (the shared helper behind the node-editor link callback) refuses a second incoming link, names the port and existing producer in `last_log`; `shape_infer` also reports a lint **error** for a loaded project with duplicates. | Workflow 3: the `swiglu_1:out → res2:b` drag is rejected, blueprint edge list unchanged, log names `res2:b`/`ffn:out`; pytest covers the legacy `.loom` lint. |
+| B5 | **FIXED** | Ticket wording unified on the shipped label `新建空白模型` (`file.new`). | Workflow 1 asserts `t("file.new") == "新建空白模型"` and that the File menu shows it. |
+| B6 | **FIXED** | `n_heads` / `n_kv_heads` are `mvInputInt` widgets with `min/max` clamping and GQA clamping (`n_kv_heads ≤ n_heads`); the L2 Attention panel shows both read-only. | Workflow 3 asserts the widget kind/min/max, that `8`/`4` are stored as **ints**, and that L2 renders `n_heads = 8 | n_kv_heads = 4`. |
+| B7 | **FIXED** | `bench.py` `train_one_run` appends one final JSONL record with the measured `val_loss`/`val_ppl`; no val fields are written when the run had no validation batch. | Workflow 8 checks ≥2 records carry `val_loss`/`val_ppl`; pytest checks the no-val-batch case fabricates nothing. |
+| B8 | **FIXED** | `_derive_attention_graph` emits **literal** `dim`/`kv_dim` whenever the node-level head counts differ from GlobalConfig (or `dim` is literal); unsatisfiable overrides are refused by `l3_conversion_blocker` with an actionable log. | Workflow 4 converts a node `4/1` override under global `8/4`, exports `k_proj.out_dim=64` matching SDPA, and runs a **real forward pass** (`FORWARD OK`). |
+| B9 | **FIXED** | `poll_wind_tunnel` parses `mod_active_rate=<float>` into `state.mod_actual_rate`; the finish path repaints the ledger so `ACTUAL RATE` leaves `N/A`; a new run resets it and a non-MoD run keeps `N/A`. | Workflow 8 asserts `state.mod_actual_rate≈0.55` and `ACTUAL RATE = 55%` in the ledger; pytest covers a synthetic output and the `N/A` case. |
+| B1 | fixed earlier on `main` | `File ▸ 打开工程 (.loom)… [Ctrl+O]` wired to the file dialog → `state.load_loom`. | Workflow 7 reloads through the exposed file-dialog callback (not State API). |
+
+New/changed source files: `weasellm/ui/state.py`, `weasellm/ui/app.py`, `weasellm/ui/canvas.py`,
+`weasellm/ui/inspector.py`, `weasellm/ui/diagram.py`, `weasellm/ui/ledger.py` (reader unchanged, now
+fed), `weasellm/ui/i18n.py`, `weasellm/compiler/shape_infer.py`,
+`weasellm/templates/bench.py.tmpl`, `weasellm/presets/llama.py`, `weasellm/presets/__init__.py`,
+`scripts/gui_dogfood.py`, `docs/GUI_DOGFOOD.md`, and the new
+[`tests/test_rc1_dogfood_fixes.py`](../tests/test_rc1_dogfood_fixes.py).

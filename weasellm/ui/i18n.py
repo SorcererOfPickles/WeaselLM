@@ -31,6 +31,7 @@ _TABLE: dict[str, tuple[str, str]] = {
     "edit.redo": ("重做 (Ctrl+Y)", "Redo (Ctrl+Y)"),
     "edit.autolayout": ("整理排版 (L)", "Auto Layout (L)"),
     "edit.copy_json": ("复制架构蓝图 (JSON)", "Copy Blueprint (JSON)"),
+    "edit.new_block": ("新建模块子图", "New Block Subgraph"),
     # actions
     "action.dry_run": ("导出并校验 (--dry-run)", "Export & Verify (--dry-run)"),
     "action.wind_tunnel": ("启动风洞测试", "Start Wind Tunnel"),
