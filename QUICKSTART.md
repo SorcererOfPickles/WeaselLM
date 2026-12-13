@@ -78,7 +78,8 @@ python wind_tunnel/bench.py --dataset_file your_corpus.txt --steps 3
 
 ## 9. 存档与重开
 
-`文件 → 保存工程 (.loom)  [Ctrl+S]`；`文件 → 打开工程 (.loom)…  [Ctrl+O]`。
+`文件 → 保存工程 (.loom)  [Ctrl+S]`：**第一次保存会弹出对话框**，让你选文件夹与文件名；之后 Ctrl+S 直接原地保存。
+`文件 → 另存为 (.loom)…  [Ctrl+Shift+S]` 可随时另存一份；`文件 → 打开工程 (.loom)…  [Ctrl+O]` 重新打开。
 
 ## 卡住了怎么办
 

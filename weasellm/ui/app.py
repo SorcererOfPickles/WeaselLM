@@ -284,6 +284,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 dpg.add_menu_item(label=t("file.new"), callback=lambda: _new_blank())
                 dpg.add_menu_item(label=t("file.open"), callback=lambda: _open_loom())
                 dpg.add_menu_item(label=t("file.save"), callback=lambda: _save_loom())
+                dpg.add_menu_item(label=t("file.save_as"), callback=lambda: _save_loom_as())
                 dpg.add_menu_item(label=t("file.export_png"), callback=lambda: _export_png())
             with dpg.menu(label=t("menu.presets"), tag="menu_presets"):
                 dpg.add_menu_item(label=t("preset.llama"), callback=lambda: _switch_preset("llama"))
@@ -538,6 +539,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     # ------------------------------------------------------------------
     def _ctrl_down() -> bool:
         return bool(dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl))
+
+    def _shift_down() -> bool:
+        return bool(dpg.is_key_down(dpg.mvKey_LShift) or dpg.is_key_down(dpg.mvKey_RShift))
 
     def _alt_down() -> bool:
         return bool(dpg.is_key_down(dpg.mvKey_LAlt) or dpg.is_key_down(dpg.mvKey_RAlt))
@@ -1786,6 +1790,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.add_key_press_handler(dpg.mvKey_Y, callback=lambda: _hotkey_redo())
         dpg.add_key_press_handler(dpg.mvKey_S, callback=lambda: _hotkey_save())
         dpg.add_key_press_handler(dpg.mvKey_O, callback=lambda: _hotkey_open())
+        dpg.add_key_press_handler(dpg.mvKey_S, callback=lambda: _hotkey_save_as())
         dpg.add_key_press_handler(dpg.mvKey_L, callback=lambda: _auto_layout())
         dpg.add_key_press_handler(dpg.mvKey_Tab, callback=lambda: _open_tab_search())
         # Maya-style unified viewport keys (identical at L0 / L1 / L2 / L3).
@@ -1844,8 +1849,80 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if _ctrl_down():
             _open_loom()
 
+    def _hotkey_save_as() -> None:
+        # Ctrl+Shift+S: save as. (Plain Ctrl+S shares the same key code, so we must
+        # distinguish on shift and let the plain handler above run otherwise.)
+        if _ctrl_down() and _shift_down():
+            _save_loom_as()
+
+    def _set_title_from_project() -> None:
+        name = state.project_path.name if state.project_path else "untitled"
+        try:
+            dpg.set_viewport_title(f"WeaselLM — {name}")
+        except Exception:  # noqa: BLE001 - headless test contexts have no viewport
+            pass
+
+    def _on_save_selected(sender: int | str, app_data) -> None:
+        """File-dialog callback for Save / Save As."""
+        path = app_data.get("file_path_name") if isinstance(app_data, dict) else None
+        if not path:
+            return
+        target = Path(path)
+        if target.suffix.lower() != ".loom":
+            target = target.with_suffix(".loom")
+        try:
+            state.save_loom(target)
+        except Exception as exc:  # noqa: BLE001 - a bad path must not crash the studio
+            state.last_log = f"保存失败: {exc}"
+            dpg.set_value("log_text", state.last_log)
+            return
+        _set_title_from_project()
+        dpg.set_value("log_text", f"已保存工程: {target}")
+
+    def _save_loom_as() -> None:
+        """Ask for folder + file name, then write (Ctrl+Shift+S)."""
+        from weasellm.paths import get_projects_dir
+
+        if dpg.does_item_exist("save_loom_dialog"):
+            dpg.delete_item("save_loom_dialog")
+        start_dir = state.project_path.parent if state.project_path else get_projects_dir()
+        try:
+            start_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:  # noqa: BLE001 - fall back to the default dir
+            start_dir = get_projects_dir()
+        default_name = state.project_path.name if state.project_path else "untitled.loom"
+        if not default_name.lower().endswith(".loom"):
+            default_name += ".loom"
+        try:
+            with dpg.file_dialog(
+                directory_selector=False,
+                show=True,
+                modal=True,
+                width=820,
+                height=520,
+                tag="save_loom_dialog",
+                callback=_on_save_selected,
+                default_path=str(start_dir),
+                default_filename=default_name,
+            ):
+                dpg.add_file_extension(".loom", color=(245, 184, 46, 255))
+                dpg.add_file_extension(".*")
+        except Exception as exc:  # noqa: BLE001 - never kill the studio over a dialog
+            state.last_log = f"无法打开保存对话框: {exc}"
+            dpg.set_value("log_text", state.last_log)
+
     def _save_loom() -> None:
-        state.save_loom()
+        """Ctrl+S: the first save asks for a folder + name, later saves are in place."""
+        if state.project_path is None:
+            _save_loom_as()
+            return
+        try:
+            state.save_loom()
+        except Exception as exc:  # noqa: BLE001
+            state.last_log = f"保存失败: {exc}"
+            dpg.set_value("log_text", state.last_log)
+            return
+        _set_title_from_project()
         dpg.set_value("log_text", state.last_log)
 
     def _export_png() -> None:
@@ -2104,6 +2181,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["view_kind"] = _current_view_kind  # type: ignore[assignment]
     # Project I/O entry points (the same callbacks the File menu uses).
     tags["open_loom"] = _open_loom  # type: ignore[assignment]
+    tags["save_loom_as"] = _save_loom_as  # type: ignore[assignment]
+    tags["on_save_selected"] = _on_save_selected  # type: ignore[assignment]
     tags["save_loom"] = _save_loom  # type: ignore[assignment]
     tags["on_loom_selected"] = _on_loom_selected  # type: ignore[assignment]
     return tags

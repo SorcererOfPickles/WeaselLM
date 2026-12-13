@@ -490,3 +490,52 @@ def test_stale_navigation_never_crashes_the_first_frame() -> None:
         assert state.active_graph in ("diagram", "root")
     finally:
         dpg.destroy_context()
+
+
+def test_first_save_asks_for_a_folder_and_supports_save_as(tmp_path) -> None:
+    """The first save must ask where to put the project; later saves are in place.
+
+    Regression: ``Ctrl+S`` used to write ``untitled.loom`` into the default projects
+    folder without any prompt, and there was no "Save As" at all.
+    """
+    import dearpygui.dearpygui as dpg
+
+    from weasellm.ui import app as ui_app
+    from weasellm.ui.state import AppState
+
+    dpg.create_context()
+    try:
+        state = AppState()
+        tags = ui_app.build_ui(state)
+        state.load_preset("llama")
+
+        # 1. first save opens a dialog and writes nothing
+        assert state.project_path is None
+        tags["save_loom"]()
+        assert dpg.does_item_exist("save_loom_dialog")
+        assert state.project_path is None
+        dpg.delete_item("save_loom_dialog")
+
+        # 2. the dialog callback writes the file (and appends .loom if missing)
+        first = tmp_path / "my_model"
+        tags["on_save_selected"](None, {"file_path_name": str(first)})
+        saved = tmp_path / "my_model.loom"
+        assert saved.is_file()
+        assert state.project_path == saved
+        assert state.dirty is False
+
+        # 3. a later save does not ask again
+        tags["save_loom"]()
+        assert not dpg.does_item_exist("save_loom_dialog")
+
+        # 4. Save As asks again and switches the current project
+        tags["save_loom_as"]()
+        assert dpg.does_item_exist("save_loom_dialog")
+        dpg.delete_item("save_loom_dialog")
+        second = tmp_path / "copy.loom"
+        tags["on_save_selected"](None, {"file_path_name": str(second)})
+        assert second.is_file()
+        assert state.project_path == second
+        assert saved.is_file()  # the original is left alone
+    finally:
+        dpg.destroy_context()
