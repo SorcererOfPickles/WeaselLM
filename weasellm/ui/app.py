@@ -2627,6 +2627,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 start_dir=project_dir,
                 default_name=state.project_path.name if state.project_path is not None else "untitled",
                 extension=".loom",
+                # A first save stores the whole model as a project package folder
+                # (<name>/<name>.loom + full_model/ + wind_tunnel/); saving into an
+                # existing project keeps the single-file default.
+                package=state.project_path is None,
                 on_accept=lambda path: tags["save_to_path"](path),
             )
         _file_browser = dialog
@@ -2657,13 +2661,42 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         """Ask for folder + file name in the shared browser (Ctrl+Shift+S)."""
         _open_browser("save")
 
-    def _save_to_path(path) -> None:
-        """Programmatic save used by tests/automation (same code path as the browser)."""
+    def _save_to_path(path, *, package: bool | None = None) -> None:
+        """Programmatic save used by tests/automation (same code path as the browser).
+
+        ``package`` comes from the browser's footer checkbox (``accepted_package``);
+        when it is true the accepted path is already ``<name>/<name>.loom`` and the
+        whole package folder is written by :meth:`AppState.save_project_package`.
+        Callers may also drive this directly (tests/CLI) without a live dialog.
+        """
         target = Path(path)
         if target.suffix.lower() != ".loom":
             target = target.with_suffix(".loom")
-        state.save_loom(target)
+        if package is None:
+            browser = tags.get("file_browser")
+            dialog = browser() if callable(browser) else None
+            # ``_deliver`` calls this callback before it closes the browser, so an
+            # *open* browser's checkbox is the one that just accepted the path.
+            package = bool(
+                getattr(dialog, "accepted_package", False)
+                if getattr(dialog, "is_open", False)
+                else False
+            )
+        try:
+            if package:
+                # state.save_project_package() logs "已保存工程包: <dir>" itself.
+                state.save_project_package(target, target.parent)
+            else:
+                state.save_loom(target)
+                state.last_log = f"已保存: {target}"
+        except Exception as exc:  # noqa: BLE001 - the footer/log must show the failure
+            state.last_log = f"保存失败: {exc}"
+            if dpg.does_item_exist("log_text"):
+                dpg.set_value("log_text", state.last_log)
+            return
         _set_title_from_project()
+        if dpg.does_item_exist("log_text"):
+            dpg.set_value("log_text", state.last_log)
 
     def _save_loom() -> None:
         """Ctrl+S: the first save asks for a folder + name, later saves are in place."""

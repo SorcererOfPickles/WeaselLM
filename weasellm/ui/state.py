@@ -84,6 +84,27 @@ WIND_TUNNEL_FIDELITY = "fidelity_report.json"
 WT_RESULT_DISK = "disk"
 WT_RESULT_SESSION = "session"
 
+#: Sibling folders that mark a directory as a *project package* (see
+#: :meth:`AppState.save_project_package`).
+PROJECT_PACKAGE_MARKERS = ("full_model", "wind_tunnel")
+
+
+def project_package_dir(loom_path: Path) -> Path | None:
+    """The project-package folder ``loom_path`` lives in, or ``None``.
+
+    A package is ``<name>/<name>.loom`` beside the exported ``full_model/`` and
+    ``wind_tunnel/`` folders.  Opening such a project must also point subsequent
+    export / Wind-Tunnel runs at that folder, not at the default exports directory.
+    """
+    try:
+        parent = Path(loom_path).expanduser().parent
+        for marker in PROJECT_PACKAGE_MARKERS:
+            if (parent / marker).is_dir():
+                return parent
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None
+
 
 def normalize_wt_status(status: str | None) -> str:
     """Map a (possibly legacy) status string onto the canonical lifecycle enum."""
@@ -1338,6 +1359,41 @@ class AppState:
         self.last_log = f"已保存工程: {target.name}"
         return target
 
+    def save_project_package(self, loom_path: Path, package_dir: Path | None = None) -> Path:
+        """Save the whole model as one project package folder.
+
+        Layout written into ``package_dir`` (``<name>/`` by default)::
+
+            <name>/<name>.loom        the editable project
+            <name>/full_model/        generated model.py / config.json / trainer
+            <name>/wind_tunnel/       proxy model + bench.py baseline
+            <name>/architecture.json  the bundle manifest (for the exported code)
+            <name>/requirements.txt
+
+        The export is the *fast* export (``verify=False``): a save must never block
+        on the 200 M-parameter ``--dry-run``.  This is the single implementation
+        shared by the GUI save browser, the CLI and the tests; :meth:`save_loom`
+        remains the single-file path used when the package checkbox is off.
+        Returns the inner ``.loom`` path.
+        """
+        target = Path(loom_path)
+        folder = Path(package_dir) if package_dir is not None else target.parent
+        folder.mkdir(parents=True, exist_ok=True)
+        if target.parent != folder:
+            target = folder / target.name
+        target.write_text(self.blueprint.model_dump_json(indent=2, by_alias=True), encoding="utf-8")
+        self.project_path = target
+        self.export_dir = folder
+        self.dirty = False
+        try:
+            self.export_code_subprocess(folder, verify=False)
+        except Exception as exc:  # noqa: BLE001 - the .loom is saved; report the export
+            self.last_log = f"已保存工程包: {folder}\n导出失败: {exc}"
+            return target
+        # Keep the "已保存工程包:" line first and exact; the export summary follows.
+        self.last_log = f"已保存工程包: {folder}\n{self.last_log}"
+        return target
+
     def load_loom(self, path: Path) -> None:
         """Load a ``.loom`` project.
 
@@ -1345,11 +1401,16 @@ class AppState:
         new projects use fully-qualified keys (``"llama_block.attn"``) while old
         projects keep their legacy bare keys (``"attn"``).  Nothing is rewritten
         on load, so old checkpoints/projects stay loadable.
+
+        When the file lives in a project package (siblings ``full_model/`` or
+        ``wind_tunnel/``), ``export_dir`` follows it so later exports and Wind-Tunnel
+        runs land inside the package; a plain ``.loom`` clears it back to the default.
         """
         self.document_epoch += 1
         self.history.push(self.blueprint)
         self.blueprint = ArchBlueprint.model_validate_json(path.read_text(encoding="utf-8"))
         self.project_path = path
+        self.export_dir = project_package_dir(path)
         self.dirty = False
         self.active_graph = "diagram"
         self.nav_stack = [("L0", "模型总览")]

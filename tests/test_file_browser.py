@@ -57,6 +57,7 @@ def make_dialog(dpg, tmp_path, monkeypatch):
         start_dir: Path | None = None,
         default_name: str = "",
         extension: str = ".loom",
+        package: bool = False,
         title: str = "Test dialog",
         on_accept=None,
     ) -> tuple[FileBrowserDialog, list[Path]]:
@@ -67,6 +68,7 @@ def make_dialog(dpg, tmp_path, monkeypatch):
             start_dir=start_dir if start_dir is not None else tmp_path,
             default_name=default_name,
             extension=extension,
+            package=package,
             on_accept=on_accept if on_accept is not None else accepted.append,
         )
         dialog.open()
@@ -228,7 +230,18 @@ def test_overwrite_confirmation_blocks_then_delivers(dpg, make_dialog, tmp_path)
     assert dialog.is_open is True
     assert dialog.pending_overwrite == existing.resolve()
     assert _has(dialog.last_error, "覆盖", "overwrite")
-    assert dpg.does_item_exist(dialog._overwrite_window)
+    # The confirmation is an inline footer row, never a nested modal window: the
+    # browser itself is the only modal window in the context.
+    assert dialog.overwrite_visible is True
+    assert dpg.get_item_configuration(dialog.tags["overwrite_row"])["show"] is True
+    modal_windows = [
+        item
+        for item in dpg.get_all_items()
+        if dpg.get_item_type(item) == "mvAppItemType::mvWindowAppItem"
+        and dpg.get_item_configuration(item).get("modal")
+    ]
+    assert len(modal_windows) == 1, modal_windows
+    assert dpg.get_item_configuration(modal_windows[0])["label"] == dialog.title
 
     assert dialog.confirm_overwrite() is True
     assert accepted == [existing.resolve()]
@@ -246,8 +259,12 @@ def test_overwrite_confirmation_can_be_cancelled(dpg, make_dialog, tmp_path) -> 
     dialog.cancel_overwrite()
     assert accepted == []
     assert dialog.pending_overwrite is None
+    assert dialog.overwrite_visible is False
+    assert dpg.get_item_configuration(dialog.tags["overwrite_row"])["show"] is False
     assert dialog.is_open is True
     assert dialog.last_error == ""
+    # Cancelling never touches the typed file name.
+    assert dpg.get_value(dialog.tags["name"]) == "keep"
 
 
 def test_directory_mode_accepts_the_current_folder(dpg, make_dialog, tmp_path) -> None:
@@ -675,6 +692,143 @@ def test_new_folder_prompt_is_visible_in_a_real_viewport(viewport_dpg, tmp_path,
         assert dpg.is_item_shown(row) is False
         labels = [str(dpg.get_item_label(row)) for row in _selectable_rows(dpg, dialog.tags["list"])]
         assert any("视口 新建" in label for label in labels), labels
+    finally:
+        with contextlib.suppress(Exception):
+            dialog.close()
+        with contextlib.suppress(Exception):
+            _render(dpg, 2)
+
+
+# ---------------------------------------------------------------------------
+# Real-viewport regression: the overwrite confirmation must actually be visible.
+#
+# Same bug class as the new-folder prompt above: the old ``_ask_overwrite`` opened a
+# nested ``dpg.window(modal=True)``, which DearPyGui silently hides while the browser's
+# modal is open, so a real user never saw the confirmation.  It is now an inline footer
+# row that grows the footer; these checks read the *real* widget rectangles and prove
+# Enter writes / Esc-Cancel writes nothing and leaves the dialog open.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("mode", ["save", "open"])
+def test_overwrite_confirmation_is_visible_in_a_real_viewport(
+    viewport_dpg, mode, tmp_path, monkeypatch
+) -> None:
+    dpg = viewport_dpg
+    monkeypatch.setenv(file_browser.STATE_ENV, str(tmp_path / "state.json"))
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    existing = tree / "我的模型.loom"
+    existing.write_text("old", encoding="utf-8")
+    written: list[Path] = []
+
+    def on_accept(path) -> None:
+        written.append(Path(path))
+        if mode == "save":
+            Path(path).write_text("new", encoding="utf-8")
+
+    dialog = FileBrowserDialog(
+        mode=mode,
+        title="Overwrite",
+        start_dir=tree,
+        default_name="我的模型",
+        package=False,
+        on_accept=on_accept,
+    )
+    try:
+        dialog.open()
+        _render(dpg, 5)
+        dialog.relayout()
+        _render(dpg, 2)
+        base_footer_h = dpg.get_item_rect_size(dialog.tags["footer"])[1]
+
+        def request_confirmation() -> None:
+            if mode == "save":
+                _run(
+                    dpg,
+                    dpg.get_item_configuration(dialog.tags["accept"])["callback"],
+                    dialog.tags["accept"],
+                    None,
+                )
+            else:
+                # Open mode has no overwrite path; the row still has to render and
+                # respond to Esc for the shared footer layout.
+                dialog._ask_overwrite(existing)
+
+        request_confirmation()
+        _render(dpg, 3)
+        dialog.relayout()
+        _render(dpg, 2)
+
+        row = dialog.tags["overwrite_row"]
+        assert dialog.overwrite_visible is True
+        assert dpg.is_item_shown(row) is True
+        assert dpg.get_item_configuration(row)["show"] is True
+        row_w, row_h = dpg.get_item_rect_size(row)
+        assert row_w > 0 and row_h > 0, (row_w, row_h)
+        assert dpg.get_item_rect_size(dialog.tags["overwrite_prompt"])[0] > 0
+        assert dpg.get_item_rect_size(dialog.tags["overwrite_confirm"])[0] > 0
+        assert dpg.get_item_rect_size(dialog.tags["overwrite_cancel"])[0] > 0
+        prompt = str(dpg.get_value(dialog.tags["overwrite_prompt"]))
+        assert prompt == dialog._overwrite_prompt_text()
+        assert _has(prompt, "文件已存在", "already exists")
+        footer_h = dpg.get_item_rect_size(dialog.tags["footer"])[1]
+        assert footer_h >= base_footer_h + dialog._overwrite_row_height(1.0) - 2, (
+            footer_h,
+            base_footer_h,
+        )
+
+        # It survives a live resize (the footer owns the row).
+        dpg.set_item_width(dialog.window_tag, 760)
+        dpg.set_item_height(dialog.window_tag, 520)
+        _render(dpg, 4)
+        dialog.relayout()
+        _render(dpg, 2)
+        assert dpg.is_item_shown(row) is True
+        resized_w, resized_h = dpg.get_item_rect_size(row)
+        assert resized_w > 0 and resized_h > 0, (resized_w, resized_h)
+        assert dpg.get_item_rect_size(dialog.tags["overwrite_confirm"])[0] > 0
+
+        # Cancel writes nothing, changes nothing and keeps the dialog open.
+        _run(
+            dpg,
+            dpg.get_item_configuration(dialog.tags["overwrite_cancel"])["callback"],
+            dialog.tags["overwrite_cancel"],
+            None,
+        )
+        _render(dpg, 3)
+        dialog.relayout()
+        _render(dpg, 2)
+        assert dialog.is_open is True
+        assert dialog.overwrite_visible is False
+        assert dpg.is_item_shown(row) is False
+        assert existing.read_text(encoding="utf-8") == "old"
+        assert written == []
+        assert dpg.get_value(dialog.tags["name"]) == "我的模型"
+        assert dpg.get_item_rect_size(dialog.tags["footer"])[1] < footer_h
+
+        # Enter (the real key handler) accepts: save mode writes the file.
+        request_confirmation()
+        _render(dpg, 3)
+        dialog.relayout()
+        _render(dpg, 2)
+        handlers = [
+            child
+            for child in (dpg.get_item_children(dialog._key_registry, 1) or [])
+            if dpg.get_item_type(child) == "mvAppItemType::mvKeyPressHandler"
+        ]
+        return_handler = next(
+            child
+            for child in handlers
+            if dpg.get_item_configuration(child)["key"] == dpg.mvKey_Return
+        )
+        _run(dpg, dpg.get_item_configuration(return_handler)["callback"], return_handler, None)
+        _render(dpg, 2)
+
+        assert dialog.is_open is False
+        assert written == [existing.resolve()]
+        if mode == "save":
+            assert existing.read_text(encoding="utf-8") == "new"
+        else:
+            assert existing.read_text(encoding="utf-8") == "old"
     finally:
         with contextlib.suppress(Exception):
             dialog.close()

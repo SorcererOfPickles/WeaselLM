@@ -111,6 +111,40 @@ def _assert_rows_visible(width: int, height: int) -> None:
         assert name in labels, (width, height, "missing label", name)
 
 
+def _assert_overwrite_row_visible(dialog, width: int, height: int) -> tuple[float, float]:
+    """The inline overwrite confirmation must occupy a real footer rectangle.
+
+    Same bug class as the old new-folder prompt: a nested ``dpg.window(modal=True)``
+    is silently hidden behind the browser's modal, so the user saw nothing.  This
+    reads the live widget rectangle after the row is shown at the current size/scale.
+    """
+    dialog._ask_overwrite(tree_path / "one.loom")
+    for _ in range(2):
+        dpg.render_dearpygui_frame()
+    dialog.relayout()
+    for _ in range(2):
+        dpg.render_dearpygui_frame()
+    row = dialog.tags["overwrite_row"]
+    assert dpg.is_item_shown(row) is True, (width, height, "overwrite row not shown")
+    rw, rh = _state_size(row)
+    assert rw > 0 and rh > 0, (width, height, "overwrite row has no rectangle", rw, rh)
+    for name in ("overwrite_prompt", "overwrite_confirm", "overwrite_cancel"):
+        cw, ch = _state_size(dialog.tags[name])
+        assert cw > 0 and ch > 0, (width, height, f"{name} has no rectangle", cw, ch)
+    _assert_inside(width, height)
+    return rw, rh
+
+
+def _cancel_overwrite(dialog) -> None:
+    dialog.cancel_overwrite()
+    for _ in range(2):
+        dpg.render_dearpygui_frame()
+    dialog.relayout()
+    for _ in range(2):
+        dpg.render_dearpygui_frame()
+    assert dialog.overwrite_visible is False
+
+
 def main() -> int:
     tree = Path(tempfile.mkdtemp(prefix="weasellm_fb_layout_"))
     for name in FOLDERS:
@@ -123,7 +157,8 @@ def main() -> int:
     dpg.setup_dearpygui()
     dpg.show_viewport()
 
-    global window_tag, root_tag, footer_tag, list_tag
+    global window_tag, root_tag, footer_tag, list_tag, tree_path
+    tree_path = tree
     failures: list[str] = []
     try:
         for scale in SCALES:
@@ -157,13 +192,28 @@ def main() -> int:
                         _assert_rows_visible(width, height)
                     except AssertionError as exc:
                         failures.append(f"scale={scale:.2f} size={width}x{height}: rows: {exc}")
+                    overwrite_w = overwrite_h = 0.0
+                    try:
+                        overwrite_w, overwrite_h = _assert_overwrite_row_visible(dialog, width, height)
+                    except AssertionError as exc:
+                        failures.append(
+                            f"scale={scale:.2f} size={width}x{height}: overwrite row: {exc}"
+                        )
+                    finally:
+                        try:
+                            _cancel_overwrite(dialog)
+                        except AssertionError as exc:
+                            failures.append(
+                                f"scale={scale:.2f} size={width}x{height}: overwrite cancel: {exc}"
+                            )
                     lw, _lh = _state_size(list_tag)
                     row_widths = [int(_state_size(row)[0]) for row in _list_rows()]
                     print(
                         f"scale={scale:.2f} requested={width}x{height} actual={ww:.0f}x{wh:.0f} "
                         f"window=({wx:.0f},{wy:.0f}) footer=({fx:.0f},{fy:.0f},{fw:.0f},{fh:.0f}) "
                         f"inside={fy + fh <= wy + wh + 0.5} list_w={lw:.0f} "
-                        f"rows={len(row_widths)} row_w={min(row_widths, default=0)}..{max(row_widths, default=0)}"
+                        f"rows={len(row_widths)} row_w={min(row_widths, default=0)}..{max(row_widths, default=0)} "
+                        f"overwrite_row={overwrite_w:.0f}x{overwrite_h:.0f}"
                     )
             finally:
                 dialog.close()

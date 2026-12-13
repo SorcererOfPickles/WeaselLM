@@ -1,6 +1,6 @@
 # GUI dogfood raw results
 
-git: `de9dafdda738d5f651ae0c3cae9164f5a9cef175`  |  duration: 27.1s
+git: `e7b92944bd59f96415fc95a1b958c6a305323a90`  |  duration: 27.1s
 
 ## 1. Blank project -> L0 Graph Edit — **PASS**
 layers: Callback
@@ -124,6 +124,8 @@ layers: Callback
 - [PASS] first save opens the in-app file browser
 - [PASS] project file written
 - [PASS] saved file is a .loom
+- [PASS] the first save wrote a project package folder
+- [PASS] the package folder became the export target
 - [PASS] project is clean after save
 - [PASS] the browser closed after save
 - [PASS] rebuilt studio starts from the default preset
@@ -152,6 +154,8 @@ layers: Callback
 - [PASS] ledger no longer reports ACTUAL as N/A
 - [PASS] non-synthetic run really used the local corpus
 - [PASS] export action verified the model
+- [PASS] export target is the saved project package
+- [PASS] the package folder holds the .loom next to the export bundle
 - [PASS] bundle contains full_model/model.py
 - [PASS] bundle contains full_model/config.json
 - [PASS] bundle contains wind_tunnel/bench.py

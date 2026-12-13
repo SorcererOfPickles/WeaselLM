@@ -326,6 +326,13 @@ class FileBrowserDialog:
         Called once with the absolute :class:`Path` of the chosen file/folder after
         the dialog closes.  Exceptions raised by the callback are shown as a status
         message and the dialog stays open.
+    package:
+        ``save`` mode only: render the ``Save as project package`` checkbox.  When
+        it is on, accepting writes ``<name>/<name>.loom`` and lets the parent run the
+        fast export into ``<name>/``.  ``None`` means "on", i.e. the default for a
+        first save; :class:`weasellm.ui.app` passes ``False`` when a project already
+        exists.  The checkbox's live value is exposed as :attr:`package` and the
+        value used for the accepted path as :attr:`accepted_package`.
     """
 
     def __init__(
@@ -336,6 +343,7 @@ class FileBrowserDialog:
         start_dir: Path | None = None,
         default_name: str = "",
         extension: str = ".loom",
+        package: bool | None = None,
         on_accept: Callable[[Path], None],
     ) -> None:
         if mode not in FILE_BROWSER_MODES:
@@ -347,6 +355,12 @@ class FileBrowserDialog:
         self.title = str(title or _txt("file_browser.title", "文件浏览器", "File Browser"))
         self.extension = normalize_extension(extension)
         self.default_name = str(default_name or "")
+        # "First save" is the only save that can become a project package: a later
+        # Save As into an existing project keeps the single-file default (the caller
+        # passes ``package=state.project_path is None``; direct callers get the
+        # first-save default here).
+        self.package = bool(mode == "save") if package is None else bool(package)
+        self.accepted_package = False
         self._on_accept = on_accept
 
         self.tags: dict[str, int | str] = {}
@@ -358,10 +372,11 @@ class FileBrowserDialog:
         self._tag: int | str | None = None
         self._resize_registry: int | str | None = None
         self._key_registry: int | str | None = None
-        self._overwrite_window: int | str | None = None
         self._new_folder_window: int | str | None = None
         self._new_folder_visible = False
+        self._overwrite_visible = False
         self._pending_overwrite: Path | None = None
+        self._pending_package = False
         self._window_size = (940, 660)
         self._header_width = 0
         self._nav_width = 0
@@ -423,6 +438,11 @@ class FileBrowserDialog:
     @property
     def pending_overwrite(self) -> Path | None:
         return self._pending_overwrite
+
+    @property
+    def overwrite_visible(self) -> bool:
+        """True while the inline overwrite confirmation row is showing."""
+        return self._overwrite_visible
 
     @property
     def entries(self) -> list[str]:
@@ -528,6 +548,11 @@ class FileBrowserDialog:
         # (never the footer or the list's minimum) so the dialog still fits.
         if self._new_folder_visible:
             top_h = min(content_h, top_h + self._new_folder_row_height(scale))
+        # The inline overwrite confirmation lives in the footer; showing it grows the
+        # footer (the same trick as the new-folder row) instead of opening a nested
+        # modal window, which DearPyGui silently hides behind an open modal.
+        if self._overwrite_visible:
+            bottom_h = min(content_h, bottom_h + self._overwrite_row_height(scale))
 
         # Never let fixed bars squeeze the list below its minimum; shrink them in
         # the order bottom -> top, keeping the footer inside the window.
@@ -580,6 +605,12 @@ class FileBrowserDialog:
         new_folder_input_w = max(
             60, content_w - new_folder_create_w - new_folder_cancel_w - 2 * _GAP_X
         )
+        overwrite_confirm_w = int(_clamp(round(132 * scale), 96, max(96, footer_inner // 3)))
+        overwrite_cancel_w = int(_clamp(round(84 * scale), 64, max(64, footer_inner // 4)))
+        overwrite_prompt_w = max(
+            80,
+            footer_inner - overwrite_confirm_w - overwrite_cancel_w - 2 * _GAP_X,
+        )
 
         return {
             "window_w": win_w,
@@ -611,6 +642,9 @@ class FileBrowserDialog:
             "new_folder_input_w": new_folder_input_w,
             "new_folder_create_w": new_folder_create_w,
             "new_folder_cancel_w": new_folder_cancel_w,
+            "overwrite_confirm_w": overwrite_confirm_w,
+            "overwrite_cancel_w": overwrite_cancel_w,
+            "overwrite_prompt_w": overwrite_prompt_w,
             "accept_label": self._accept_label(),
         }
 
@@ -618,6 +652,11 @@ class FileBrowserDialog:
     def _new_folder_row_height(scale: float) -> int:
         """Height the inline new-folder row adds to the top bar."""
         return max(22, int(round(28 * scale))) + _GAP_Y
+
+    @staticmethod
+    def _overwrite_row_height(scale: float) -> int:
+        """Height the inline overwrite confirmation row adds to the footer."""
+        return max(24, int(round(30 * scale))) + _GAP_Y
 
     def _accept_label(self) -> str:
         if self.mode == "save":
@@ -790,6 +829,30 @@ class FileBrowserDialog:
                         wrap=plan["status_w"],
                         color=get_tokens()["text_secondary"],
                     )
+                    # Inline overwrite confirmation (hidden until a collision).  It has
+                    # to live *inside* the modal browser: DearPyGui silently hides a
+                    # nested `dpg.window(modal=True)`, which is why the old prompt never
+                    # appeared in a real viewport.  The footer grows this one row
+                    # instead; Enter = overwrite, Esc = cancel (see the key handlers).
+                    with dpg.group(tag=f"{tag}_overwrite_row", horizontal=True, show=False):
+                        self.tags["overwrite_prompt"] = dpg.add_text(
+                            self._overwrite_prompt_text(),
+                            color=get_tokens()["text_primary"],
+                            wrap=plan["overwrite_prompt_w"],
+                        )
+                        self.tags["overwrite_confirm"] = dpg.add_button(
+                            tag=f"{tag}_overwrite_confirm",
+                            label=self._overwrite_confirm_text(),
+                            callback=self._on_overwrite_confirm,
+                            width=plan["overwrite_confirm_w"],
+                        )
+                        dpg.bind_item_theme(self.tags["overwrite_confirm"], get_danger_button_theme())
+                        self.tags["overwrite_cancel"] = dpg.add_button(
+                            tag=f"{tag}_overwrite_cancel",
+                            label=_txt("file_browser.cancel", "取消", "Cancel"),
+                            callback=self._on_overwrite_cancel,
+                            width=plan["overwrite_cancel_w"],
+                        )
                     with dpg.group(horizontal=True):
                         self.tags["accept"] = dpg.add_button(
                             label=plan["accept_label"],
@@ -802,6 +865,17 @@ class FileBrowserDialog:
                             width=plan["cancel_w"],
                         )
                         dpg.bind_item_theme(self.tags["accept"], get_accent_button_theme())
+                        if self.mode == "save":
+                            self.tags["package"] = dpg.add_checkbox(
+                                tag=f"{tag}_package",
+                                label=_txt(
+                                    "file_browser.package",
+                                    "保存为工程包 (文件夹)",
+                                    "Save as project package",
+                                ),
+                                default_value=self.package,
+                                callback=self._on_package_toggle,
+                            )
 
         self.tags["root"] = f"{tag}_root"
         self.tags["top"] = f"{tag}_top"
@@ -810,6 +884,7 @@ class FileBrowserDialog:
         self.tags["list"] = f"{tag}_list"
         self.tags["footer"] = f"{tag}_footer"
         self.tags["new_folder_row"] = f"{tag}_new_folder_row"
+        self.tags["overwrite_row"] = f"{tag}_overwrite_row"
 
         dpg.bind_item_theme(tag, get_compact_panel_theme())
         _center_window(tag, width, height, self._viewport_size())
@@ -830,10 +905,12 @@ class FileBrowserDialog:
         except Exception:  # noqa: BLE001 - older DPG builds without resize handlers
             self._resize_registry = None
 
-        # Esc cancels the inline new-folder prompt (Enter is handled by the input).
+        # Esc cancels the inline new-folder prompt / the inline overwrite confirmation
+        # (Enter is handled by the inputs and, for the confirmation, by its own handler).
         try:
             with dpg.handler_registry(tag=f"{tag}_keys") as key_registry:
                 dpg.add_key_press_handler(dpg.mvKey_Escape, callback=self._on_escape_key)
+                dpg.add_key_press_handler(dpg.mvKey_Return, callback=self._on_return_key)
             self._key_registry = key_registry
         except Exception:  # noqa: BLE001 - key handlers are a convenience
             self._key_registry = None
@@ -862,8 +939,8 @@ class FileBrowserDialog:
             pass
 
     def close(self) -> None:
-        """Delete the dialog window and any modal helpers; safe to call twice."""
-        for key in ("overwrite", "new_folder"):
+        """Delete the dialog window and its inline helpers; safe to call twice."""
+        for key in ("new_folder",):
             item = getattr(self, f"_{key}_window", None)
             if item is not None:
                 try:
@@ -873,6 +950,8 @@ class FileBrowserDialog:
                     pass
                 setattr(self, f"_{key}_window", None)
         self._pending_overwrite = None
+        self._pending_package = False
+        self._overwrite_visible = False
         self._new_folder_visible = False
 
         if self._key_registry is not None:
@@ -985,6 +1064,9 @@ class FileBrowserDialog:
         footer_y = content_y + content_h - bottom_h
         nf_create_w = int(_clamp(round(96 * scale), 64, max(64, content_w // 3)))
         nf_cancel_w = int(_clamp(round(80 * scale), 56, max(56, content_w // 4)))
+        footer_inner = max(40, content_w - 4)
+        ow_confirm_w = int(_clamp(round(132 * scale), 96, max(96, footer_inner // 3)))
+        ow_cancel_w = int(_clamp(round(84 * scale), 64, max(64, footer_inner // 4)))
         plan.update(
             {
                 "top_h": top_h,
@@ -1002,6 +1084,9 @@ class FileBrowserDialog:
                 "new_folder_input_w": max(60, content_w - nf_create_w - nf_cancel_w - 2 * _GAP_X),
                 "new_folder_create_w": nf_create_w,
                 "new_folder_cancel_w": nf_cancel_w,
+                "overwrite_confirm_w": ow_confirm_w,
+                "overwrite_cancel_w": ow_cancel_w,
+                "overwrite_prompt_w": max(80, footer_inner - ow_confirm_w - ow_cancel_w - 2 * _GAP_X),
             }
         )
         return plan
@@ -1028,6 +1113,9 @@ class FileBrowserDialog:
             dpg.configure_item(self.tags["new_folder_input"], width=plan["new_folder_input_w"])
             dpg.configure_item(self.tags["new_folder_create"], width=plan["new_folder_create_w"])
             dpg.configure_item(self.tags["new_folder_cancel"], width=plan["new_folder_cancel_w"])
+            dpg.configure_item(self.tags["overwrite_confirm"], width=plan["overwrite_confirm_w"])
+            dpg.configure_item(self.tags["overwrite_cancel"], width=plan["overwrite_cancel_w"])
+            dpg.configure_item(self.tags["overwrite_prompt"], wrap=plan["overwrite_prompt_w"])
         except Exception:  # noqa: BLE001 - item disappearing during close
             return
 
@@ -1582,11 +1670,25 @@ class FileBrowserDialog:
             self._set_error(_txt("file_browser.accept_failed", "操作失败: {err}", "Action failed: {err}", err=exc))
 
     def _accept_impl(self) -> None:
+        # Enter / the accept button are also the confirmation shortcut: while the
+        # inline row is showing, they mean "overwrite" (Esc means "cancel").
+        if self._pending_overwrite is not None:
+            self.confirm_overwrite()
+            return
         if self.mode == "directory":
             self._deliver(self._current)
             return
 
         raw_name = self._name_value()
+        if self.mode == "open" and not raw_name:
+            # "Pick the package folder": the open browser may sit *inside* a project
+            # package; accepting with no name then loads its only .loom.
+            only = _single_loom(self._current)
+            if only is not None:
+                self._deliver(only)
+                return
+            self._set_error(_txt("file_browser.enter_name", "请填写文件名", "Enter a file name"))
+            return
         if not raw_name:
             self._set_error(_txt("file_browser.enter_name", "请填写文件名", "Enter a file name"))
             return
@@ -1597,11 +1699,6 @@ class FileBrowserDialog:
         if self.mode == "save":
             if not target.suffix and extension:
                 target = target.with_name(target.name + extension)
-            if target.is_dir():
-                self._set_error(
-                    _txt("file_browser.is_folder", "同名文件夹已存在: {path}", "A folder with that name exists: {path}", path=target)
-                )
-                return
             if not target.parent.is_dir():
                 self._set_error(
                     _txt(
@@ -1612,6 +1709,14 @@ class FileBrowserDialog:
                     )
                 )
                 return
+            if self.package:
+                self._accept_package(target)
+                return
+            if target.is_dir():
+                self._set_error(
+                    _txt("file_browser.is_folder", "同名文件夹已存在: {path}", "A folder with that name exists: {path}", path=target)
+                )
+                return
             if target.exists():
                 self._ask_overwrite(target)
                 return
@@ -1620,6 +1725,11 @@ class FileBrowserDialog:
 
         # open
         if target.is_dir():
+            # A project package is a folder: picking it loads its single .loom.
+            only = _single_loom(target)
+            if only is not None:
+                self._deliver(only)
+                return
             self._navigate(target, record=True)
             return
         if not target.exists() and extension and target.suffix.lower() != extension.lower():
@@ -1636,72 +1746,125 @@ class FileBrowserDialog:
             return
         self._deliver(target)
 
-    def _ask_overwrite(self, target: Path) -> None:
-        self._set_error(
-            _txt("file_browser.overwrite_warning", "文件已存在，是否覆盖？", "The file already exists. Overwrite it?")
-        )
-        self._delete_overwrite_window()
-        self._pending_overwrite = target
-        scale = self._ui_scale()
-        width = max(360, int(round(460 * scale)))
-        height = max(150, int(round(170 * scale)))
-        tag = f"{self._tag}_overwrite"
-        with dpg.window(
-            tag=tag,
-            label=_txt("file_browser.overwrite_title", "确认覆盖", "Confirm overwrite"),
-            modal=True,
-            width=width,
-            height=height,
-            no_resize=True,
-            no_scrollbar=True,
-            no_scroll_with_mouse=True,
-        ):
-            dpg.add_text(
-                _txt("file_browser.overwrite_body", "将覆盖已有文件：", "This will overwrite the existing file:"),
-                color=get_tokens()["text_secondary"],
-                wrap=max(200, width - 32),
-            )
-            dpg.add_text(str(target), color=get_tokens()["accent"], wrap=max(200, width - 32))
-            with dpg.group(horizontal=True):
-                overwrite = dpg.add_button(
-                    label=_txt("file_browser.overwrite", "覆盖 Overwrite", "Overwrite"),
-                    callback=self._on_overwrite_confirm,
-                    width=int(140 * scale),
-                )
-                dpg.bind_item_theme(overwrite, get_danger_button_theme())
-                dpg.add_button(
-                    label=_txt("file_browser.cancel", "取消", "Cancel"),
-                    callback=self._on_overwrite_cancel,
-                    width=int(90 * scale),
-                )
-        self._overwrite_window = tag
-        _center_window(tag, width, height, self._viewport_size())
+    # -- project package -------------------------------------------------------
+    def _accept_package(self, target: Path) -> None:
+        """Accept ``<name>.loom`` as ``<name>/<name>.loom`` (a project package).
+
+        The folder is created here (or an empty one reused); a *non-empty* folder is
+        never written into without the inline confirmation.  A file occupying the
+        folder name is skipped with the same `` (2)`` suffix logic the new-folder
+        prompt uses.
+        """
+        base = target.with_suffix("") if target.suffix else target
+        package_dir = self._package_dir_for(base)
+        inner = package_dir / target.name
+        if package_dir.exists() and not _dir_is_empty(package_dir):
+            self._ask_overwrite(inner, package=True)
+            return
+        self._deliver(inner, package=True)
+
+    def _package_dir_for(self, base: Path) -> Path:
+        """``base`` (or ``base (2)``…) as a directory, creating it when absent.
+
+        An existing empty directory is reused; an existing non-empty directory is
+        returned untouched so the caller can ask before overwriting it.
+        """
+        suffix = 0
+        while True:
+            candidate = base if suffix == 0 else base.with_name(f"{base.name} ({suffix + 1})")
+            try:
+                if candidate.is_dir():
+                    return candidate
+                if candidate.exists():
+                    suffix += 1
+                    if suffix > 9999:
+                        raise OSError("too many entries share that name")
+                    continue
+                candidate.mkdir(parents=False, exist_ok=False)
+                return candidate
+            except FileExistsError:
+                suffix += 1
+                if suffix > 9999:
+                    raise OSError("too many entries share that name") from None
+
+    # -- overwrite confirmation (inline footer row) ----------------------------
+    @staticmethod
+    def _overwrite_prompt_text() -> str:
+        return _txt("file_browser.overwrite_prompt", "文件已存在，覆盖？", "The file already exists. Overwrite it?")
+
+    @staticmethod
+    def _overwrite_confirm_text() -> str:
+        return _txt("file_browser.overwrite_replace", "覆盖 / 替换", "Overwrite / Replace")
+
+    def _focus_overwrite_confirm(self) -> None:
+        item = self.tags.get("overwrite_confirm")
         try:
-            dpg.focus_item(overwrite)
-        except Exception:  # noqa: BLE001
+            if item is not None and dpg.does_item_exist(item):
+                dpg.focus_item(item)
+        except Exception:  # noqa: BLE001 - no viewport / focus unavailable
             pass
 
-    def _delete_overwrite_window(self) -> None:
-        if self._overwrite_window is not None:
+    def _ask_overwrite(self, target: Path, *, package: bool = False) -> None:
+        """Show the inline footer confirmation (never a nested modal window).
+
+        DearPyGui silently hides a ``dpg.window(modal=True)`` created while another
+        modal is open, so the old prompt never appeared in a real viewport.  The row
+        lives inside this dialog's footer; the footer grows by one row and the dialog
+        stays open until Enter (overwrite) or Esc / Cancel (keep everything typed).
+        """
+        self._pending_overwrite = target
+        self._pending_package = bool(package)
+        self._overwrite_visible = True
+        row = self.tags.get("overwrite_row")
+        if row is not None and dpg.does_item_exist(row):
             try:
-                if dpg.does_item_exist(self._overwrite_window):
-                    dpg.delete_item(self._overwrite_window)
+                dpg.configure_item(row, show=True)
             except Exception:  # noqa: BLE001
                 pass
-        self._overwrite_window = None
+        # The row lives in the fixed footer, so the footer has to grow.
+        self.relayout()
+        self._focus_overwrite_confirm()
+        if package:
+            message = _txt(
+                "file_browser.overwrite_package_target",
+                "工程包已存在，覆盖将写入: {path}",
+                "The project package exists; overwriting writes into: {path}",
+                path=target.parent,
+            )
+        else:
+            message = _txt(
+                "file_browser.overwrite_target",
+                "将覆盖: {path}",
+                "Will overwrite: {path}",
+                path=target,
+            )
+        self._set_error(message)
+
+    def _hide_overwrite_prompt(self) -> None:
+        """Hide the inline row, forget the pending target and restore the layout."""
+        self._overwrite_visible = False
         self._pending_overwrite = None
+        self._pending_package = False
+        row = self.tags.get("overwrite_row")
+        if row is not None and dpg.does_item_exist(row):
+            try:
+                dpg.configure_item(row, show=False)
+            except Exception:  # noqa: BLE001
+                pass
+            self.relayout()
 
     def confirm_overwrite(self) -> bool:
-        """Confirm a pending overwrite (same path the modal's button takes)."""
+        """Confirm a pending overwrite (same path the row's button takes)."""
         target = self._pending_overwrite
+        package = self._pending_package
         if target is None:
             return False
-        self._delete_overwrite_window()
-        return self._deliver(target)
+        self._hide_overwrite_prompt()
+        return self._deliver(target, package=package)
 
     def cancel_overwrite(self) -> None:
         had_pending = self._pending_overwrite is not None
-        self._delete_overwrite_window()
+        self._hide_overwrite_prompt()
         if had_pending:
             self._set_status(_txt("file_browser.cancelled", "已取消", "Cancelled"))
 
@@ -1711,14 +1874,18 @@ class FileBrowserDialog:
     def _on_overwrite_cancel(self, *args: Any) -> None:
         self.cancel_overwrite()
 
-    def _deliver(self, target: Path) -> bool:
+    def _deliver(self, target: Path, *, package: bool | None = None) -> bool:
         try:
             final = resolve_path(target, self._current)
         except Exception:  # noqa: BLE001
             final = target
+        # The accept callback runs before close(); app.py reads this flag to decide
+        # between a single .loom save and a project package.
+        self.accepted_package = bool(self.package if package is None else package)
         try:
             self._on_accept(final)
         except Exception as exc:  # noqa: BLE001 - visible error, dialog stays open
+            self.accepted_package = False
             self._set_error(
                 _txt("file_browser.callback_failed", "无法完成操作: {err}", "Could not complete the action: {err}", err=exc)
             )
@@ -1809,9 +1976,27 @@ class FileBrowserDialog:
         self._hide_new_folder_prompt(cancelled=True)
 
     def _on_escape_key(self, *args: Any) -> None:
-        """Esc closes only the inline new-folder prompt (other Esc handlers remain)."""
+        """Esc cancels the inline prompts only (the dialog itself stays open)."""
+        if self._pending_overwrite is not None:
+            self.cancel_overwrite()
+            return
         if self._new_folder_visible:
             self._hide_new_folder_prompt(cancelled=True)
+
+    def _on_return_key(self, *args: Any) -> None:
+        """Enter confirms a pending overwrite (the spec's keyboard shortcut)."""
+        if self._pending_overwrite is not None:
+            self.confirm_overwrite()
+
+    def _on_package_toggle(self, sender: Any = None, app_data: Any = None, user_data: Any = None) -> None:
+        """The footer checkbox decides whether accept writes a package or a file."""
+        if app_data is None:
+            item = self.tags.get("package")
+            try:
+                app_data = dpg.get_value(item) if item is not None else self.package
+            except Exception:  # noqa: BLE001
+                app_data = self.package
+        self.package = bool(app_data)
 
     # Backwards-compatible name for callers/tests written against the old modal.
     def _open_new_folder_prompt(self) -> None:
@@ -2026,6 +2211,35 @@ def _is_dir(path: Path) -> bool:
         return path.is_dir()
     except (OSError, RuntimeError):
         return False
+
+
+def _dir_is_empty(folder: Path) -> bool:
+    """True when ``folder`` exists and holds no entries (unreadable counts as full)."""
+    try:
+        with os.scandir(folder) as iterator:
+            return next(iterator, None) is None
+    except OSError:
+        return False
+
+
+def _single_loom(folder: Path) -> Path | None:
+    """The only ``.loom`` directly inside ``folder``, or ``None``.
+
+    Used by open mode: picking a project-package folder (which contains exactly one
+    ``.loom`` beside ``full_model/`` / ``wind_tunnel/``) loads that project instead
+    of just navigating into the folder.
+    """
+    try:
+        if not folder.is_dir():
+            return None
+        found = sorted(
+            entry
+            for entry in folder.iterdir()
+            if entry.is_file() and entry.suffix.lower() == ".loom"
+        )
+    except (OSError, RuntimeError):
+        return None
+    return found[0] if len(found) == 1 else None
 
 
 def _center_window(tag: int | str, width: int, height: int, viewport: tuple[int, int]) -> None:

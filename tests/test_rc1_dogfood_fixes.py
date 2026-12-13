@@ -521,32 +521,42 @@ def test_first_save_asks_for_a_folder_and_supports_save_as(tmp_path) -> None:
         assert state.project_path is None
         assert dialog.current_dir.is_dir()  # a real folder is listed, not a placeholder
 
-        # 2. accepting the browser writes the project and appends .loom
+        # 2. accepting the browser writes the project as a package folder and
+        #    appends .loom inside it (the first save's default: whole model + export).
         dialog.navigate(tmp_path)
+        assert dialog.package is True and dpg.get_value(dialog.tags["package"]) is True
         dpg.set_value(dialog.tags["name"], "my_model")
         dialog.accept()
-        saved = (tmp_path / "my_model.loom").resolve()
+        package_dir = (tmp_path / "my_model").resolve()
+        saved = package_dir / "my_model.loom"
         assert saved.is_file()
+        assert (package_dir / "full_model" / "model.py").is_file()
+        assert (package_dir / "wind_tunnel" / "bench.py").is_file()
         assert state.project_path == saved
+        assert state.export_dir == package_dir
         assert state.dirty is False
         assert not dialog.is_open and dialog.accepted_path == saved
+        assert state.last_log.startswith("已保存工程包: "), state.last_log
 
         # 3. a later Ctrl+S saves in place (no browser)
         tags["save_loom"]()
         assert not dialog.is_open
         assert saved.is_file()
 
-        # 4. Save As re-opens the browser and switches the current project
+        # 4. Save As re-opens the browser (single-file default for an existing
+        #    project) and switches the current project
         tags["save_loom_as"]()
         dialog_as = tags["file_browser"]()
         assert isinstance(dialog_as, FileBrowserDialog)
         assert dialog_as is not dialog and dialog_as.is_open and dialog_as.mode == "save"
+        assert dialog_as.package is False
         dialog_as.navigate(tmp_path)
         dpg.set_value(dialog_as.tags["name"], "copy.loom")
         dialog_as.accept()
         assert (tmp_path / "copy.loom").is_file()
         assert state.project_path == (tmp_path / "copy.loom").resolve()
-        assert saved.is_file()  # the original is left alone
+        assert saved.is_file()  # the original package is left alone
+        assert not (tmp_path / "copy" / "copy.loom").exists()
     finally:
         dpg.destroy_context()
 
@@ -705,8 +715,10 @@ def test_save_browser_can_create_a_folder_and_save_into_it(tmp_path) -> None:
 
         dpg.set_value(dialog.tags["name"], "model")
         dialog.accept()
-        assert (created / "model.loom").is_file()
-        assert state.project_path == (created / "model.loom").resolve()
+        assert (created / "model" / "model.loom").is_file()
+        assert (created / "model" / "full_model" / "model.py").is_file()
+        assert state.project_path == (created / "model" / "model.loom").resolve()
+        assert state.export_dir == created / "model"
     finally:
         dpg.destroy_context()
 

@@ -1541,11 +1541,26 @@ def wf7_undo_save_reload(gui: Gui, rec: Recording) -> None:
     loom = st.project_path
     rec.check("project file written", loom is not None and Path(loom).exists(), f"project_path={loom}")
     rec.check("saved file is a .loom", loom is not None and Path(loom).suffix == ".loom", str(loom))
+    package_dir = Path(loom).parent if loom is not None else None
+    rec.check(
+        "the first save wrote a project package folder",
+        package_dir is not None
+        and package_dir.name == Path(loom).stem
+        and (package_dir / "full_model" / "model.py").is_file()
+        and (package_dir / "wind_tunnel" / "bench.py").is_file(),
+        f"package={package_dir}",
+    )
+    rec.check(
+        "the package folder became the export target",
+        package_dir is not None and st.export_dir == package_dir,
+        f"export_dir={st.export_dir} package={package_dir}",
+    )
     rec.check("project is clean after save", st.dirty is False, f"dirty={st.dirty}")
     rec.check("the browser closed after save", not dialog.is_open, f"is_open={dialog.is_open}")
     rec.note(
-        "Save uses the shared FileBrowserDialog: navigate -> name -> accept() wrote "
-        f"{loom} (no direct save_to_path shortcut)."
+        "Save uses the shared FileBrowserDialog: navigate -> name -> accept() wrote the "
+        f"project package {loom} (the .loom beside full_model/ and wind_tunnel/); "
+        "no direct save_to_path shortcut."
     )
 
     # Tear the studio down and rebuild it from scratch.
@@ -1708,7 +1723,19 @@ def wf8_analysis_windtunnel_export(gui: Gui, rec: Recording, corpus: Path) -> di
 
     export_log = gui.export_code(rec=rec)
     rec.check("export action verified the model", st.last_dry_run_ok, export_log[-600:])
-    exports = Path.home() / "weasellm_exports"
+    # Export Code / the Wind Tunnel write into state.export_dir when it is set; a
+    # project package opened in workflow 7 points it at the package folder.
+    exports = Path(st.export_dir) if st.export_dir is not None else Path.home() / "weasellm_exports"
+    rec.check(
+        "export target is the saved project package",
+        st.export_dir is not None and Path(st.export_dir) == Path(st.project_path).parent,
+        f"export_dir={st.export_dir} project_path={st.project_path}",
+    )
+    rec.check(
+        "the package folder holds the .loom next to the export bundle",
+        (exports / Path(st.project_path).name).is_file(),
+        f"{exports / Path(st.project_path).name} missing",
+    )
     for rel in ("full_model/model.py", "full_model/config.json", "wind_tunnel/bench.py",
                 "wind_tunnel/model_proxy.py", "wind_tunnel/baseline_spec.json",
                 "architecture.json"):

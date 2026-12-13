@@ -7,7 +7,10 @@ This script builds the real studio with no viewport and drives that dialog throu
 public helpers:
 
 1. Save -> navigate to a temp folder -> name it ``测试工程`` -> ``accept()`` and assert
-   that ``state.project_path`` exists and ends in ``.loom`` (Unicode path included).
+   that the first save wrote the whole project package (``测试工程/测试工程.loom``
+   beside ``full_model/`` and ``wind_tunnel/``), that ``state.project_path`` exists
+   and ends in ``.loom`` (Unicode path included), and that ``state.export_dir`` points
+   at the package folder.
 2. Export -> ``accept()`` a temp folder and assert that ``state.export_dir`` points
    there and that the exported bundle was actually written.
 3. Grep ``weasellm/ui/app.py`` and assert no ``file_panel`` implementation survives.
@@ -51,6 +54,8 @@ def main() -> int:
         tags = build_ui(state)
 
         # (a) Save -> temp dir -> Chinese file name -> accept ------------------
+        # The first save defaults to a *project package*: <name>/<name>.loom beside
+        # the fast-export bundle (full_model/ + wind_tunnel/).
         save_dir = scratch / "projects"
         save_dir.mkdir(parents=True)
         assert state.project_path is None
@@ -58,16 +63,24 @@ def main() -> int:
         save_dialog = tags["file_browser"]()
         assert isinstance(save_dialog, FileBrowserDialog), type(save_dialog)
         assert save_dialog.is_open and save_dialog.mode == "save"
+        assert save_dialog.package is True, "the first save must default to a project package"
         assert save_dialog.navigate(save_dir) is True
         dpg.set_value(save_dialog.tags["name"], "测试工程")
         save_dialog.accept()
         project = state.project_path
         assert project is not None, "Save did not record state.project_path"
-        assert project == (save_dir / "测试工程.loom").resolve(), project
+        package_dir = save_dir / "测试工程"
+        assert project == (package_dir / "测试工程.loom").resolve(), project
         assert project.is_file(), project
         assert project.suffix == ".loom", project
+        assert state.export_dir == package_dir.resolve(), state.export_dir
+        for relative in ("full_model/model.py", "wind_tunnel/bench.py"):
+            assert (package_dir / relative).is_file(), f"package is missing {relative}"
         assert not save_dialog.is_open, "the Save browser stayed open after accept"
-        save_evidence = f"project_path={project} exists={project.is_file()}"
+        save_evidence = (
+            f"project_path={project} exists={project.is_file()} "
+            f"export_dir={state.export_dir} bundle=full_model/model.py+wind_tunnel/bench.py"
+        )
 
         # (b) Export -> temp dir -> accept ------------------------------------
         export_dir = scratch / "exports"
