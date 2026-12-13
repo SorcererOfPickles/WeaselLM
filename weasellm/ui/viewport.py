@@ -38,6 +38,10 @@ CANVAS_PADDING = 24.0
 NODE_EDITOR_MIN_ZOOM = 0.35
 DIAGRAM_MIN_ZOOM = 0.55
 
+#: Interactive ceiling for the node editor: identical to the absolute-camera ceiling so
+#: a wheel zoom and Frame Selected agree on the hard ``[0.35, 4.0]`` range.
+NODE_EDITOR_MAX_ZOOM = 4.0
+
 #: Absolute-camera limits for Frame Selected / Fit All / Reset View.
 #:
 #: Those commands must produce a camera that depends only on the graph-space bounds
@@ -52,6 +56,14 @@ CAMERA_MAX_ZOOM = 4.0
 #: construction while the wheel keeps its conservative limits.
 VIEW_MIN_ZOOM = min(MIN_ZOOM, CAMERA_MIN_ZOOM)
 VIEW_MAX_ZOOM = max(MAX_ZOOM, CAMERA_MAX_ZOOM)
+
+#: How much of the drawing must stay inside the visible canvas after a pan/zoom.
+#:
+#: A camera that moves the whole graph off-screen looks exactly like the "the drawing
+#: disappeared" bug, so the interactive pan/zoom keeps at least this many pixels of the
+#: content box on screen (a pure function of the graph bounds and the viewport size, so
+#: clamping an absolute camera twice is still bit-identical).
+PAN_KEEP_VISIBLE = 80.0
 
 # Labels, Repeat containers and cross-layer/parameter channels all live outside the
 # plain node rectangle; Fit All has to include them or the drawing gets cropped.
@@ -262,8 +274,13 @@ class Viewport:
         return Viewport(zoom, self.pan_x, self.pan_y)
 
     def zoomed_at(self, anchor: Sequence[float], new_zoom: float) -> "Viewport":
-        """Change zoom while keeping the graph point under ``anchor`` fixed on screen."""
-        zoom = clamp_zoom(new_zoom)
+        """Change zoom while keeping the graph point under ``anchor`` fixed on screen.
+
+        The clamp is the *stored* viewport range (the union of the interactive and the
+        absolute-camera limits): callers that own a stricter per-view range (the node
+        editor's 35%..400%, a diagram's 55% floor) pass an already clamped value.
+        """
+        zoom = clamp_viewport_zoom(new_zoom)
         gx, gy = self.screen_to_graph(anchor)
         return Viewport(zoom, float(anchor[0]) / zoom - gx, float(anchor[1]) / zoom - gy)
 
@@ -357,15 +374,65 @@ def camera_for_bounds(
     return Viewport(zoom, pan_x, pan_y)
 
 
+def clamp_pan_to_bounds(
+    viewport: Viewport,
+    bounds: "Bounds | Rect | None",
+    view_w: float,
+    view_h: float,
+    padding: float = CANVAS_PADDING,
+    keep_px: float = PAN_KEEP_VISIBLE,
+) -> Viewport:
+    """Clamp ``viewport.pan`` so at least ``keep_px`` of ``bounds`` stays visible.
+
+    Only pan is clamped (the zoom is left alone): the constraint is applied to the
+    same ``screen = padding + (graph + pan) * zoom`` transform the canvas uses, so a
+    drawing can never be moved entirely off-screen.  The allowed interval is derived
+    from the graph-space bounds and the viewport size only, which keeps the operation
+    idempotent - clamping an already clamped camera returns it bit-identically.
+    """
+    if bounds is None:
+        return viewport
+    if isinstance(bounds, Rect):
+        min_x, min_y, max_x, max_y = bounds.x, bounds.y, bounds.right, bounds.bottom
+    else:
+        min_x, min_y, max_x, max_y = bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y
+    if not all(_finite(value) for value in (min_x, min_y, max_x, max_y, view_w, view_h)):
+        return viewport
+    width_v = float(view_w)
+    height_v = float(view_h)
+    zoom = float(viewport.zoom)
+    if width_v < 2.0 or height_v < 2.0 or not math.isfinite(zoom) or zoom <= 0.0:
+        return viewport
+    pad = float(padding) if _finite(padding) else CANVAS_PADDING
+    pad = max(0.0, pad)
+    # At most half the padded viewport may be reserved on either side, otherwise the
+    # two constraints below would cross and there would be no valid pan at all.
+    limit = max(0.0, min(width_v, height_v) / 2.0 - pad)
+    keep = float(keep_px) if _finite(keep_px) else PAN_KEEP_VISIBLE
+    keep = min(max(1.0, keep), limit)
+    if keep <= 0.0:
+        return viewport
+
+    low_x = (keep - pad) / zoom - max_x
+    high_x = (width_v - keep - pad) / zoom - min_x
+    low_y = (keep - pad) / zoom - max_y
+    high_y = (height_v - keep - pad) / zoom - min_y
+    pan_x = min(max(float(viewport.pan_x), low_x), high_x)
+    pan_y = min(max(float(viewport.pan_y), low_y), high_y)
+    if pan_x == viewport.pan_x and pan_y == viewport.pan_y:
+        return viewport  # already inside: keep the very same object/value
+    return Viewport(zoom, pan_x, pan_y)
+
+
 @dataclass(frozen=True)
 class CanvasPlacement:
     """Maps graph space onto the node-editor canvas for one rendered graph.
 
-    ``canvas = padding + (graph + pan) * zoom``.  The canvas grows with the graph
-    instead of cropping it, so a zoomed-in drawing extends to the right/bottom and
-    the hosting child window scrolls, rather than the node editor cutting nodes in
-    half.  Panning is free: content pushed to the top-left is simply out of view and
-    can be panned back (nothing is ever destroyed).
+    ``canvas = padding + (graph + pan) * zoom``.  The node editor fills its layout
+    slot and the placement only moves nodes inside it: a zoomed-in drawing extends
+    past the right/bottom edge and is brought back with the pan (never by resizing
+    the surrounding panels, which was the viewport bug).  Panning is free: content
+    pushed out of view can be panned back (nothing is ever destroyed).
     """
 
     viewport: Viewport

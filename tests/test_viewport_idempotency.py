@@ -39,8 +39,11 @@ from weasellm.ui.state import AppState
 from weasellm.ui.viewport import (
     CAMERA_MAX_ZOOM,
     CAMERA_MIN_ZOOM,
+    CANVAS_PADDING,
     DIAGRAM_MIN_ZOOM,
     NODE_EDITOR_MIN_ZOOM,
+    NODE_EDITOR_MAX_ZOOM,
+    PAN_KEEP_VISIBLE,
     Bounds,
     CanvasPlacement,
     Viewport,
@@ -50,6 +53,17 @@ from weasellm.ui.viewport import (
 REPEAT = 100
 PRESET = "llama"
 BLOCK = "llama_block"
+
+#: Layout containers the camera must never resize / scroll.  ``canvas_container`` is
+#: the canvas itself; it has to keep filling its slot (width/height ``-1``).
+WORKSPACE_TAGS = (
+    "brand_bar_slot",
+    "graph_tabs_bar",
+    "left_panel",
+    "right_panel",
+    "canvas_container",
+    "tutorial_container",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -674,3 +688,253 @@ def test_l0_fit_frame_and_wheel_zoom_never_mutate_graph_space(ui) -> None:
     assert state.inf_full.ledger.total_params == params_before
     state.recompute()
     assert state.inf_full.ledger.total_params == params_before
+
+
+# ---------------------------------------------------------------------------
+# 14. The viewport bug: F in L0 Graph Edit must not resize the whole workspace
+# ---------------------------------------------------------------------------
+def _enter_l0_graph_edit(state: AppState, tags: dict) -> None:
+    """Switch the real studio UI into L0 编图模式 / Graph Edit (root graph)."""
+    state.l0_edit_mode = True
+    state.active_graph = "root"
+    tags["refresh_all"]()
+    tags["render_view"]()
+    assert tags["view_kind"]() == "graph"
+
+
+def _layout_snapshot() -> dict[str, dict[str, object]]:
+    """Recorded geometry of every workspace container the camera must never touch."""
+    snapshot: dict[str, dict[str, object]] = {}
+    for tag in WORKSPACE_TAGS:
+        if not dpg.does_item_exist(tag):
+            continue
+        try:
+            rect = tuple(float(value) for value in dpg.get_item_rect_size(tag))
+        except Exception:  # noqa: BLE001 - container torn down / not laid out
+            rect = None
+        config = dpg.get_item_configuration(tag)
+        snapshot[tag] = {
+            "rect": rect,
+            "width": config.get("width"),
+            "height": config.get("height"),
+        }
+    return snapshot
+
+
+def _assert_workspace_unchanged(before: dict, after: dict) -> None:
+    assert after.keys() == before.keys()
+    for tag, expected in before.items():
+        assert after[tag] == expected, f"{tag} changed: {expected!r} -> {after[tag]!r}"
+
+
+def _assert_canvas_still_fills_its_slot() -> None:
+    """The node editor canvas keeps "fill the panel" sizes (never a zoomed pixel size)."""
+    for tag in ("canvas_container", "l3_editor_wrap"):
+        if not dpg.does_item_exist(tag):
+            continue
+        config = dpg.get_item_configuration(tag)
+        assert config.get("width") in (-1, 0), (tag, config.get("width"))
+        assert config.get("height") in (-1, 0), (tag, config.get("height"))
+
+
+def test_l0_graph_edit_frame_selected_50x_never_resizes_the_workspace(ui, monkeypatch) -> None:
+    """The reported repro: L0 编图模式, a selected node, ``F`` pressed 50 times.
+
+    The entire left workspace used to shrink: the brand bar / breadcrumb scrolled out
+    and the drawing collapsed, because the zoom was written into the *container* size
+    instead of only into the canvas transform.  After the fix the containers are
+    bit-identical and the camera is bit-identical on every press.
+    """
+    state, tags = ui
+    _enter_l0_graph_edit(state, tags)
+    target = _first_node(state, "root")
+    _select(monkeypatch, [target.id])
+
+    before = _layout_snapshot()
+    _assert_canvas_still_fills_its_slot()
+    # The brand bar (logo) is built and stays built.
+    assert dpg.get_item_children("brand_bar_slot", 1)
+    assert dpg.get_item_children("graph_tabs_bar", 1)
+
+    tags["viewport_command"]("frame")
+    first = _camera(state)
+    assert NODE_EDITOR_MIN_ZOOM <= first[0] <= CAMERA_MAX_ZOOM
+
+    for _ in range(50):
+        tags["viewport_command"]("frame")
+        tags["render_view"]()
+        assert _camera(state) == first  # absolute camera: bit-identical, no creep
+        _assert_workspace_unchanged(before, _layout_snapshot())
+        _assert_canvas_still_fills_its_slot()
+        assert dpg.get_item_children("brand_bar_slot", 1)
+        assert dpg.get_item_children("graph_tabs_bar", 1)
+
+    _assert_workspace_unchanged(before, _layout_snapshot())
+    # The framed node is the graph-space rectangle of the selection, centred once.
+    bounds = get_canvas_selection_bounds(state.blueprint, "root", [target.id])
+    assert bounds is not None
+    placement = CanvasPlacement(state.viewport(), bounds, padding=56.0)
+    view_w, view_h = tags["zoom_state"]["view_size"]
+    sx, sy = placement.place((bounds.cx, bounds.cy))
+    assert sx == pytest.approx(float(view_w) / 2.0, abs=1e-6)
+    assert sy == pytest.approx(float(view_h) / 2.0, abs=1e-6)
+
+
+def test_l0_graph_edit_home_restores_after_50x_frame_even_from_the_broken_state(ui, monkeypatch) -> None:
+    """``Home`` (Reset View) always restores 100% + pan 0 and a full-size workspace.
+
+    The bug was irreversible: the canvas container kept the huge pixel size it had
+    been given by the camera and ``Home`` could not shrink it back.  The test first
+    reproduces that poisoned state explicitly, then presses ``Home``.
+    """
+    state, tags = ui
+    _enter_l0_graph_edit(state, tags)
+    before = _layout_snapshot()
+    target = _first_node(state, "root")
+    _select(monkeypatch, [target.id])
+
+    for _ in range(50):
+        tags["viewport_command"]("frame")
+        tags["render_view"]()
+    framed = _camera(state)
+    assert framed != (1.0, 0.0, 0.0)
+
+    # Re-create the old bug's leftover state: a zoom-scaled container plus a pan that
+    # pushed the whole drawing off-screen.
+    dpg.configure_item("canvas_container", width=3238, height=661)
+    state.set_viewport(Viewport(1.0, 784.0, -37.0))
+
+    tags["viewport_command"]("home")
+    # Home repairs the container before the next re-render, so the workspace is fully
+    # visible immediately (this is what the old build could never do again).
+    _assert_canvas_still_fills_its_slot()
+    tags["render_view"]()
+    assert _camera(state) == (1.0, 0.0, 0.0)
+    _assert_canvas_still_fills_its_slot()
+    _assert_workspace_unchanged(before, _layout_snapshot())
+
+
+@pytest.mark.parametrize("level", ["l1", "l3"])
+def test_frame_selected_50x_never_resizes_the_workspace_in_the_node_editor(ui, monkeypatch, level: str) -> None:
+    state, tags = ui
+    if level == "l1":
+        _go_to_l1(state, tags)
+        graph_key = BLOCK
+    else:
+        _go_to_l3(state, tags)
+        graph_key = "L3:attn"
+    target = _first_node(state, graph_key)
+    _select(monkeypatch, [target.id])
+
+    before = _layout_snapshot()
+    _assert_canvas_still_fills_its_slot()
+    tags["viewport_command"]("frame")
+    first = _camera(state)
+    assert NODE_EDITOR_MIN_ZOOM <= first[0] <= CAMERA_MAX_ZOOM
+
+    for _ in range(50):
+        tags["viewport_command"]("frame")
+        tags["render_view"]()
+        assert _camera(state) == first
+        _assert_workspace_unchanged(before, _layout_snapshot())
+        _assert_canvas_still_fills_its_slot()
+
+    tags["viewport_command"]("home")
+    tags["render_view"]()
+    assert _camera(state) == (1.0, 0.0, 0.0)
+    _assert_workspace_unchanged(before, _layout_snapshot())
+
+
+def test_no_code_path_sets_a_container_size_from_a_zoom_scaled_value(ui, monkeypatch) -> None:
+    """(d) Record ``dpg.configure_item`` while the zoom changes: sizes must be constant.
+
+    Only the *canvas transform* may depend on the zoom: no ``width``/``height``
+    keyword passed to a widget may change when the zoom changes.
+    """
+    state, tags = ui
+    _enter_l0_graph_edit(state, tags)
+    target = _first_node(state, "root")
+    _select(monkeypatch, [target.id])
+
+    real_configure = app_module.dpg.configure_item
+    recorded: list[tuple[str, dict[str, object]]] = []
+
+    def spy(tag, **kwargs):
+        sized = {key: kwargs[key] for key in ("width", "height") if key in kwargs}
+        if sized:
+            recorded.append((str(tag), sized))
+        return real_configure(tag, **kwargs)
+
+    monkeypatch.setattr(app_module.dpg, "configure_item", spy)
+
+    state.set_viewport(Viewport(1.0, 0.0, 0.0))
+    recorded.clear()
+    tags["render_view"]()
+    at_100_percent = list(recorded)
+
+    state.set_viewport(Viewport(3.4, -260.0, 40.0))
+    recorded.clear()
+    tags["render_view"]()
+    at_340_percent = list(recorded)
+
+    # Every container write is independent of the zoom …
+    assert at_100_percent == at_340_percent, (at_100_percent, at_340_percent)
+    # … the canvas is exercised (and keeps the "fill the slot" constant) …
+    assert any(tag == "canvas_container" for tag, _sized in at_100_percent)
+    for tag, sized in at_100_percent:
+        for key, value in sized.items():
+            assert value in (-1, 0), f"{tag}.{key} = {value!r} is not a layout constant"
+
+
+def test_node_editor_pan_and_zoom_can_never_lose_the_graph(ui) -> None:
+    """Zoom is clamped to [0.35, 4.0] and pan always keeps a sliver of the graph visible."""
+    state, tags = ui
+    _enter_l0_graph_edit(state, tags)
+    view_w, view_h = tags["zoom_state"]["view_size"]
+    bounds = get_canvas_content_bounds(state.blueprint, "root")
+    assert bounds is not None
+
+    for dx, dy in ((100000.0, 100000.0), (-100000.0, -100000.0), (0.0, 100000.0), (-100000.0, 0.0)):
+        tags["pan_by"](dx, dy)
+        placement = CanvasPlacement(state.viewport(), bounds)
+        x0, y0 = placement.place((bounds.min_x, bounds.min_y))
+        x1, y1 = placement.place((bounds.max_x, bounds.max_y))
+        assert x1 >= PAN_KEEP_VISIBLE - 1e-6, (dx, dy, x0, x1)
+        assert x0 <= float(view_w) - PAN_KEEP_VISIBLE + 1e-6, (dx, dy, x0, x1)
+        assert y1 >= PAN_KEEP_VISIBLE - 1e-6, (dx, dy, y0, y1)
+        assert y0 <= float(view_h) - PAN_KEEP_VISIBLE + 1e-6, (dx, dy, y0, y1)
+
+    # The wheel floor/ceiling is the node-editor range, never the collapsed sliver.
+    for _ in range(40):
+        tags["apply_zoom"](0.1, (view_w / 2.0, view_h / 2.0))
+    assert state.graph_zoom == pytest.approx(NODE_EDITOR_MIN_ZOOM, abs=1e-12)
+    for _ in range(40):
+        tags["apply_zoom"](99.0, (view_w / 2.0, view_h / 2.0))
+    assert state.graph_zoom == pytest.approx(NODE_EDITOR_MAX_ZOOM, abs=1e-12)
+
+
+def test_resize_settle_never_runs_during_a_camera_install(ui) -> None:
+    """The resize settle loop stands down while an absolute camera is installed."""
+    state, tags = ui
+    zoom_state = tags["zoom_state"]
+
+    zoom_state["camera_installing"] = 1
+    try:
+        assert app_module.handle_viewport_resize(zoom_state, None, 1680, 1000) is False
+    finally:
+        zoom_state["camera_installing"] = 0
+
+    # A genuine resize is picked up exactly once; an identical re-measure is a no-op
+    # (that is what used to re-feed a shrunken size into the next camera command).
+    assert app_module.handle_viewport_resize(zoom_state, None, 1680, 1000) is True
+    assert app_module.handle_viewport_resize(zoom_state, None, 1680, 1000) is False
+    assert zoom_state["view_size"] == zoom_state["last_stable_view_size"]
+
+    # Installing a camera leaves the guard clean and records the settle skip.
+    _enter_l0_graph_edit(state, tags)
+    tags["viewport_command"]("fit")
+    assert zoom_state["camera_installing"] == 0
+    assert zoom_state["camera_epoch"] >= 1
+    assert zoom_state["camera_settle_skip"] >= 1
+    assert zoom_state["camera_view_size"] == pytest.approx(tuple(zoom_state["view_size"]))
+

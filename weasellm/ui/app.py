@@ -13,6 +13,7 @@ import dearpygui.dearpygui as dpg
 from weasellm.registry.nodes import NODE_REGISTRY
 from weasellm.schema import NodeType
 from weasellm.ui.canvas import (
+    capture_live_sizes,
     clear_live_canvas,
     get_canvas_content_bounds,
     get_canvas_origin,
@@ -44,9 +45,12 @@ from weasellm.ui.viewport import (
     DIAGRAM_MIN_ZOOM,
     MAX_ZOOM,
     NODE_EDITOR_MIN_ZOOM,
+    NODE_EDITOR_MAX_ZOOM,
     ZOOM_STEP,
     Viewport,
     camera_for_bounds,
+    clamp_camera_zoom,
+    clamp_pan_to_bounds,
     clamp_zoom,
 )
 from weasellm.ui.theme import (
@@ -69,6 +73,11 @@ from weasellm.ui.tutorial import TUTORIAL_STEPS, render_tutorial_banner
 # Right-hand instrument column: order matters for the draggable splitters.
 SECTION_ORDER = ["inspector", "ledger", "plot", "log"]
 DEFAULT_SECTION_HEIGHTS = {"inspector": 196, "ledger": 232, "plot": 212, "log": -1}
+
+#: Comfortable framing ceiling for Frame Selected in the node editor.  It is *not* the
+#: hard limit: every node-editor camera is clamped to
+#: ``[NODE_EDITOR_MIN_ZOOM, CAMERA_MAX_ZOOM]`` (0.35 .. 4.0) in ``_install_camera``.
+NODE_EDITOR_FRAME_MAX_ZOOM = 1.5
 
 #: Existing package logger; ``WEASELLM_VIEWPORT_DEBUG=1`` raises it to DEBUG so the
 #: Frame Selected / Fit All / Reset View camera can be captured from the log file.
@@ -482,22 +491,44 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _alt_down() -> bool:
         return bool(dpg.is_key_down(dpg.mvKey_LAlt) or dpg.is_key_down(dpg.mvKey_RAlt))
 
+    def _panel_size(tag: str) -> tuple[float, float] | None:
+        """Measured size of a layout item, or ``None`` when the layout is not ready."""
+        try:
+            size = dpg.get_item_rect_size(tag)
+        except Exception:  # noqa: BLE001 - item not created yet
+            return None
+        if not size:
+            return None
+        try:
+            width, height = float(size[0]), float(size[1])
+        except (TypeError, ValueError, IndexError):
+            return None
+        if width <= 0.0 or height <= 0.0:
+            return None
+        return width, height
+
     def _canvas_view_size() -> tuple[float, float]:
         """Visible canvas area, measured from the layout instead of the camera.
 
-        The canvas container's own rect is the authoritative size: deriving it from a
-        live node's ``rect_min - pos`` (the old fallback) mixes window space with the
-        camera's canvas space and can drift while a rebuild is in flight, which fed a
-        changing viewport size into Frame Selected / Fit All.
+        The canvas container is **never** resized by the camera any more: the node
+        editor and the drawlist both fill it, so its rect is a stable, zoom-independent
+        viewport size.  That is what breaks the old resize <-> camera feedback loop
+        (a zoomed canvas used to report its own enlarged size back as "the window").
+
+        A measurement wider/taller than the left panel can only be the legacy layout
+        left over from that bug, so it is clamped back to the panel instead of being
+        trusted - the next render restores the container to "fill" anyway.
         """
-        try:
-            measured_size = dpg.get_item_rect_size("canvas_container")
-            if measured_size and float(measured_size[0]) > 320.0 and float(measured_size[1]) > 240.0:
-                size = (float(measured_size[0]), float(measured_size[1]))
-                zoom_state["view_size"] = size
-                return size
-        except Exception:  # noqa: BLE001 - layout not ready yet
-            pass
+        measured = _panel_size("canvas_container")
+        if measured is not None and measured[0] > 320.0 and measured[1] > 240.0:
+            width, height = measured
+            panel = _panel_size("left_panel")
+            if panel is not None:
+                width = min(width, panel[0])
+                height = min(height, panel[1])
+            size = (width, height)
+            zoom_state["view_size"] = size
+            return size
         try:
             client_w = float(dpg.get_viewport_client_width())
             client_h = float(dpg.get_viewport_client_height())
@@ -651,13 +682,36 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if _mouse_over_canvas():
             _viewport_command(name)
 
+    def _current_graph_bounds():
+        """Graph-space bounds of the graph currently on screen (``None`` off the editor)."""
+        key = _current_graph_key()
+        if key is None:
+            return None
+        try:
+            return get_canvas_content_bounds(state.blueprint, key)
+        except Exception:  # noqa: BLE001 - a broken blueprint must not break the UI
+            return None
+
+    def _clamp_node_editor_pan(viewport: Viewport, bounds=None) -> Viewport:
+        """Keep at least a sliver of the graph inside the node-editor viewport.
+
+        Pan/zoom are the only things allowed to move here; the clamp is a pure
+        function of the graph bounds and the (stable) viewport size, so it can never
+        fight with the absolute Frame Selected / Fit All camera.
+        """
+        if bounds is None:
+            bounds = _current_graph_bounds()
+        view_w, view_h = _canvas_view_size()
+        return clamp_pan_to_bounds(viewport, bounds, view_w, view_h)
+
     def _apply_zoom(new_zoom: float, anchor: tuple[float, float] | None = None) -> None:
         """Zoom around ``anchor`` so the graph point under the cursor stays fixed."""
         point = anchor if anchor is not None else _canvas_anchor()
         if _current_view_kind() == "graph":
             # The node editor may zoom out further than a diagram, but never far
-            # enough to collapse the drawing into an unreadable sliver.
-            target = clamp_zoom(float(new_zoom), NODE_EDITOR_MIN_ZOOM, MAX_ZOOM)
+            # enough to collapse the drawing into an unreadable sliver; the ceiling is
+            # the same hard 400% as the absolute `F`/`A` camera clamp.
+            target = clamp_zoom(float(new_zoom), NODE_EDITOR_MIN_ZOOM, NODE_EDITOR_MAX_ZOOM)
             placement = get_canvas_placement() if get_canvas_origin() is not None else None
             if placement is not None:
                 viewport = placement.zoom_at_canvas_point(point, target).viewport
@@ -665,8 +719,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 viewport = state.viewport().zoomed_at(
                     (point[0] - CANVAS_PADDING, point[1] - CANVAS_PADDING), target
                 )
-            state.set_viewport(viewport)
-            zoom_state["value"] = viewport.zoom
+            clamped = _clamp_node_editor_pan(viewport)
+            state.set_viewport(clamped)
+            zoom_state["value"] = clamped.zoom
             zoom_state["dirty"] = True
             return
 
@@ -689,7 +744,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _pan_by(dx: float, dy: float) -> None:
         """Pan the view by a screen-space drag delta at *every* level."""
         if _current_view_kind() == "graph":
-            state.set_viewport(state.viewport().panned_by(dx, dy))
+            state.set_viewport(_clamp_node_editor_pan(state.viewport().panned_by(dx, dy)))
             zoom_state["dirty"] = True
             return
         # Drawlist views have no node editor: the scrolled container is the camera, so
@@ -731,19 +786,45 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         ``camera`` was computed from graph-space bounds by
         :func:`weasellm.ui.viewport.camera_for_bounds`; the current zoom/pan is only
         recorded for the debug line, never read back into the computation.
+
+        Nothing here touches a widget size or a container scroll offset: the camera is
+        ``(zoom, pan)`` only.  While it is installed the resize settle loop stands down
+        (``camera_installing``) and the size the camera was computed from is recorded
+        (``camera_view_size``) so a re-measure caused by our own rebuild is ignored.
         """
-        before = state.viewport()
-        state.set_viewport(Viewport(camera.zoom, camera.pan_x, camera.pan_y))
-        zoom_state["value"] = state.graph_zoom
-        zoom_state["dirty"] = True
-        log_viewport_camera(
-            command,
-            graph_bounds=graph_bounds,
-            selected_bounds=selected_bounds,
-            view_size=_canvas_view_size(),
-            before=before,
-            after=state.viewport(),
-        )
+        view_w, view_h = _canvas_view_size()
+        if _current_view_kind() == "graph":
+            # Hard node-editor clamp: Frame Selected / Fit All / Reset View may never
+            # collapse the drawing below 35% nor blow it up past 400%.
+            camera = Viewport(
+                clamp_camera_zoom(camera.zoom, NODE_EDITOR_MIN_ZOOM, CAMERA_MAX_ZOOM),
+                camera.pan_x,
+                camera.pan_y,
+            )
+        zoom_state["camera_installing"] = int(zoom_state.get("camera_installing", 0)) + 1
+        try:
+            before = state.viewport()
+            state.set_viewport(Viewport(camera.zoom, camera.pan_x, camera.pan_y))
+            zoom_state["value"] = state.graph_zoom
+            zoom_state["camera_epoch"] = int(zoom_state.get("camera_epoch", 0)) + 1
+            # Size the *camera* was computed from; the resize settle loop compares its
+            # own candidates against ``last_stable_view_size`` (see handle_viewport_resize).
+            zoom_state["camera_view_size"] = (view_w, view_h)
+            # Let the layout settle for a couple of frames before a resize is trusted.
+            zoom_state["camera_settle_skip"] = 2
+            zoom_state["dirty"] = True
+            log_viewport_camera(
+                command,
+                graph_bounds=graph_bounds,
+                selected_bounds=selected_bounds,
+                view_size=(view_w, view_h),
+                before=before,
+                after=state.viewport(),
+            )
+        finally:
+            zoom_state["camera_installing"] = max(
+                0, int(zoom_state.get("camera_installing", 1)) - 1
+            )
 
     def _diagram_selection_rect() -> tuple[float, float, float, float] | None:
         """Drawlist-local box of the selected L0 layer/card, if any."""
@@ -830,6 +911,35 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             after=state.viewport(),
         )
 
+    def _ensure_graph_default_camera() -> None:
+        """Frame a node-editor graph exactly once per (blueprint, graph) (P1).
+
+        The node editor fills its layout slot instead of growing with the zoomed
+        drawing, so entering a graph has to install one *absolute* Fit All camera:
+        without it the camera inherited from the previous level clips the right-hand
+        nodes.  Keyed and absolute, so it never creeps and never re-frames a graph the
+        user has already zoomed/panned.
+        """
+        key = _diagram_camera_key()
+        if zoom_state.get("graph_camera_key") == key:
+            return
+        zoom_state["graph_camera_key"] = key
+        if _current_view_kind() != "graph":
+            return
+        bounds = _current_graph_bounds()
+        if bounds is None:
+            return
+        view_w, view_h = _canvas_view_size()
+        camera = camera_for_bounds(
+            bounds.expanded(4.0),
+            view_w,
+            view_h,
+            padding=CANVAS_PADDING + 8.0,
+            min_zoom=NODE_EDITOR_MIN_ZOOM,
+            max_zoom=CAMERA_MAX_ZOOM,
+        )
+        _install_camera("default", camera, graph_bounds=bounds)
+
     def _fit_all() -> None:
         """Fit every node, container, channel and label into the visible canvas."""
         view_w, view_h = _canvas_view_size()
@@ -845,6 +955,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 view_w,
                 view_h,
                 padding=CANVAS_PADDING + 8.0,
+                min_zoom=NODE_EDITOR_MIN_ZOOM,
                 max_zoom=CAMERA_MAX_ZOOM,
             )
             _install_camera("fit", camera, graph_bounds=bounds)
@@ -882,7 +993,13 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         )
 
     def _frame_selected() -> None:
-        """Frame the selected nodes; drawlist diagrams frame their selected box."""
+        """Frame the selected nodes; drawlist diagrams frame their selected box.
+
+        In the node editor the camera comes from the graph-space node rects of the
+        selection (``state.blueprint`` positions + measured widget sizes) and is
+        installed once as an absolute ``(zoom, pan)`` - it is never derived from the
+        current zoom and never resizes a panel.
+        """
         kind = _current_view_kind()
         view_w, view_h = _canvas_view_size()
         if kind == "diagram":
@@ -919,11 +1036,22 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if not selected or key is None:
             _fit_all()  # nothing selected: Fit All is the fallback
             return
+        # Absolute camera from the **graph-space** rectangles of the selected nodes
+        # (blueprint positions + measured widget sizes).  It never divides/multiplies by
+        # the current zoom and never resizes a container, so pressing F is idempotent
+        # and cannot shrink the workspace (the reported bug).
         bounds = get_canvas_selection_bounds(state.blueprint, key, selected)
         if bounds is None:
             _fit_all()
             return
-        camera = camera_for_bounds(bounds, view_w, view_h, padding=56.0, max_zoom=1.5)
+        camera = camera_for_bounds(
+            bounds,
+            view_w,
+            view_h,
+            padding=56.0,
+            min_zoom=NODE_EDITOR_MIN_ZOOM,
+            max_zoom=NODE_EDITOR_FRAME_MAX_ZOOM,
+        )
         _install_camera(
             "frame",
             camera,
@@ -950,6 +1078,16 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             )
             zoom_state["pending_scroll"] = None
             _scroll_canvas_to(0.0, 0.0)
+            if kind == "graph":
+                # Reversibility guarantee: even a workspace left in the old bug's
+                # "huge canvas container" state is healed back to a full-size canvas
+                # right now (the next render restores the same "fill" size).
+                for _tag in ("canvas_container", "l3_editor_wrap"):
+                    if dpg.does_item_exist(_tag):
+                        try:
+                            dpg.configure_item(_tag, width=-1, height=-1)
+                        except Exception:  # noqa: BLE001 - host without explicit sizing
+                            pass
         state.last_log = "视图已重置 (100%)" if not is_en() else "View reset to 100%"
 
 
@@ -960,6 +1098,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         # the drawing is built so the very first frame is already centred.
         if top_lvl == "L0" and not state.l0_edit_mode:
             _ensure_l0_default_camera()
+        elif _current_view_kind() == "graph":
+            # The node editor fills its slot, so a newly entered graph gets the same
+            # one-shot absolute Fit All camera (otherwise the inherited camera clips
+            # the right-hand nodes).
+            _ensure_graph_default_camera()
         viewport = state.viewport()
         view_size = _canvas_view_size()
         if top_lvl == "L0":
@@ -1026,6 +1169,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             )
         else:
             sync_node_positions(state.blueprint)
+            # Capture the L3 node rectangles *before* the container is torn down: this
+            # branch recreates ``l3_editor_wrap``, so render_node_canvas would otherwise
+            # find no live node to measure and Frame Selected would centre an estimate.
+            capture_live_sizes()
             dpg.delete_item("canvas_container", children_only=True)
             dpg.configure_item("canvas_container", width=-1, height=-1)
             with dpg.child_window(parent="canvas_container", tag="l3_editor_wrap", border=False):
@@ -1961,8 +2108,15 @@ def handle_viewport_resize(
     canvas size.  It never moves a node and never touches ``graph_zoom``/``pan``:
     a resize must not change the camera.
 
+    It also refuses to run while an absolute camera command is being installed
+    (``zoom_state["camera_installing"]``) and ignores a "new" size that is the same as
+    the last stable one, so a rebuild triggered by our own layout write can never feed
+    a shrunken viewport size back into the next Frame Selected / Fit All.
+
     Returns ``True`` when a re-measure was requested.
     """
+    if zoom_state.get("camera_installing"):
+        return False  # a camera command owns the viewport right now
     try:
         client_w = int(client_w)
         client_h = int(client_h)
@@ -1983,10 +2137,41 @@ def handle_viewport_resize(
         right_w = 420.0
     # Keep the cached canvas area in sync (the drawlist levels have no live node the
     # canvas origin could be calibrated from).
-    zoom_state["view_size"] = (
+    candidate = (
         max(360.0, float(client_w) - right_w - 12.0),
         max(240.0, float(client_h) - 96.0 - 12.0),
     )
+    stable = zoom_state.get("last_stable_view_size")
+    if stable is not None:
+        try:
+            same_size = (
+                abs(candidate[0] - float(stable[0])) <= 1.0
+                and abs(candidate[1] - float(stable[1])) <= 1.0
+            )
+        except (TypeError, ValueError, IndexError):
+            same_size = False
+        if same_size:
+            # Nothing actually changed (or the delta came from a header rebuild / our
+            # own layout write): keep the stable size so the camera keeps being
+            # computed from the same viewport.
+            return False
+    # A camera command measured this very viewport, so this "change" is our own
+    # rebuild showing up one frame later: adopt it without opening a settle loop.
+    camera_size = zoom_state.get("camera_view_size")
+    if camera_size is not None:
+        try:
+            same_as_camera = (
+                abs(candidate[0] - float(camera_size[0])) <= 1.0
+                and abs(candidate[1] - float(camera_size[1])) <= 1.0
+            )
+        except (TypeError, ValueError, IndexError):
+            same_as_camera = False
+        if same_as_camera:
+            zoom_state["last_stable_view_size"] = candidate
+            zoom_state["view_size"] = candidate
+            return False
+    zoom_state["last_stable_view_size"] = candidate
+    zoom_state["view_size"] = candidate
     zoom_state["dirty"] = True
     return True
 
@@ -2026,8 +2211,23 @@ def launch_app() -> None:
             # so keep re-measuring for a few frames instead of using a stale width.
             resize_settle = 4
         if resize_settle > 0:
-            resize_settle -= 1
-            handle_viewport_resize(zoom_state, refresh_right_headers, *last_client)
+            # A camera command (F/A/Home) just installed an absolute (zoom, pan) and
+            # measured the viewport for it: never re-measure on top of that, otherwise
+            # the resize would feed a different view size back into the camera.
+            camera_settling = bool(zoom_state.get("camera_installing")) or int(
+                zoom_state.get("camera_settle_skip", 0)
+            ) > 0
+            if camera_settling:
+                zoom_state["camera_settle_skip"] = max(
+                    0, int(zoom_state.get("camera_settle_skip", 1)) - 1
+                )
+            else:
+                resize_settle -= 1
+                handle_viewport_resize(zoom_state, refresh_right_headers, *last_client)
+        elif zoom_state.get("camera_settle_skip", 0):
+            zoom_state["camera_settle_skip"] = max(
+                0, int(zoom_state.get("camera_settle_skip", 1)) - 1
+            )
         try:
             cur_rp_w = int(dpg.get_item_rect_size("right_panel")[0])
             if cur_rp_w > 120 and abs(cur_rp_w - last_rp_w) > 4:

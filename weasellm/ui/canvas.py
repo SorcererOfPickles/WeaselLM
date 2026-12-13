@@ -1,8 +1,9 @@
 """Interactive DearPyGui node_editor canvas with Plain/Geek mode, soft grid, and left-to-right flow.
 
 Zoom/pan is applied in *viewport space* (``screen = padding + (graph + pan) * zoom``):
-node positions stored in the blueprint are never scaled, and the canvas grows with the
-graph bounds so a zoomed drawing is no longer clipped by the node editor container.
+node positions stored in the blueprint are never scaled, and the camera never resizes
+the host container - the node editor fills its layout slot and only the node positions
+move, so a Frame Selected / Fit All can never shrink the workspace around it.
 """
 
 from __future__ import annotations
@@ -532,20 +533,18 @@ def render_node_canvas(
     _LIVE_PLACEMENT = placement
     if view_size is None:
         view_size = (880.0, 620.0)
-    _LIVE_VIEW_SIZE = (float(view_size[0]), float(view_size[1]))
-    canvas_w, canvas_h = placement.canvas_size(float(view_size[0]), float(view_size[1]))
-    _LIVE_CANVAS_SIZE = (canvas_w, canvas_h)
+    view_w, view_h = float(view_size[0]), float(view_size[1])
+    _LIVE_VIEW_SIZE = (view_w, view_h)
+    # The canvas *is* the visible viewport: the host keeps filling its layout slot and
+    # the camera only moves nodes inside it.  Sizing the container from the zoomed
+    # graph (the old ``canvas_size`` write) pushed the brand bar / breadcrumb out of
+    # the left panel and fed the shrunken viewport back into the next camera command.
+    _LIVE_CANVAS_SIZE = (view_w, view_h)
+    _safe_configure(parent_tag, width=-1, height=-1)
 
     def _screen(pos: tuple[float, float]) -> list[int]:
         sx, sy = placement.place(pos)
         return [int(round(sx)), int(round(sy))]
-
-    try:
-        # The canvas follows the graph bounds, so the node editor can fill 100% of it
-        # without cropping zoomed-in nodes on the right.
-        dpg.configure_item(parent_tag, width=int(canvas_w), height=int(canvas_h))
-    except Exception:  # noqa: BLE001 - not every host item supports explicit sizing
-        pass
 
     if graph_key != "root":
         hint = (
@@ -846,9 +845,21 @@ def reset_click_state() -> None:
     _CLICK_STATE["time"] = 0.0
 
 
+def capture_live_sizes() -> None:
+    """Record the widget sizes of the canvas that is about to be rebuilt.
+
+    ``render_node_canvas`` captures them itself, but the L3 host tears the whole
+    canvas container down *before* rebuilding (it recreates ``l3_editor_wrap``), so it
+    has to capture first: otherwise the L3 node rectangles stay unmeasured and Frame
+    Selected centres an estimate instead of the real nodes.
+    """
+    _capture_live_sizes()
+
+
 __all__ = [
     "render_node_canvas",
     "sync_node_positions",
+    "capture_live_sizes",
     "get_selected_node_ids",
     "get_canvas_viewport",
     "get_canvas_size",
