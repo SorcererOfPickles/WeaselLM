@@ -14,3 +14,10 @@ ui_big*/
 !docs/*.png
 weasellm_export/
 weasellm_ui_export/
+
+# --- RC1 GUI dogfood scratch output (screenshots stay local; see docs/GUI_DOGFOOD.md)
+ui_dogfood/*.log
+ui_dogfood/*.txt
+ui_bundle/
+ui_dogfood_std*.txt
+ui_bundle_std*.txt
