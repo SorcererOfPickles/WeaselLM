@@ -130,15 +130,21 @@ def _capture_live_sizes() -> None:
     Sizes are only trusted when the node sat fully inside the canvas: DearPyGui
     reports clipped rects for items that were scrolled out of view, and a clipped
     width would make Fit All compute a canvas that is too small.
+
+    The viewport only scales *positions* - the node widgets themselves keep their
+    pixel size at every zoom - so the measured pixel size is already expressed in
+    graph units.  Dividing it by the zoom (as an earlier revision did) made the
+    selection bounds depend on the current camera, which fed a different zoom back
+    into the next Frame Selected / Fit All.
     """
     if _LIVE_GRAPH_KEY is None:
         return
     canvas_w, canvas_h = _LIVE_CANVAS_SIZE
     view_w, view_h = _LIVE_VIEW_SIZE
 
-    def _visible_rect(tag: int | str, zoom: float) -> tuple[float, float, float, float] | None:
-        """Node rect in graph units, but only when it was fully visible on screen."""
-        if not dpg.does_item_exist(tag) or zoom <= 0:
+    def _visible_size(tag: int | str) -> tuple[float, float] | None:
+        """Widget size in graph units, but only when it was fully visible on screen."""
+        if not dpg.does_item_exist(tag):
             return None
         try:
             pos = dpg.get_item_pos(tag)
@@ -150,50 +156,58 @@ def _capture_live_sizes() -> None:
             return None
         if not pos or not size or size[0] <= 4 or size[1] <= 4:
             return None
-        if pos[0] < 0 or pos[1] < 0:
-            return None
+        # ``pos``/``size`` are both canvas pixels here: never mix them with graph units.
         x0, y0 = float(pos[0]), float(pos[1])
-        x1, y1 = x0 + float(size[0]), y0 + float(size[1])
+        width, height = float(size[0]), float(size[1])
+        if x0 < 0.0 or y0 < 0.0:
+            return None
+        x1, y1 = x0 + width, y0 + height
         # DearPyGui reports clipped rects for nodes outside the scrolled view; a clipped
         # width would make Fit All compute a canvas that is too small, so reject it.
         if view_w > 0 and view_h > 0 and (x1 > view_w or y1 > view_h):
             return None
         if canvas_w > 0 and canvas_h > 0 and (x1 > canvas_w or y1 > canvas_h):
             return None
-        return (x0 / zoom, y0 / zoom, x1 / zoom, y1 / zoom)
+        return width, height
 
-    for nid, (tag, zoom) in list(_LIVE_NODE_TAGS.items()):
-        rect = _visible_rect(tag, zoom)
-        if rect is not None:
-            width = rect[2] - rect[0]
-            height = rect[3] - rect[1]
-            if width > 0 and height > 0:
-                _LIVE_NODE_SIZES[(_LIVE_GRAPH_KEY, nid)] = (width, height)
-    port_zoom = _LIVE_PLACEMENT.viewport.zoom if _LIVE_PLACEMENT is not None else 1.0
+    for nid, (tag, _zoom) in list(_LIVE_NODE_TAGS.items()):
+        size = _visible_size(tag)
+        if size is not None:
+            _LIVE_NODE_SIZES[(_LIVE_GRAPH_KEY, nid)] = size
     for key, tag in list(_LIVE_PORT_TAGS.items()):
-        rect = _visible_rect(tag, port_zoom)
-        if rect is not None:
-            width = rect[2] - rect[0]
-            height = rect[3] - rect[1]
-            if width > 0 and height > 0:
-                _LIVE_NODE_SIZES[(_LIVE_GRAPH_KEY, key)] = (width, height)
+        size = _visible_size(tag)
+        if size is not None:
+            _LIVE_NODE_SIZES[(_LIVE_GRAPH_KEY, key)] = size
 
 
 def sync_node_positions(blueprint: ArchBlueprint) -> None:
-    """Persist dragged node positions back into the blueprint (inverse viewport transform)."""
+    """Persist dragged node positions back into the blueprint (inverse viewport transform).
+
+    Only a node the *user actually moved* is written back.  The canvas rounds its
+    placement to whole pixels, so re-deriving every position on every rebuild would
+    drift the author's graph coordinates a little on each zoom / fit / resize (the
+    camera must never mutate graph space).
+    """
     if _LIVE_GRAPH_KEY is None or not _LIVE_NODE_TAGS or _LIVE_PLACEMENT is None:
         return
     nodes, _edges = _graph_nodes(blueprint, _LIVE_GRAPH_KEY)
     node_map = {n.id: n for n in nodes}
+    rendered = graph_layout_positions(blueprint, _LIVE_GRAPH_KEY)
     for nid, (tag, _zoom) in list(_LIVE_NODE_TAGS.items()):
-        if nid in node_map and dpg.does_item_exist(tag):
-            try:
-                pos = dpg.get_item_pos(tag)
-            except Exception:  # noqa: BLE001 - id recycled by another widget type
-                continue
-            if pos:
-                graph_x, graph_y = _LIVE_PLACEMENT.unplace(pos)
-                node_map[nid].position = (round(graph_x, 1), round(graph_y, 1))
+        node = node_map.get(nid)
+        if node is None or not dpg.does_item_exist(tag):
+            continue
+        try:
+            pos = dpg.get_item_pos(tag)
+        except Exception:  # noqa: BLE001 - id recycled by another widget type
+            continue
+        if not pos:
+            continue
+        expected_x, expected_y = _LIVE_PLACEMENT.place(rendered.get(nid, node.position))
+        if abs(float(pos[0]) - expected_x) <= 0.75 and abs(float(pos[1]) - expected_y) <= 0.75:
+            continue  # not dragged: pixel snapping only, keep the exact graph coordinates
+        graph_x, graph_y = _LIVE_PLACEMENT.unplace(pos)
+        node.position = (round(graph_x, 1), round(graph_y, 1))
 
 
 def get_selected_node_ids() -> list[str]:

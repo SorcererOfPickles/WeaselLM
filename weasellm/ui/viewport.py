@@ -18,13 +18,28 @@ unit-tested head-, window- and GPU-lessly.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Iterable, Mapping, Sequence
 
+#: Interactive (wheel / +/- buttons) zoom limits.
 MIN_ZOOM = 0.1
 MAX_ZOOM = 2.0
 ZOOM_STEP = 1.1
 CANVAS_PADDING = 24.0
+
+#: Absolute-camera limits for Frame Selected / Fit All / Reset View.
+#:
+#: Those commands must produce a camera that depends only on the graph-space bounds
+#: and the viewport size.  Their clamp is deliberately wider than the interactive one
+#: so a tiny selection may be framed at 400% and a huge graph may still be shown at
+#: 15% (below that the drawing is unreadable and, historically, collapsed).
+CAMERA_MIN_ZOOM = 0.15
+CAMERA_MAX_ZOOM = 4.0
+#: A :class:`Viewport` stores the union of both ranges so an absolute camera survives
+#: construction while the wheel keeps its conservative limits.
+VIEW_MIN_ZOOM = min(MIN_ZOOM, CAMERA_MIN_ZOOM)
+VIEW_MAX_ZOOM = max(MAX_ZOOM, CAMERA_MAX_ZOOM)
 
 # Labels, Repeat containers and cross-layer/parameter channels all live outside the
 # plain node rectangle; Fit All has to include them or the drawing gets cropped.
@@ -51,6 +66,55 @@ def clamp_zoom(zoom: float, min_zoom: float = MIN_ZOOM, max_zoom: float = MAX_ZO
     if value != value or value <= 0.0:  # NaN / non-positive
         return 1.0
     return max(min_zoom, min(max_zoom, value))
+
+
+def _finite(value) -> bool:
+    """True for a real, finite number (``None``/NaN/inf are rejected)."""
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def clamp_camera_zoom(
+    zoom: float,
+    min_zoom: float = CAMERA_MIN_ZOOM,
+    max_zoom: float = CAMERA_MAX_ZOOM,
+) -> float:
+    """Clamp an *absolute camera* zoom into ``[CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM]``.
+
+    Uses the same NaN/non-positive fallback as :func:`clamp_zoom` so a broken camera
+    input can never poison the pan maths.
+    """
+    try:
+        value = float(zoom)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(value) or value <= 0.0:
+        return 1.0
+    try:
+        low = float(min_zoom)
+        high = float(max_zoom)
+    except (TypeError, ValueError):
+        low, high = CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM
+    if not math.isfinite(low) or low <= 0.0:
+        low = CAMERA_MIN_ZOOM
+    if not math.isfinite(high) or high <= 0.0:
+        high = CAMERA_MAX_ZOOM
+    if high < low:
+        low, high = high, low
+    return max(low, min(high, value))
+
+
+def clamp_viewport_zoom(zoom: float) -> float:
+    """Clamp a stored viewport zoom into the union of the interactive/camera ranges."""
+    try:
+        value = float(zoom)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(value) or value <= 0.0:
+        return 1.0
+    return max(VIEW_MIN_ZOOM, min(VIEW_MAX_ZOOM, value))
 
 
 @dataclass(frozen=True)
@@ -170,7 +234,7 @@ class Viewport:
     pan_y: float = 0.0
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "zoom", clamp_zoom(self.zoom))
+        object.__setattr__(self, "zoom", clamp_viewport_zoom(self.zoom))
         object.__setattr__(self, "pan_x", float(self.pan_x))
         object.__setattr__(self, "pan_y", float(self.pan_y))
 
@@ -224,6 +288,61 @@ class Viewport:
         pan_x = (float(view_w) / 2.0) / zoom - padding / zoom - bounds.cx
         pan_y = (float(view_h) / 2.0) / zoom - padding / zoom - bounds.cy
         return Viewport(zoom, pan_x, pan_y)
+
+
+def camera_for_bounds(
+    bounds: "Bounds | None",
+    view_w: float,
+    view_h: float,
+    padding: float = CANVAS_PADDING,
+    min_zoom: float = CAMERA_MIN_ZOOM,
+    max_zoom: float = CAMERA_MAX_ZOOM,
+) -> Viewport:
+    """Absolute camera that frames ``bounds`` inside a ``view_w`` x ``view_h`` area.
+
+    This is the only camera entry point used by Frame Selected / Fit All / Reset
+    View.  It reads **nothing** but the graph-space bounds and the viewport size:
+    the current zoom/pan and any rendered drawlist are deliberately ignored, so
+
+    * calling it twice with the same arguments returns a bit-identical camera
+      (``F``/``A`` can be pressed any number of times without drift), and
+    * a re-rendered canvas (``_refit_drawlist`` shifting ``origin_x``/``origin_y``)
+      can never feed a shrinking zoom back into the next command.
+
+    ``None`` selection, non-finite/zero-size bounds and an unmeasured viewport all
+    degrade to the neutral 1:1 camera instead of producing a NaN pan.
+    """
+    if bounds is None or not (
+        _finite(bounds.min_x) and _finite(bounds.min_y) and _finite(bounds.max_x) and _finite(bounds.max_y)
+    ):
+        return Viewport()  # empty selection / broken geometry
+    if not _finite(view_w) or not _finite(view_h):
+        return Viewport()  # window not measured yet
+    width_v = float(view_w)
+    height_v = float(view_h)
+    if width_v < 2.0 or height_v < 2.0:
+        return Viewport()
+
+    pad = float(padding) if _finite(padding) else CANVAS_PADDING
+    pad = max(0.0, pad)
+    if pad * 2.0 >= min(width_v, height_v):
+        # A padding larger than the window would invert the available area.
+        pad = max(0.0, min(width_v, height_v) / 4.0)
+
+    # Zero-width/height bounds (a single node collapsed to a point) are still framed.
+    width = max(bounds.width, 1.0)
+    height = max(bounds.height, 1.0)
+    avail_w = max(1.0, width_v - 2.0 * pad)
+    avail_h = max(1.0, height_v - 2.0 * pad)
+    zoom = clamp_camera_zoom(min(avail_w / width, avail_h / height), min_zoom, max_zoom)
+    if not math.isfinite(zoom) or zoom <= 0.0:
+        return Viewport()
+
+    pan_x = (width_v / 2.0) / zoom - pad / zoom - bounds.cx
+    pan_y = (height_v / 2.0) / zoom - pad / zoom - bounds.cy
+    if not math.isfinite(pan_x) or not math.isfinite(pan_y):
+        return Viewport()
+    return Viewport(zoom, pan_x, pan_y)
 
 
 @dataclass(frozen=True)

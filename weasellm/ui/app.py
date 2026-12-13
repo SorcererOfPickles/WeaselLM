@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import ast
+import logging
+import math
+import os
 from pathlib import Path
 
 import dearpygui.dearpygui as dpg
@@ -21,12 +24,26 @@ from weasellm.ui.canvas import (
     reset_click_state,
     sync_node_positions,
 )
-from weasellm.ui.diagram import get_last_diagram_bounds, render_2d_diagram, render_module_internals
+from weasellm.ui.diagram import (
+    diagram_design_bounds,
+    diagram_parent_size,
+    get_last_diagram_hit_rects,
+    get_last_drawlist_geometry,
+    get_last_module_bounds,
+    render_2d_diagram,
+    render_module_internals,
+)
 from weasellm.ui.i18n import is_en, set_lang, t
 from weasellm.ui.inspector import render_inspector_panel
 from weasellm.ui.ledger import render_ledger_panel
 from weasellm.ui.state import AppState
-from weasellm.ui.viewport import CANVAS_PADDING, ZOOM_STEP, Viewport
+from weasellm.ui.viewport import (
+    CAMERA_MAX_ZOOM,
+    CANVAS_PADDING,
+    ZOOM_STEP,
+    Viewport,
+    camera_for_bounds,
+)
 from weasellm.ui.theme import (
     apply_global_theme,
     draw_ermine_emblem,
@@ -47,6 +64,128 @@ from weasellm.ui.tutorial import TUTORIAL_STEPS, render_tutorial_banner
 # Right-hand instrument column: order matters for the draggable splitters.
 SECTION_ORDER = ["inspector", "ledger", "plot", "log"]
 DEFAULT_SECTION_HEIGHTS = {"inspector": 196, "ledger": 232, "plot": 212, "log": -1}
+
+#: Existing package logger; ``WEASELLM_VIEWPORT_DEBUG=1`` raises it to DEBUG so the
+#: Frame Selected / Fit All / Reset View camera can be captured from the log file.
+_VIEWPORT_LOGGER = logging.getLogger("weasellm.viewport")
+VIEWPORT_DEBUG_ENV = "WEASELLM_VIEWPORT_DEBUG"
+
+
+def viewport_debug_enabled() -> bool:
+    """True when ``WEASELLM_VIEWPORT_DEBUG`` asks for per-command camera logs."""
+    return os.environ.get(VIEWPORT_DEBUG_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _fmt_bound(value, digits: int = 3) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "nan"
+    if not math.isfinite(number):
+        return "nan"
+    return f"{number:.{digits}f}"
+
+
+def _fmt_bounds(bounds) -> str:
+    if bounds is None:
+        return "None"
+    return (
+        f"[{_fmt_bound(bounds.min_x)}, {_fmt_bound(bounds.min_y)} .. "
+        f"{_fmt_bound(bounds.max_x)}, {_fmt_bound(bounds.max_y)}]"
+    )
+
+
+def _fmt_number(value, digits: int = 6) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "nan"
+    if not math.isfinite(number):
+        return "nan"
+    return f"{number:.{digits}f}"
+
+
+def _fmt_pair(pair) -> str:
+    if pair is None:
+        return "(nan, nan)"
+    try:
+        return f"({_fmt_number(pair[0])}, {_fmt_number(pair[1])})"
+    except (TypeError, ValueError, IndexError):
+        return "(nan, nan)"
+
+
+def viewport_debug_record(
+    command: str,
+    *,
+    graph_bounds=None,
+    selected_bounds=None,
+    view_size=None,
+    before: Viewport | None = None,
+    after: Viewport | None = None,
+) -> dict[str, object]:
+    """The exact fields the viewport debug line reports (also used by tests)."""
+    size = None
+    if view_size is not None:
+        try:
+            size = (float(view_size[0]), float(view_size[1]))
+        except (TypeError, ValueError, IndexError):
+            size = None
+    return {
+        "command": str(command),
+        "graph_bounds": None
+        if graph_bounds is None
+        else (graph_bounds.min_x, graph_bounds.min_y, graph_bounds.max_x, graph_bounds.max_y),
+        "selected_bounds": None
+        if selected_bounds is None
+        else (selected_bounds.min_x, selected_bounds.min_y, selected_bounds.max_x, selected_bounds.max_y),
+        "viewport_size": size,
+        "zoom_before": None if before is None else float(before.zoom),
+        "pan_before": None if before is None else (float(before.pan_x), float(before.pan_y)),
+        "zoom_after": None if after is None else float(after.zoom),
+        "pan_after": None if after is None else (float(after.pan_x), float(after.pan_y)),
+    }
+
+
+def log_viewport_camera(
+    command: str,
+    *,
+    graph_bounds=None,
+    selected_bounds=None,
+    view_size=None,
+    before: Viewport | None = None,
+    after: Viewport | None = None,
+) -> str:
+    """Emit (DEBUG) one camera line: bounds, viewport size, zoom/pan before & after."""
+    record = viewport_debug_record(
+        command,
+        graph_bounds=graph_bounds,
+        selected_bounds=selected_bounds,
+        view_size=view_size,
+        before=before,
+        after=after,
+    )
+    size = record["viewport_size"]
+    size_text = "None" if size is None else f"{_fmt_bound(size[0], 1)}x{_fmt_bound(size[1], 1)}"
+    message = (
+        f"[viewport] {record['command']} "
+        f"graph_bounds={_fmt_bounds(graph_bounds)} "
+        f"selected_bounds={_fmt_bounds(selected_bounds)} "
+        f"viewport_size={size_text} "
+        f"zoom_before={_fmt_number(record['zoom_before'])} "
+        f"pan_before={_fmt_pair(record['pan_before'])} "
+        f"zoom_after={_fmt_number(record['zoom_after'])} "
+        f"pan_after={_fmt_pair(record['pan_after'])}"
+    )
+    enabled = viewport_debug_enabled()
+    if enabled and _VIEWPORT_LOGGER.level > logging.DEBUG:
+        # The shipped log level is INFO; the env flag opts the viewport channel in.
+        _VIEWPORT_LOGGER.setLevel(logging.DEBUG)
+    if enabled or _VIEWPORT_LOGGER.isEnabledFor(logging.DEBUG):
+        _VIEWPORT_LOGGER.debug("%s", message)
+    return message
+
+
+
 _L0_MACRO_NODES: tuple[NodeType, ...] = (
     "TokenEmbedding",
     "Repeat",
@@ -339,7 +478,21 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         return bool(dpg.is_key_down(dpg.mvKey_LAlt) or dpg.is_key_down(dpg.mvKey_RAlt))
 
     def _canvas_view_size() -> tuple[float, float]:
-        """Visible canvas area: viewport width minus the instrument column and origin."""
+        """Visible canvas area, measured from the layout instead of the camera.
+
+        The canvas container's own rect is the authoritative size: deriving it from a
+        live node's ``rect_min - pos`` (the old fallback) mixes window space with the
+        camera's canvas space and can drift while a rebuild is in flight, which fed a
+        changing viewport size into Frame Selected / Fit All.
+        """
+        try:
+            measured_size = dpg.get_item_rect_size("canvas_container")
+            if measured_size and float(measured_size[0]) > 320.0 and float(measured_size[1]) > 240.0:
+                size = (float(measured_size[0]), float(measured_size[1]))
+                zoom_state["view_size"] = size
+                return size
+        except Exception:  # noqa: BLE001 - layout not ready yet
+            pass
         try:
             client_w = float(dpg.get_viewport_client_width())
             client_h = float(dpg.get_viewport_client_height())
@@ -537,9 +690,122 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         zoom_state["value"] = state.graph_zoom
         # No re-render: the scroll itself moves the view, so dragging stays cheap.
 
+    def _diagram_parent_size() -> tuple[float, float]:
+        """Host size the L0 layout model uses (same helper as the renderer)."""
+        try:
+            return diagram_parent_size("canvas_container")
+        except Exception:  # noqa: BLE001 - layout not ready yet
+            return 878.0, 500.0
+
+    def _diagram_design_bounds():
+        """Graph-space (1:1 layout-model) bounds of the current L0 drawing.
+
+        Read from the blueprint/layout model only: never from the rendered drawlist,
+        the canvas pixel size or the current zoom.
+        """
+        parent_w, parent_h = _diagram_parent_size()
+        try:
+            return diagram_design_bounds(state, parent_w, parent_h)
+        except Exception:  # noqa: BLE001 - a broken blueprint must not break the UI
+            return None
+
+    def _install_camera(
+        command: str,
+        camera: Viewport,
+        *,
+        graph_bounds=None,
+        selected_bounds=None,
+    ) -> None:
+        """Install an **absolute** camera and log what changed.
+
+        ``camera`` was computed from graph-space bounds by
+        :func:`weasellm.ui.viewport.camera_for_bounds`; the current zoom/pan is only
+        recorded for the debug line, never read back into the computation.
+        """
+        before = state.viewport()
+        state.set_viewport(Viewport(camera.zoom, camera.pan_x, camera.pan_y))
+        zoom_state["value"] = state.graph_zoom
+        zoom_state["dirty"] = True
+        log_viewport_camera(
+            command,
+            graph_bounds=graph_bounds,
+            selected_bounds=selected_bounds,
+            view_size=_canvas_view_size(),
+            before=before,
+            after=state.viewport(),
+        )
+
+    def _diagram_selection_rect() -> tuple[float, float, float, float] | None:
+        """Drawlist-local box of the selected L0 layer/card, if any."""
+        key = state.diagram_selected
+        if not key:
+            return None
+        for x1, y1, x2, y2, rect_key in get_last_diagram_hit_rects():
+            if rect_key == key:
+                return float(x1), float(y1), float(x2), float(y2)
+        return None
+
+    def _recentre_diagram_scroll(*, selection: bool = False) -> None:
+        """Re-centre the diagram *scroll* - the only camera a drawlist view has.
+
+        This never touches ``graph_zoom``/``pan``: the drawing is already sized to the
+        window, so "fitting" it means scrolling the point of interest into view.
+        Repeated calls are idempotent because the scroll target is a pure function of
+        the last measured drawing box.
+        """
+        view_w, view_h = _canvas_view_size()
+        geometry = get_last_drawlist_geometry()
+        rect = _diagram_selection_rect() if selection else None
+        if rect is None and geometry is None:
+            _scroll_canvas_to(0.0, 0.0)
+            return
+        if rect is not None:
+            centre_x = (rect[0] + rect[2]) / 2.0
+            centre_y = (rect[1] + rect[3]) / 2.0
+        else:
+            centre_x = geometry.content_center_x
+            centre_y = geometry.content_min_y + geometry.origin_y + geometry.content_height / 2.0
+        _scroll_canvas_to(max(0.0, centre_x - view_w / 2.0), max(0.0, centre_y - view_h / 2.0))
+
+    def _diagram_camera_key() -> tuple:
+        """Identity of "which drawing is on screen" for the one-shot default camera."""
+        top_lvl, top_id = state.nav_stack[-1]
+        return (id(state.blueprint), top_lvl, top_id, bool(state.l0_edit_mode))
+
+    def _ensure_l0_default_camera() -> None:
+        """Fit+centre the L0 overview exactly once per loaded graph (P1).
+
+        Runs after a preset load / when the overview is (re-)entered, never on every
+        refresh: the key is stored in ``zoom_state`` and only changes when the
+        blueprint or the navigation level changes.  The camera itself is absolute
+        (layout-model bounds only), so it cannot creep.
+        """
+        key = _diagram_camera_key()
+        if zoom_state.get("diagram_camera_key") == key:
+            return
+        zoom_state["diagram_camera_key"] = key
+        if _current_view_kind() != "diagram":
+            return
+        bounds = _diagram_design_bounds()
+        if bounds is None:
+            return
+        view_w, view_h = _canvas_view_size()
+        camera = camera_for_bounds(bounds, view_w, view_h, max_zoom=CAMERA_MAX_ZOOM)
+        before = state.viewport()
+        state.set_viewport(camera)
+        zoom_state["value"] = state.graph_zoom
+        zoom_state["recentre_after_render"] = True
+        log_viewport_camera(
+            "default",
+            graph_bounds=bounds,
+            view_size=(view_w, view_h),
+            before=before,
+            after=state.viewport(),
+        )
+
     def _fit_all() -> None:
         """Fit every node, container, channel and label into the visible canvas."""
-        w, h = _canvas_view_size()
+        view_w, view_h = _canvas_view_size()
         kind = _current_view_kind()
         if kind == "graph":
             key = _current_graph_key()
@@ -547,55 +813,117 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             if bounds is None:
                 return
             # A small extra margin absorbs the one-pixel rounding of node rects.
-            state.set_viewport(
-                Viewport().fit(bounds.expanded(4.0), w, h, padding=CANVAS_PADDING + 8.0)
+            camera = camera_for_bounds(
+                bounds.expanded(4.0),
+                view_w,
+                view_h,
+                padding=CANVAS_PADDING + 8.0,
+                max_zoom=CAMERA_MAX_ZOOM,
             )
-        elif kind == "module":
-            # The L2 diagram is sized to its measured content, so fitting it is the
-            # 1:1 view (there is nothing to zoom or scroll away from).
-            state.set_viewport(Viewport())
-        else:
-            bounds = get_last_diagram_bounds()
-            if bounds is None:
-                state.set_viewport(Viewport())
-            else:
-                fitted = Viewport().fit(bounds, w, h)
-                state.set_viewport(Viewport(fitted.zoom, 0.0, 0.0))
-        zoom_state["pending_scroll"] = None
-        _scroll_canvas_to(0.0, 0.0)
-        zoom_state["value"] = state.graph_zoom
-        zoom_state["dirty"] = True
-        state.last_log = "视图已适配全图 (Fit All)" if not is_en() else "View fitted to the whole graph (Fit All)"
+            _install_camera("fit", camera, graph_bounds=bounds)
+            zoom_state["pending_scroll"] = None
+            _scroll_canvas_to(0.0, 0.0)
+            state.last_log = (
+                "视图已适配全图 (Fit All)" if not is_en() else "View fitted to the whole graph (Fit All)"
+            )
+            return
+        if kind == "module":
+            # The L2 diagram is drawn 1:1 and sized to its content, so fitting it is
+            # the absolute 100% camera (a constant, hence idempotent).
+            _install_camera("fit", Viewport(), graph_bounds=get_last_module_bounds())
+            zoom_state["pending_scroll"] = None
+            _scroll_canvas_to(0.0, 0.0)
+            state.last_log = (
+                "视图已适配全图 (Fit All)" if not is_en() else "View fitted to the whole graph (Fit All)"
+            )
+            return
+        # L0 overview: a drawlist that is already sized/centred by the renderer.  Fit
+        # All only re-centres the scroll; it must never change graph_zoom (an earlier
+        # revision fed the measured canvas back into the next fit, shrinking the
+        # drawing to the minimum zoom after a few presses).
+        _recentre_diagram_scroll(selection=False)
+        bounds = _diagram_design_bounds()
+        log_viewport_camera(
+            "fit",
+            graph_bounds=bounds,
+            view_size=(view_w, view_h),
+            before=state.viewport(),
+            after=state.viewport(),
+        )
+        state.last_log = "视图已居中，缩放保持不变" if not is_en() else "View re-centred (zoom unchanged)"
 
     def _frame_selected() -> None:
-        """Centre the view on the selected nodes (falls back to Fit All)."""
+        """Frame the selected nodes; on drawlist levels only re-centre the scroll."""
+        kind = _current_view_kind()
+        view_w, view_h = _canvas_view_size()
+        if kind == "diagram":
+            _recentre_diagram_scroll(selection=True)
+            log_viewport_camera(
+                "frame",
+                graph_bounds=_diagram_design_bounds(),
+                view_size=(view_w, view_h),
+                before=state.viewport(),
+                after=state.viewport(),
+            )
+            selected_label = state.diagram_selected
+            state.last_log = (
+                f"已聚焦 {selected_label}" if (not is_en() and selected_label) else (
+                    "Framed the selection (zoom unchanged)" if is_en() else "已居中选中的图层，缩放保持不变"
+                )
+            )
+            return
+        if kind == "module":
+            _fit_all()  # the L2 diagram has no selection: the 1:1 camera is the frame
+            return
+
         selected = get_selected_node_ids()
         key = _current_graph_key()
         if not selected or key is None:
-            _fit_all()  # nothing selected (or a drawlist view): Fit All is the fallback
+            _fit_all()  # nothing selected: Fit All is the fallback
             return
-        w, h = _canvas_view_size()
         bounds = get_canvas_selection_bounds(state.blueprint, key, selected)
         if bounds is None:
             _fit_all()
             return
-        state.set_viewport(Viewport(state.graph_zoom).fit(bounds, w, h, padding=56.0, max_zoom=1.5))
-        zoom_state["value"] = state.graph_zoom
-        zoom_state["dirty"] = True
-        state.last_log = f"已聚焦选中节点 ({len(selected)} 个)" if not is_en() else f"Framed {len(selected)} selected node(s)"
+        camera = camera_for_bounds(bounds, view_w, view_h, padding=56.0, max_zoom=1.5)
+        _install_camera(
+            "frame",
+            camera,
+            graph_bounds=get_canvas_content_bounds(state.blueprint, key),
+            selected_bounds=bounds,
+        )
+        state.last_log = (
+            f"已聚焦选中节点 ({len(selected)} 个)" if not is_en() else f"Framed {len(selected)} selected node(s)"
+        )
 
     def _reset_view() -> None:
-        state.reset_view()
-        zoom_state["pending_scroll"] = None
-        _scroll_canvas_to(0.0, 0.0)
-        zoom_state["value"] = state.graph_zoom
-        zoom_state["dirty"] = True
+        """Absolute 100% camera + centred scroll (never accumulates)."""
+        kind = _current_view_kind()
+        if kind == "diagram":
+            _install_camera("reset", Viewport(), graph_bounds=_diagram_design_bounds())
+            zoom_state["pending_scroll"] = None
+            # The new 100% drawing only exists after the next render: centre it then.
+            zoom_state["recentre_after_render"] = True
+        else:
+            _install_camera(
+                "reset",
+                Viewport(),
+                graph_bounds=get_last_module_bounds() if kind == "module" else None,
+            )
+            zoom_state["pending_scroll"] = None
+            _scroll_canvas_to(0.0, 0.0)
         state.last_log = "视图已重置 (100%)" if not is_en() else "View reset to 100%"
 
+
     def _render_active_view() -> None:
+        top_lvl, top_id = state.nav_stack[-1]
+        # P1: the L0 overview opens fitted + centred.  This is a one-shot absolute
+        # camera per loaded graph (see ``_ensure_l0_default_camera``), applied before
+        # the drawing is built so the very first frame is already centred.
+        if top_lvl == "L0" and not state.l0_edit_mode:
+            _ensure_l0_default_camera()
         viewport = state.viewport()
         view_size = _canvas_view_size()
-        top_lvl, top_id = state.nav_stack[-1]
         if top_lvl == "L0":
             if state.l0_edit_mode:
                 render_node_canvas(
@@ -725,6 +1053,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                             user_data=wrangle,
                             callback=lambda s, a, w: _update_wrangle(w, "forward_code", a),
                         )
+        # A camera change that only makes sense once the new drawing exists (the L0
+        # default fit / Reset View) scrolls its content into the middle right here.
+        if zoom_state.pop("recentre_after_render", False):
+            _recentre_diagram_scroll(selection=False)
         # Cursor-anchored zoom on the drawlist views is completed once the drawing
         # exists again: the deferred scroll offset keeps the point under the mouse.
         _apply_pending_scroll()
@@ -1573,6 +1905,51 @@ def run_dogfood_tour(out_dir: Path) -> None:
     (out_dir / "run.log").write_text("\n".join(logs), encoding="utf-8")
 
 
+def handle_viewport_resize(
+    zoom_state: dict,
+    refresh_headers,
+    client_w: int,
+    client_h: int,
+) -> bool:
+    """Adapt the stretched header bars and the canvas to a new window size (P0).
+
+    The brand bar and the four right-panel headers are drawlists stretched to the
+    measured panel width.  They used to be refreshed only while the user dragged a
+    splitter, so entering fullscreen left them at their old (letterboxed) width.
+    This repaints them and requests one rebuild of the current view into the new
+    canvas size.  It never moves a node and never touches ``graph_zoom``/``pan``:
+    a resize must not change the camera.
+
+    Returns ``True`` when a re-measure was requested.
+    """
+    try:
+        client_w = int(client_w)
+        client_h = int(client_h)
+    except (TypeError, ValueError):
+        return False
+    if client_w <= 100 or client_h <= 100:
+        return False
+    if refresh_headers is not None:
+        try:
+            refresh_headers()
+        except Exception:  # noqa: BLE001 - never let a resize break the loop
+            pass
+    try:
+        right_w = float(dpg.get_item_rect_size("right_panel")[0])
+    except Exception:  # noqa: BLE001 - layout mid-flight
+        right_w = 420.0
+    if right_w < 120.0:
+        right_w = 420.0
+    # Keep the cached canvas area in sync (the drawlist levels have no live node the
+    # canvas origin could be calibrated from).
+    zoom_state["view_size"] = (
+        max(360.0, float(client_w) - right_w - 12.0),
+        max(240.0, float(client_h) - 96.0 - 12.0),
+    )
+    zoom_state["dirty"] = True
+    return True
+
+
 def launch_app() -> None:
     dpg.create_context()
     state = AppState()
@@ -1588,7 +1965,28 @@ def launch_app() -> None:
     dpg.set_primary_window("main_window", True)
     last_sel: list[str] = []
     last_rp_w = 0
+    last_client: tuple[int, int] = (0, 0)
+    resize_settle = 0
+
+    def _client_size() -> tuple[int, int]:
+        """Viewport client size, or ``(0, 0)`` when DearPyGui is not ready yet."""
+        try:
+            return int(dpg.get_viewport_client_width()), int(dpg.get_viewport_client_height())
+        except Exception:  # noqa: BLE001 - viewport not created yet
+            return 0, 0
+
     while dpg.is_dearpygui_running():
+        client_w, client_h = _client_size()
+        if client_w > 100 and client_h > 100 and (
+            abs(client_w - last_client[0]) > 2 or abs(client_h - last_client[1]) > 2
+        ):
+            last_client = (client_w, client_h)
+            # The panel rects settle one or two frames after the client size changes,
+            # so keep re-measuring for a few frames instead of using a stale width.
+            resize_settle = 4
+        if resize_settle > 0:
+            resize_settle -= 1
+            handle_viewport_resize(zoom_state, refresh_right_headers, *last_client)
         try:
             cur_rp_w = int(dpg.get_item_rect_size("right_panel")[0])
             if cur_rp_w > 120 and abs(cur_rp_w - last_rp_w) > 4:

@@ -794,6 +794,150 @@ def _seq_width_scale(seq_div: int) -> float:
     return 0.42
 
 
+# ---------------------------------------------------------------------------
+# Layout model -> absolute camera bounds (never derived from the drawlist)
+# ---------------------------------------------------------------------------
+def _display_layers(n_layers: int, selected: int) -> list[int | None]:
+    """Layer rows the L0 tower draws (max 8 compact rows plus an ellipsis row)."""
+    if n_layers <= 8:
+        return list(range(1, n_layers + 1))
+    head = [1, 2, 3]
+    tail = [n_layers - 1, n_layers]
+    mid = [selected] if selected not in head and selected not in tail else []
+    return [*head, None, *mid, *tail]
+
+
+def _repeat_times(node: NodeDef, blueprint) -> int:
+    gc = blueprint.global_config
+    raw_t = node.params.get("times", gc.n_layers)
+    return max(1, gc.n_layers if raw_t == "$n_layers" else int(raw_t))
+
+
+def _expanded_pass_list(times: int) -> list[int | None]:
+    if times <= 4:
+        return list(range(1, times + 1))
+    return [1, 2, 3, None, times]
+
+
+def _repeat_container_height(node: NodeDef, blueprint, expand_loops: bool, zoom: float) -> int:
+    """Height of a Repeat container at ``zoom`` (shared by renderer *and* camera)."""
+    if expand_loops:
+        times = _repeat_times(node, blueprint)
+        passes = _expanded_pass_list(times)
+        row_h = int(28 * zoom)
+        row_gap = int(12 * zoom)
+        ellip_h = int(16 * zoom)
+        h = int(30 * zoom)  # header
+        for p in passes:
+            h += (ellip_h if p is None else row_h) + row_gap
+        h += int(24 * zoom)  # footer summary
+        return max(int(96 * zoom), h)
+    has_mod = float(node.params.get("mod_capacity", 1.0)) < 1.0
+    sg = blueprint.subgraphs.get(str(node.params.get("subgraph", "")))
+    has_attn = sg is not None and any(sn.type == "Attention" for sn in sg.nodes)
+    has_ffn = sg is not None and any(sn.type in ("SwiGLU", "MoE") for sn in sg.nodes)
+    h = int(28 * zoom)  # header
+    stages = int(has_attn) + int(has_mod) + int(has_ffn)
+    if has_attn:
+        h += int(24 * zoom)
+    if has_mod:
+        h += int(32 * zoom)
+    if has_ffn:
+        h += int(24 * zoom)
+    if stages > 1:
+        h += (stages - 1) * int(14 * zoom)
+    return max(int(68 * zoom), h + int(14 * zoom))
+
+
+def tower_design_height(state: AppState) -> float:
+    """Natural content height of the stacked L0 tower at 1:1 (graph units)."""
+    gc = state.blueprint.global_config
+    n_layers = max(1, gc.n_layers)
+    selected = max(1, min(n_layers, state.selected_layer))
+    display = _display_layers(n_layers, selected)
+    rows = sum(1 for item in display if item is not None)
+    gaps = sum(1 for item in display if item is None)
+    # Exactly the stack-up of ``render_2d_diagram`` with ``zoom == 1``:
+    # title offset + input/embedding + layer rows + final norm/head + prediction
+    # box + the MTP / MoD toggle chips.  It does NOT include the container-height
+    # floor, because the camera must describe the drawing, not the window.
+    height = 40.0 + (30.0 + 9.0) * 2
+    height += rows * (26.0 + 7.0) + gaps * 24.0
+    height += 9.0  # arrow into the final norm
+    height += (30.0 + 9.0) * 2
+    height += 30.0  # prediction box
+    height += 14.0 + 30.0  # bottom toggle chips
+    return max(1.0, height)
+
+
+def topology_design_height(state: AppState, zoom: float = 1.0) -> float:
+    """Natural content height of the expanded L0 flow at the given ``zoom``.
+
+    Divided by ``zoom`` the value is zoom-independent, so the camera never inherits
+    the current zoom (that feedback is what used to collapse the drawing).
+    """
+    bp = state.blueprint
+    expand_loops = bool(getattr(state, "expand_loops", False))
+    node_map = {n.id: n for n in bp.graph.nodes}
+    dag = getattr(state, "dag_full", None) or getattr(state, "dag", None)
+    if dag is not None and dag.root_order:
+        ordered = [node_map[nid] for nid in dag.root_order if nid in node_map]
+    else:
+        ordered = list(bp.graph.nodes)
+    # Inactive MTP heads are drawn as a bottom toggle chip, not in the main chain.
+    flow_nodes = [
+        n for n in ordered if not (n.type == "MTP" and float(n.params.get("weight", 0.0)) <= 0.0)
+    ]
+    z = float(zoom) if math.isfinite(float(zoom)) and float(zoom) > 0.0 else 1.0
+    total = 42.0 * z
+    for node in flow_nodes:
+        if node.type == "Repeat":
+            total += _repeat_container_height(node, bp, expand_loops, z) + 22.0 * z
+        elif node.type in ("Chunk", "Unchunk"):
+            total += 32.0 * z + 22.0 * z
+        elif node.type == "Add":
+            total += 24.0 * z + 22.0 * z
+        else:
+            total += 28.0 * z + 22.0 * z
+    total += 84.0 * z  # output pill + bottom chips + padding
+    return max(1.0, total / z)
+
+
+def diagram_parent_size(parent_tag="canvas_container", fallback: tuple[int, int] = (878, 500)) -> tuple[float, float]:
+    """Host size used by the L0 layout model (shared by renderer and camera)."""
+    return _parent_extent(parent_tag, fallback)
+
+
+def diagram_design_bounds(
+    state: AppState,
+    parent_w: float = 0.0,
+    parent_h: float = 0.0,
+) -> Bounds:
+    """1:1 layout-model box of the current L0 drawing (camera-independent).
+
+    Frame Selected / Fit All frame *this* box.  It is computed from the blueprint and
+    the host size only - never from the rendered drawlist, the canvas size or the
+    current zoom - so a re-render (``_refit_drawlist`` shifting ``origin_x``) cannot
+    change the result of a repeated command.
+    """
+    try:
+        width_in = float(parent_w)
+        height_in = float(parent_h)
+    except (TypeError, ValueError):
+        width_in = height_in = 0.0
+    if not math.isfinite(width_in) or width_in <= 0.0:
+        width_in = 878.0
+    if not math.isfinite(height_in) or height_in <= 0.0:
+        height_in = 500.0
+    layout_w = min(854.0, max(700.0, width_in - 20.0))
+    wb_plan = resolve_weight_bindings(state.blueprint)
+    if _needs_topological_flow(state, wb_plan):
+        height = topology_design_height(state, 1.0)
+    else:
+        height = tower_design_height(state)
+    return Bounds(0.0, 0.0, max(1.0, layout_w), max(1.0, height))
+
+
 def _node_out_shapes(state: AppState) -> dict[str, str]:
     """Map root node_id -> compact outgoing tensor shape string from state.inf_full.edge_shapes."""
     if state.inf_full is None or not state.inf_full.edge_shapes:
@@ -820,7 +964,6 @@ def _render_topological_flow(
     global _LAST_DIAGRAM_BOUNDS
     _clear_children(parent_tag)  # idempotent: also used by the sizing re-render pass
     bp = state.blueprint
-    gc = bp.global_config
     dag = getattr(state, "dag_full", None) or getattr(state, "dag", None)
     node_map = {n.id: n for n in bp.graph.nodes}
     if dag is not None and dag.root_order:
@@ -852,43 +995,9 @@ def _render_topological_flow(
     expand_loops = bool(getattr(state, "expand_loops", False))
     en = is_en()
 
-    def _repeat_times(n: NodeDef) -> int:
-        raw_t = n.params.get("times", gc.n_layers)
-        return max(1, gc.n_layers if raw_t == "$n_layers" else int(raw_t))
-
-    def _expanded_pass_list(times: int) -> list[int | None]:
-        if times <= 4:
-            return list(range(1, times + 1))
-        return [1, 2, 3, None, times]
-
-    # Pre-calculate Repeat container heights based on actual subgraph contents
     def _repeat_height(n: NodeDef) -> int:
-        if expand_loops:
-            times = _repeat_times(n)
-            passes = _expanded_pass_list(times)
-            row_h = int(28 * zoom)
-            row_gap = int(12 * zoom)
-            ellip_h = int(16 * zoom)
-            h = int(30 * zoom)  # header
-            for p in passes:
-                h += (ellip_h if p is None else row_h) + row_gap
-            h += int(24 * zoom)  # footer summary
-            return max(int(96 * zoom), h)
-        has_mod = float(n.params.get("mod_capacity", 1.0)) < 1.0
-        sg = bp.subgraphs.get(str(n.params.get("subgraph", "")))
-        has_attn = sg is not None and any(sn.type == "Attention" for sn in sg.nodes)
-        has_ffn = sg is not None and any(sn.type in ("SwiGLU", "MoE") for sn in sg.nodes)
-        h = int(28 * zoom)  # header
-        stages = int(has_attn) + int(has_mod) + int(has_ffn)
-        if has_attn:
-            h += int(24 * zoom)
-        if has_mod:
-            h += int(32 * zoom)
-        if has_ffn:
-            h += int(24 * zoom)
-        if stages > 1:
-            h += (stages - 1) * inner_arrow_gap
-        return max(int(68 * zoom), h + int(14 * zoom))
+        """Height of this Repeat container (shared with the camera layout model)."""
+        return _repeat_container_height(n, bp, expand_loops, zoom)
 
     total_h = int(42 * zoom)
     for n in flow_nodes:
@@ -989,7 +1098,7 @@ def _render_topological_flow(
                 y += trap_h
             elif n.type == "Repeat":
                 rh = _repeat_height(n)
-                times = _repeat_times(n)
+                times = _repeat_times(n, bp)
                 share_w = bool(n.params.get("share_weights", False))
                 mod_cap = float(n.params.get("mod_capacity", 1.0))
                 sg_id = str(n.params.get("subgraph", ""))
@@ -1398,7 +1507,9 @@ def _render_topological_flow(
     ]
     _register_click_target("L0-topology", state, hit_rects, on_select_layer, on_selection_changed)
 
-    _LAST_DIAGRAM_BOUNDS = Bounds(0.0, 0.0, float(canvas_w) / max(0.01, zoom), float(canvas_h) / max(0.01, zoom))
+    # Layout-model box of the drawing at 1:1 (NOT the rendered canvas): a canvas that
+    # filled the window, divided by the current zoom, made every Fit All shrink the view.
+    _LAST_DIAGRAM_BOUNDS = Bounds(0.0, 0.0, float(layout_w), topology_design_height(state, zoom))
 
     # A click only selects; a second click on the same box dives (see
     # handle_diagram_click).  Toggle chips keep their single-click behaviour.
@@ -1459,14 +1570,9 @@ def render_2d_diagram(
     gap = int(9 * zoom)
     layer_gap = int(7 * zoom)
 
-    # Determine which layer indices to display (max 8 compact + 1 expanded)
-    if n_layers <= 8:
-        display_layers: list[int | None] = list(range(1, n_layers + 1))
-    else:
-        head = [1, 2, 3]
-        tail = [n_layers - 1, n_layers]
-        mid = [selected] if selected not in head and selected not in tail else []
-        display_layers = [*head, None, *mid, *tail]
+    # Determine which layer indices to display (max 8 compact + 1 ellipsis row).
+    # Shared with ``tower_design_height`` so the camera and the drawing agree.
+    display_layers: list[int | None] = _display_layers(n_layers, selected)
 
     # YOCO detection: upper-half repeat takes a second "kv" input shared with the lower half.
     yoco_split = 0
@@ -1786,7 +1892,9 @@ def render_2d_diagram(
     ]
     _register_click_target("L0-tower", state, hit_rects, on_select_layer, on_selection_changed)
 
-    _LAST_DIAGRAM_BOUNDS = Bounds(0.0, 0.0, float(canvas_w) / max(0.01, zoom), float(canvas_h) / max(0.01, zoom))
+    # Layout-model box of the drawing at 1:1 (NOT the rendered canvas): a canvas that
+    # filled the window, divided by the current zoom, made every Fit All shrink the view.
+    _LAST_DIAGRAM_BOUNDS = Bounds(0.0, 0.0, float(layout_w), tower_design_height(state))
 
     # First click selects (highlight), a second click on the same layer dives.
     _bind_diagram_click(drawlist_tag, prefix="l0_tower_click")
