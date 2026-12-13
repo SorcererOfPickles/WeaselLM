@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import re
 from dataclasses import dataclass, field
 
@@ -12,9 +11,13 @@ from weasellm.registry.nodes import (
     NODE_REGISTRY,
     ParamIdentity,
     ResourceContext,
+    StatValue,
+    l3_migration_hint,
     l3_scope_owners,
+    parse_wrangle_init_params,
     resolve_l3_override_key,
     resolve_node_ports,
+    wrangle_param_stat,
 )
 from weasellm.schema import (
     ArchBlueprint,
@@ -27,6 +30,24 @@ from weasellm.schema import (
     SymbolicDim,
     TensorShape,
 )
+
+
+@dataclass(frozen=True)
+class ModuleStat:
+    """One non-exact (estimated/unknown) static measurement for one module.
+
+    ``field`` is ``"params"``, ``"flops"`` or a supplementary breakdown such as
+    ``"expert_level"``.  ``module`` is the qualified module label used by the UI.
+    """
+
+    module: str
+    field: str
+    stat: StatValue
+
+    def render(self) -> str:
+        return f"{self.module} [{self.field}] {self.stat.format()}" + (
+            f" — {self.stat.detail}" if self.stat.detail else ""
+        )
 
 
 @dataclass
@@ -50,6 +71,49 @@ class LedgerSummary:
     # Largest bounded attention span in tokens (max window_size over sliding-window
     # attention nodes); 0 means every attention is full-context. Informational only.
     attn_window_tokens: int = 0
+    # Honest accounting: every module whose static measurement is not exact is
+    # listed here, so the UI/report can show Unknown instead of a silent 0.
+    module_stats: list[ModuleStat] = field(default_factory=list)
+
+    def mark(self, module: str, field_name: str, stat: StatValue) -> None:
+        """Record a non-exact measurement (exact stats are implicit)."""
+        if stat.is_exact:
+            return
+        self.module_stats.append(ModuleStat(module=module, field=field_name, stat=stat))
+
+    def _aggregate(self, field_name: str, total: int) -> StatValue:
+        stats = [ms.stat for ms in self.module_stats if ms.field == field_name]
+        unknown = [ms for ms in self.module_stats if ms.field == field_name and ms.stat.value is None]
+        estimated = [ms.stat for ms in stats if ms.kind == "estimated"]
+        if unknown:
+            return StatValue.unknown(
+                f"{len(unknown)} module(s) cannot be measured statically: "
+                + ", ".join(ms.module for ms in unknown[:4])
+            )
+        if estimated:
+            return StatValue.estimated(total, f"{len(estimated)} module(s) are estimates")
+        return StatValue.exact(total)
+
+    @property
+    def param_stat(self) -> StatValue:
+        """Quality of ``total_params`` (exact/estimated/unknown)."""
+        return self._aggregate("params", self.total_params)
+
+    @property
+    def flops_stat(self) -> StatValue:
+        """Quality of ``flops_per_token`` (exact/estimated/unknown)."""
+        return self._aggregate("flops", self.flops_per_token)
+
+    def unknown_modules(self) -> list[str]:
+        """Modules with at least one genuinely unknown measurement."""
+        return sorted({ms.module for ms in self.module_stats if ms.stat.value is None})
+
+    def estimated_modules(self) -> list[str]:
+        """Modules with at least one estimated measurement."""
+        return sorted({ms.module for ms in self.module_stats if ms.stat.kind == "estimated"})
+
+    def non_exact_stats(self) -> list[ModuleStat]:
+        return list(self.module_stats)
 
 
 @dataclass
@@ -81,110 +145,10 @@ def _format_shape(shape: TensorShape) -> str:
 
 
 # ---------------------------------------------------------------------------
-# TensorWrangle (L3 escape hatch) learnable-parameter accounting
+# TensorWrangle (L3 escape hatch) accounting lives in the registry
+# (``weasellm.registry.nodes.parse_wrangle_init_params``) so the audit report and
+# the ledger share one implementation.
 # ---------------------------------------------------------------------------
-
-_WRANGLE_SHAPE_FUNCS = frozenset({"randn", "zeros", "ones", "empty", "full"})
-
-
-def _call_name(func: ast.AST) -> str | None:
-    """Best-effort callee name for ``nn.Parameter`` / ``torch.randn`` style calls."""
-    if isinstance(func, ast.Attribute):
-        return func.attr
-    if isinstance(func, ast.Name):
-        return func.id
-    return None
-
-
-def _int_literal(expr: ast.AST) -> int | None:
-    if isinstance(expr, ast.Constant) and isinstance(expr.value, int) and not isinstance(expr.value, bool):
-        return int(expr.value)
-    return None
-
-
-def _literal_tensor_numel(expr: ast.AST) -> int | None:
-    """Element count of a Python literal used as ``torch.tensor(<literal>)`` data."""
-    if isinstance(expr, ast.Constant) and isinstance(expr.value, (int, float)) and not isinstance(expr.value, bool):
-        return 1
-    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.USub, ast.UAdd)):
-        return _literal_tensor_numel(expr.operand)
-    if isinstance(expr, (ast.List, ast.Tuple)):
-        if not expr.elts:
-            return 0
-        children = [_literal_tensor_numel(elt) for elt in expr.elts]
-        if any(size is None for size in children):
-            return None
-        if len(set(children)) != 1:
-            return None  # ragged literal: the tensor shape is ambiguous
-        return len(expr.elts) * int(children[0])
-    return None
-
-
-def _shape_call_numel(call: ast.Call) -> int | None:
-    """Element count of ``torch.randn(...)`` / ``torch.zeros(...)`` shape calls."""
-    args: list[ast.AST] = list(call.args)
-    if _call_name(call.func) == "full":
-        args = args[:1]  # torch.full(shape, fill_value, ...)
-    if not args:
-        return None
-    if len(args) == 1 and isinstance(args[0], (ast.List, ast.Tuple)):
-        dims = [_int_literal(elt) for elt in args[0].elts]
-    else:
-        dims = [_int_literal(arg) for arg in args]
-    total = 1
-    for dim in dims:
-        if dim is None or dim < 0:
-            return None
-        total *= dim
-    return total
-
-
-def _parameter_numel(expr: ast.AST) -> int | None:
-    """Static ``numel()`` of the tensor wrapped by a single ``nn.Parameter(...)`` call."""
-    if isinstance(expr, ast.Call):
-        name = _call_name(expr.func)
-        if name == "tensor":
-            return _literal_tensor_numel(expr.args[0]) if expr.args else None
-        if name in _WRANGLE_SHAPE_FUNCS:
-            return _shape_call_numel(expr)
-    return None
-
-
-def _parse_wrangle_init_params(init_code: str) -> tuple[int, bool]:
-    """Statically count learnable tensors created by a TensorWrangle ``init_code``.
-
-    Returns ``(numel, uncertain)``. Only ``nn.Parameter(...)`` tensors are counted.
-    Shape expressions that cannot be resolved statically fall back to one parameter
-    per ``nn.Parameter`` occurrence and set ``uncertain`` so callers can lint them.
-    """
-    src = (init_code or "").strip()
-    if not src:
-        return (0, False)
-    try:
-        tree = ast.parse(src, mode="exec")
-    except SyntaxError:
-        fallback = src.count("nn.Parameter(")
-        return (fallback, fallback > 0)
-
-    total = 0
-    occurrences = 0
-    uncertain = False
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and _call_name(node.func) == "Parameter"):
-            continue
-        occurrences += 1
-        numel = _parameter_numel(node.args[0]) if node.args else None
-        if numel is None:
-            uncertain = True
-            total += 1
-        else:
-            total += numel
-    unparsed = src.count("nn.Parameter(") - occurrences
-    if unparsed > 0:
-        # Dynamically assembled parameter lists: charge one each but flag the guess.
-        uncertain = True
-        total += unparsed
-    return (total, uncertain)
 
 
 def _l3_override(blueprint: ArchBlueprint, node_id: str, subgraph_id: str | None) -> SubgraphDef | None:
@@ -286,6 +250,77 @@ def _emit_inert_param_diagnostics(
                 )
 
 
+def _count_l3_graph_params(
+    override_sg: SubgraphDef,
+    *,
+    module: str,
+    param_mult: int,
+    active_scale: float,
+    ledger: LedgerSummary,
+    blueprint: ArchBlueprint,
+    subgraph_id: str | None,
+    diagnostics: list[LintDiagnostic],
+    emitted_diag_keys: set[str],
+) -> None:
+    """Count every learnable tensor a materialized L3 graph instantiates.
+
+    Uses the registry ``count_params`` handler of each atomic node, so a hand-written
+    graph (e.g. MLA composed of Linear + Norm + RoPE + Concat + SDPA_Core) is counted
+    exactly instead of being assumed equivalent to the native module it replaces.
+    """
+    seq_len = blueprint.global_config.max_seq_len
+    vocab_size = blueprint.global_config.vocab_size
+    for l3_node in override_sg.nodes:
+        spec = NODE_REGISTRY.get(l3_node.type)
+        l3_module = f"{module}/{l3_node.id}"
+        if spec is None or spec.count_params is None:
+            ledger.mark(
+                l3_module,
+                "params",
+                StatValue.unknown(f"no static param rule for L3 node type {l3_node.type!r}"),
+            )
+            continue
+        ctx = ResourceContext(
+            d_model=blueprint.global_config.d_model,
+            vocab_size=vocab_size,
+            seq_len=seq_len,
+            param_mult=param_mult,
+            flops_mult=1.0,
+            seq_scale=1.0,
+            active_scale=active_scale,
+            n_heads=blueprint.global_config.n_heads,
+            n_kv_heads=blueprint.global_config.n_kv_heads,
+        )
+        body, active, embed_head = spec.count_params(l3_node.params, ctx)
+        ledger.body_params += body
+        ledger.active_body_params += active
+        ledger.embed_head_params += embed_head
+        if l3_node.type == "TensorWrangle":
+            stat = wrangle_param_stat(str(l3_node.params.get("init_code", "")))
+            ledger.mark(l3_module, "params", stat)
+            ledger.mark(
+                l3_module,
+                "flops",
+                StatValue.unknown("TensorWrangle forward_code is arbitrary; FLOPs cannot be measured statically"),
+            )
+            if stat.kind != "exact":
+                key = f"wrangle-params:{subgraph_id or 'root'}:{module}:{l3_node.id}"
+                if key not in emitted_diag_keys:
+                    emitted_diag_keys.add(key)
+                    diagnostics.append(
+                        LintDiagnostic(
+                            node_id=l3_node.id,
+                            subgraph_id=subgraph_id,
+                            level="warn",
+                            message=(
+                                f"TensorWrangle '{l3_node.id}' in the L3 override of '{module.rsplit('.', 1)[-1]}' "
+                                f"has init_code parameters that cannot be fully resolved statically "
+                                f"({stat.format()} parameters); the ledger marks it {stat.kind.upper()}."
+                            ),
+                        )
+                    )
+
+
 def _infer_graph(
     nodes: list[NodeDef],
     edges: list[EdgeDef],
@@ -306,6 +341,7 @@ def _infer_graph(
     binding_plan: WeightBindingPlan | None = None,
     seen_binding_keys: set[str] | None = None,
     emitted_diag_keys: set[str] | None = None,
+    binding_scope: str = "root",
 ) -> dict[str, TensorShape]:
     if param_registry is None:
         param_registry = {}
@@ -335,6 +371,18 @@ def _infer_graph(
     seq_len = blueprint.global_config.max_seq_len
     vocab_size = blueprint.global_config.vocab_size
     has_embed = any(n.type == "TokenEmbedding" for n in blueprint.graph.nodes)
+    # Codegen wraps every SwiGLU of a subgraph reached by a ffn_only MoD Repeat in
+    # MoDWrapper; mirror that here so the router parameters are counted.
+    ffn_mod_cap = 1.0
+    if subgraph_id is not None:
+        for rn in blueprint.graph.nodes:
+            if rn.type != "Repeat" or str(rn.params.get("subgraph", "")) != subgraph_id:
+                continue
+            if str(rn.params.get("mod_scope", "block")) != "ffn_only":
+                continue
+            cap = float(rn.params.get("mod_capacity", 1.0))
+            if cap < 1.0:
+                ffn_mod_cap = cap
 
     def _seq_scale(edge: tuple[EdgeDef, TensorShape] | None) -> float:
         if edge is not None and len(edge[1]) >= 2 and isinstance(edge[1][1], SymbolicDim):
@@ -347,13 +395,23 @@ def _infer_graph(
         node = node_map[nid]
         p = node.params
         out_shapes: dict[str, TensorShape] = {}
+        # Param totals before this node: an L3 takeover rolls the native module's
+        # contribution back and counts the materialized graph instead.
+        params_before = (
+            ledger.body_params,
+            ledger.active_body_params,
+            ledger.embed_head_params,
+        )
+        flops_before = ledger.flops_per_token
 
         # An explicit L3 override replaces this module at codegen time: the native
-        # module emits no parameters, while the L3Module_* still instantiates every
-        # learnable tensor declared in the L3 graph. For the default derived graphs the
-        # replacement is parameter-equivalent to the native module, so only the purely
-        # additive custom tensors (TensorWrangle / LearnableParam) need counting here.
+        # module emits no parameters, while the L3Module_* instantiates every
+        # learnable tensor declared in the graph (Linear projections, SDPA_Core's
+        # qk_norm/lam_v, TensorWrangle parameters, ...). The graph is counted here
+        # node-by-node instead of assuming it is parameter-equivalent to the native
+        # module (that assumption silently under-counted hand-written graphs).
         override_sg = _l3_override(blueprint, nid, subgraph_id)
+        override_key: str | None = None
         if override_sg is not None:
             override_key = resolve_l3_override_key(blueprint, subgraph_id, nid)
             takeover_diag = f"l3-takeover:{override_key}"
@@ -370,45 +428,18 @@ def _infer_graph(
                         message=f"L3 自定义图已接管模块: {override_key}（导出将使用 L3Module_{cls_suffix}）",
                     )
                 )
-            for l3_node in override_sg.nodes:
-                if l3_node.type == "LearnableParam":
-                    shp_raw = l3_node.params.get("shape", [1])
-                    dims = [int(x) for x in shp_raw] if isinstance(shp_raw, list) else [1]
-                    numel = 1
-                    for d in dims:
-                        numel *= max(1, d)
-                    ledger.body_params += numel * param_mult
-                    ledger.active_body_params += numel * param_mult
-                    continue
-                if l3_node.type != "TensorWrangle":
-                    continue
-                w_params, w_uncertain = _parse_wrangle_init_params(str(l3_node.params.get("init_code", "")))
-                ledger.body_params += w_params * param_mult
-                ledger.active_body_params += int(round(w_params * param_mult * active_scale))
-                if w_uncertain:
-                    key = f"wrangle-params:{subgraph_id or 'root'}:{nid}:{l3_node.id}"
-                    if key not in emitted_diag_keys:
-                        emitted_diag_keys.add(key)
-                        diagnostics.append(
-                            LintDiagnostic(
-                                node_id=l3_node.id,
-                                subgraph_id=subgraph_id,
-                                level="warn",
-                                message=(
-                                    f"TensorWrangle '{l3_node.id}' in the L3 override of '{nid}' has "
-                                    f"init_code parameters that cannot be resolved statically; counted "
-                                    f"{w_params} parameter(s) (fallback: 1 per nn.Parameter)."
-                                ),
-                            )
-                        )
 
-        if node.type in ("Linear", "RMSNorm", "Add", "SwiGLU", "MTP", "TokenEmbedding", "Attention"):
+        if node.type in ("Linear", "RMSNorm", "Add", "SwiGLU", "MTP", "TokenEmbedding", "Attention", "SDPA_Core"):
             spec = NODE_REGISTRY[node.type]
             eff_p = (
                 {"n_heads": blueprint.global_config.n_heads, "n_kv_heads": blueprint.global_config.n_kv_heads, **p}
                 if node.type == "Attention"
-                else p
+                else dict(p)
             )
+            if node.type == "SwiGLU" and ffn_mod_cap < 1.0:
+                # Codegen wraps every SwiGLU of a ffn_only MoD subgraph in MoDWrapper;
+                # mirror that so the router parameters are counted too.
+                eff_p["mod_capacity"] = ffn_mod_cap
             in_ports, _ = resolve_node_ports(node, blueprint.subgraphs)
             in_shapes_map: dict[str, TensorShape] = {}
             for port in in_ports:
@@ -477,6 +508,8 @@ def _infer_graph(
                 seq_scale=s_scale,
                 active_scale=active_scale,
                 has_embed=has_embed,
+                n_heads=blueprint.global_config.n_heads,
+                n_kv_heads=blueprint.global_config.n_kv_heads,
                 param_registry=param_registry,
                 seen_param_ids=seen_param_ids,
             )
@@ -490,10 +523,13 @@ def _infer_graph(
                 bt = binding_plan.get(subgraph_id, nid) if binding_plan is not None else None
                 param_ctx = ctx
                 if bt is not None and bt.mode != "unique":
-                    if bt.canonical_key in seen_binding_keys:
+                    # Bound weights are tied inside *each* Repeat invocation, so the
+                    # sharing scope is the Repeat node, not the whole blueprint.
+                    scoped_key = f"{bt.canonical_key}@{binding_scope}"
+                    if scoped_key in seen_binding_keys:
                         skip_count = True
                     else:
-                        seen_binding_keys.add(bt.canonical_key)
+                        seen_binding_keys.add(scoped_key)
                         param_ctx = ResourceContext(
                             d_model=ctx.d_model,
                             vocab_size=ctx.vocab_size,
@@ -503,9 +539,22 @@ def _infer_graph(
                             seq_scale=ctx.seq_scale,
                             active_scale=ctx.active_scale,
                             has_embed=ctx.has_embed,
+                            n_heads=ctx.n_heads,
+                            n_kv_heads=ctx.n_kv_heads,
                             param_registry=ctx.param_registry,
                             seen_param_ids=ctx.seen_param_ids,
                         )
+                    if (
+                        not skip_count
+                        and node.type == "SwiGLU"
+                        and float(eff_p.get("mod_capacity", 1.0)) < 1.0
+                    ):
+                        # MoDWrapper wraps each Block instance separately: only the inner
+                        # SwiGLU weights are tied, the routers stay per instance.
+                        extra_routers = int(eff_p.get("dim", ctx.d_model)) * (ctx.param_mult - 1)
+                        if extra_routers > 0:
+                            ledger.body_params += extra_routers
+                            ledger.active_body_params += int(round(extra_routers * ctx.active_scale))
                 elif node.type == "Linear" and not bool(eff_p.get("tie_weights", False)):
                     lin_pid = f"{subgraph_id or 'root'}.{nid}.weight"
                     if lin_pid in seen_param_ids:
@@ -590,6 +639,8 @@ def _infer_graph(
             kv_dim = n_kv_heads * head_dim
             s_scale = _seq_scale(in_edge)
             attn_params = (dim * dim + 2 * dim * kv_dim + dim * dim) + (2 * head_dim if bool(p.get("qk_norm", False)) else 0)
+            if bool(p.get("value_residual", False)):
+                attn_params += 1  # scalar lam_v, exactly like the emitted Attention
             ledger.body_params += attn_params * param_mult
             ledger.active_body_params += int(round(attn_params * param_mult * active_scale))
             ledger.flops_per_token += int(round((2 * attn_params + 4 * dim * seq_len * s_scale) * eff_flops_mult * s_scale * active_scale))
@@ -623,7 +674,24 @@ def _infer_graph(
             )
             ledger.body_params += mla_params * param_mult
             ledger.active_body_params += int(round(mla_params * param_mult * active_scale))
-            ledger.flops_per_token += int(round((2 * mla_params + 4 * n_heads * (d_nope + d_rope) * seq_len * s_scale) * eff_flops_mult * s_scale * active_scale))
+            mla_flops = int(
+                round(
+                    (2 * mla_params + 4 * n_heads * (d_nope + d_rope) * seq_len * s_scale)
+                    * eff_flops_mult
+                    * s_scale
+                    * active_scale
+                )
+            )
+            ledger.flops_per_token += mla_flops
+            ledger.mark(
+                f"{subgraph_id or 'root'}.{nid}",
+                "flops",
+                StatValue.estimated(
+                    mla_flops,
+                    "MLA has two equivalent compute paths (materialized SDPA vs absorbed KV cache); "
+                    "the static number follows the materialized path",
+                ),
+            )
             # Compressed MLA KV cache: only c_kv (kv_rank) + shared k_rope (d_rope) in fp16!
             kv_bytes_per_tok = (kv_rank + d_rope) * 2
             ledger.kv_cache_32k_gb += (kv_bytes_per_tok * 32768 * s_scale * param_mult) / (1024**3)
@@ -661,6 +729,14 @@ def _infer_graph(
             active_p = router_params + top_k * expert_params + shared_params
             ledger.active_body_params += int(round(active_p * param_mult * active_scale))
             ledger.flops_per_token += int(round(2 * active_p * eff_flops_mult * s_scale * active_scale))
+            # Total params are exact, but *expert-level* usage is chosen at runtime.
+            ledger.mark(
+                f"{subgraph_id or 'root'}.{nid}",
+                "expert_level",
+                StatValue.unknown(
+                    "expert utilisation is routing-dependent; only total capacity and the top-k bound are static"
+                ),
+            )
 
         elif node.type == "MTP":
             dim = int(p.get("dim", blueprint.global_config.d_model))
@@ -733,15 +809,22 @@ def _infer_graph(
                         sg_in[port] = e[1]
                 mod_cap = float(p.get("mod_capacity", 1.0))
                 mod_scope = str(p.get("mod_scope", "block"))
+                dim_r = int(blueprint.global_config.d_model)
+                # A full-tie loop owns one extra RMSNorm (``<id>_loop_norm``); codegen
+                # inserts it for loop_norm=True, inner_layers>1 or dynamic_t.
+                use_loop_norm = bool(p.get("loop_norm", inner_layers > 1 or bool(p.get("dynamic_t", False))))
+                if sw and use_loop_norm:
+                    ledger.body_params += dim_r * param_mult
+                    ledger.active_body_params += dim_r * param_mult
                 child_param_mult = multiplier * (inner_layers if sw else times)
                 child_flops_mult = eff_flops_mult * (times * inner_layers if sw else times)
                 child_active = active_scale * (mod_cap if (mod_cap < 1.0 and mod_scope == "block") else 1.0)
                 if mod_cap < 1.0 and mod_scope == "block":
-                    dim_r = int(blueprint.global_config.d_model)
                     bt_rep = binding_plan.get(subgraph_id, nid) if binding_plan is not None else None
                     if bt_rep is not None and bt_rep.mode != "unique":
-                        if bt_rep.canonical_key not in seen_binding_keys:
-                            seen_binding_keys.add(bt_rep.canonical_key)
+                        scoped_rep_key = f"{bt_rep.canonical_key}@{binding_scope}"
+                        if scoped_rep_key not in seen_binding_keys:
+                            seen_binding_keys.add(scoped_rep_key)
                             ledger.body_params += dim_r
                             ledger.active_body_params += dim_r
                     else:
@@ -779,6 +862,7 @@ def _infer_graph(
                     binding_plan=binding_plan,
                     seen_binding_keys=seen_binding_keys,
                     emitted_diag_keys=emitted_diag_keys,
+                    binding_scope=f"{binding_scope}/{nid}" if binding_scope else nid,
                 )
                 out_shapes.update(sg_out)
 
@@ -871,11 +955,6 @@ def _infer_graph(
             ledger.body_params += numel * param_mult
             ledger.active_body_params += numel * param_mult
 
-        elif node.type == "SDPA_Core":
-            q_edge = incoming_by_target.get(f"{nid}:q")
-            if q_edge:
-                out_shapes["out"] = list(q_edge[1])
-
         elif node.type == "Scan_Core":
             u_edge = incoming_by_target.get(f"{nid}:u")
             if u_edge:
@@ -883,13 +962,25 @@ def _infer_graph(
                 out_shapes["state_out"] = list(u_edge[1])
 
         elif node.type == "TensorWrangle":
+            module = f"{subgraph_id or 'root'}.{nid}"
             if override_sg is None:
                 # Custom operators are real nn.Module subclasses; their init_code may
                 # declare learnable tensors that the native-module ledger never saw.
-                w_params, w_uncertain = _parse_wrangle_init_params(str(p.get("init_code", "")))
+                w_params, w_uncertain = parse_wrangle_init_params(str(p.get("init_code", "")))
+                stat = wrangle_param_stat(str(p.get("init_code", "")))
                 ledger.body_params += w_params * param_mult
                 ledger.active_body_params += int(round(w_params * param_mult * active_scale))
-                if w_uncertain:
+                ledger.mark(module, "params", stat)
+                # forward_code is arbitrary Python: a FLOPs number here would be a
+                # silent lie, so it is reported as Unknown instead of 0.
+                ledger.mark(
+                    module,
+                    "flops",
+                    StatValue.unknown(
+                        "TensorWrangle forward_code is arbitrary; FLOPs cannot be measured statically"
+                    ),
+                )
+                if w_uncertain or stat.kind == "unknown":
                     key = f"wrangle-params:{subgraph_id or 'root'}:{nid}"
                     if key not in emitted_diag_keys:
                         emitted_diag_keys.add(key)
@@ -900,8 +991,9 @@ def _infer_graph(
                                 level="warn",
                                 message=(
                                     f"TensorWrangle '{nid}' has init_code parameters that cannot be "
-                                    f"resolved statically; counted {w_params} parameter(s) "
-                                    "(fallback: 1 per nn.Parameter)."
+                                    f"fully resolved statically ({stat.format()} parameters); counted "
+                                    f"{w_params} parameter(s) (fallback: 1 per nn.Parameter) and marked "
+                                    f"{stat.kind.upper()} in the ledger."
                                 ),
                             )
                         )
@@ -922,6 +1014,33 @@ def _infer_graph(
                             first_e = incoming_by_target.get(f"{nid}:{ins[0]}")
                             if first_e:
                                 out_shapes[str(out_name)] = list(first_e[1])
+
+        # An L3 takeover replaces the native module: roll its parameter contribution
+        # back and count the materialized graph node-by-node instead. FLOPs keep the
+        # native static estimate (marked estimated) because the graph may compute
+        # something entirely different.
+        if override_sg is not None:
+            ledger.body_params, ledger.active_body_params, ledger.embed_head_params = params_before
+            module = f"{subgraph_id or 'root'}.{nid}"
+            _count_l3_graph_params(
+                override_sg,
+                module=module,
+                param_mult=param_mult,
+                active_scale=active_scale,
+                ledger=ledger,
+                blueprint=blueprint,
+                subgraph_id=subgraph_id,
+                diagnostics=diagnostics,
+                emitted_diag_keys=emitted_diag_keys,
+            )
+            ledger.mark(
+                module,
+                "flops",
+                StatValue.estimated(
+                    ledger.flops_per_token - flops_before,
+                    "materialized L3 graph: FLOPs keep the native module's static estimate",
+                ),
+            )
 
         # Propagate outgoing edges
         for port, shp in out_shapes.items():
@@ -994,7 +1113,7 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
                         message=(
                             f"Bare L3 override key '{mod_id}' is ambiguous across scopes "
                             f"({', '.join(scopes)}) and is ignored; "
-                            f"use a scoped key such as '{scopes[0]}.{mod_id}'"
+                            f"{l3_migration_hint(mod_id, scopes)}"
                         ),
                     )
                 )
