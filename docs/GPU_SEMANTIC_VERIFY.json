@@ -1,0 +1,933 @@
+{
+  "environment": {
+    "timestamp": "2026-12-12T21:27:31-05:00",
+    "cuda_available": true,
+    "torch": "2.14.1+cu126",
+    "torch_cuda": "12.6",
+    "cudnn": 91002,
+    "arch_list": [
+      "sm_50",
+      "sm_60",
+      "sm_61",
+      "sm_70",
+      "sm_75",
+      "sm_80",
+      "sm_86",
+      "sm_90"
+    ],
+    "device_count": 2,
+    "devices": [
+      {
+        "index": 0,
+        "name": "NVIDIA GeForce RTX 4070",
+        "capability": "8.9",
+        "sm_count": 46,
+        "total_mb": 12281.5,
+        "free_mb_at_start": 11092.0
+      },
+      {
+        "index": 1,
+        "name": "Tesla V100-SXM2-16GB",
+        "capability": "7.0",
+        "sm_count": 80,
+        "total_mb": 16242.1,
+        "free_mb_at_start": 286.0
+      }
+    ],
+    "driver_version": "581.80",
+    "nvidia_smi": "index, name, driver_version, memory.total [MiB]\n0, NVIDIA GeForce RTX 4070, 581.80, 12282 MiB\n1, Tesla V100-SXM2-16GB, 581.80, 16384 MiB",
+    "python": "3.12.14",
+    "platform": "Windows-11-10.0.26100-SP0",
+    "processor": "AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD",
+    "git_head": "cbca9723e6cb05740076fefbebe4a8af560c5d3a",
+    "git_branch": "feat/gpu-verify",
+    "git_status_clean": false,
+    "command": "python.exe scripts\\gpu_semantic_verify.py",
+    "pythonpath": [
+      "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\gpu-verify\\scripts",
+      "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\gpu-verify",
+      "C:\\Users\\Zian Xu\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\python\\python312.zip"
+    ]
+  },
+  "primary_device_index": 0,
+  "primary_device": "cuda:0",
+  "ran_on_gpu": true,
+  "forced_cpu": false,
+  "checks": [
+    {
+      "id": "check1_browsing",
+      "title": "Browsing L3 does not change the model (export bytes + GPU logits)",
+      "device": "cuda:0",
+      "budget": "model.py bytes identical; max|dlogits| == 0",
+      "status": "pass",
+      "problems": [],
+      "rows": [
+        {
+          "preset": "llama",
+          "targets": [
+            "llama_block.attn",
+            "llama_block.ffn"
+          ],
+          "browse_passes": 6,
+          "previews_derived": 12,
+          "l3_state_probes": 36,
+          "refresh_errors": [],
+          "refresh_hash_stable": true,
+          "blueprint_hash_before": "aa603dd1f375b2e9",
+          "blueprint_hash_after": "aa603dd1f375b2e9",
+          "l3_graphs_after": [],
+          "bundle_files": 8,
+          "differing_bundle_files": [],
+          "model_py_bytes": 41967,
+          "model_py_sha256_before": "94d812eccfe680e1",
+          "model_py_sha256_after": "94d812eccfe680e1",
+          "model_py_identical": true,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "control_materialize_changes_model_py": true,
+          "view_blueprint_injected_keys": [
+            "llama_block.attn"
+          ],
+          "view_blueprint_is_states_blueprint": false,
+          "status": "pass"
+        },
+        {
+          "preset": "photon",
+          "targets": [
+            "llama_block.attn",
+            "local_dec_block.attn",
+            "llama_block.ffn"
+          ],
+          "browse_passes": 9,
+          "previews_derived": 36,
+          "l3_state_probes": 108,
+          "refresh_errors": [],
+          "refresh_hash_stable": true,
+          "blueprint_hash_before": "1c771775e72870ec",
+          "blueprint_hash_after": "1c771775e72870ec",
+          "l3_graphs_after": [],
+          "bundle_files": 8,
+          "differing_bundle_files": [],
+          "model_py_bytes": 45027,
+          "model_py_sha256_before": "d29a885558c149f6",
+          "model_py_sha256_after": "d29a885558c149f6",
+          "model_py_identical": true,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "control_materialize_changes_model_py": true,
+          "view_blueprint_injected_keys": [
+            "llama_block.attn"
+          ],
+          "view_blueprint_is_states_blueprint": false,
+          "status": "pass"
+        },
+        {
+          "preset": "photon_mod_loop",
+          "targets": [
+            "llama_block.attn",
+            "local_dec_block.attn"
+          ],
+          "browse_passes": 6,
+          "previews_derived": 24,
+          "l3_state_probes": 72,
+          "refresh_errors": [],
+          "refresh_hash_stable": true,
+          "blueprint_hash_before": "49043d6ffe084052",
+          "blueprint_hash_after": "49043d6ffe084052",
+          "l3_graphs_after": [],
+          "bundle_files": 8,
+          "differing_bundle_files": [],
+          "model_py_bytes": 46331,
+          "model_py_sha256_before": "4ee393e535a14b99",
+          "model_py_sha256_after": "4ee393e535a14b99",
+          "model_py_identical": true,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "control_materialize_changes_model_py": true,
+          "view_blueprint_injected_keys": [
+            "llama_block.attn"
+          ],
+          "view_blueprint_is_states_blueprint": false,
+          "status": "pass"
+        }
+      ],
+      "headline": "3 presets, 21 L3 dives; model.py bytes identical, max|dlogits|=0"
+    },
+    {
+      "id": "check2_materialized",
+      "title": "Native vs materialised attention agree (llama + photon, seq=192)",
+      "device": "cuda:0",
+      "budget": "fp32 <= 1e-06, fp16 autocast <= 0.001",
+      "status": "pass",
+      "problems": [],
+      "rows": [
+        {
+          "case": "llama/causal",
+          "preset": "llama",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn"
+          ],
+          "mask_variants": "preset defaults",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn"
+          ],
+          "renamed_keys": 0,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.5242958068847656,
+          "budget": 1e-06,
+          "liveness": {
+            "o_proj": 0.3778853416442871
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0064,
+          "status": "pass"
+        },
+        {
+          "case": "llama/causal+qk_norm",
+          "preset": "llama",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn"
+          ],
+          "mask_variants": "qk_norm=True",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn"
+          ],
+          "renamed_keys": 8,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.6080965995788574,
+          "budget": 1e-06,
+          "liveness": {
+            "qk_norm": 0.39995837211608887
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0089,
+          "status": "pass"
+        },
+        {
+          "case": "llama/causal+softcap30",
+          "preset": "llama",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn"
+          ],
+          "mask_variants": "attn_softcap=30.0",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn"
+          ],
+          "renamed_keys": 0,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.524294853210449,
+          "budget": 1e-06,
+          "liveness": {
+            "softcap": 3.115832805633545e-05
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0508,
+          "status": "pass"
+        },
+        {
+          "case": "llama/causal+qk_norm+softcap30",
+          "preset": "llama",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn"
+          ],
+          "mask_variants": "attn_softcap=30.0 + qk_norm=True",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn"
+          ],
+          "renamed_keys": 8,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.6079041957855225,
+          "budget": 1e-06,
+          "liveness": {
+            "qk_norm": 0.39285987615585327,
+            "softcap": 0.09319828450679779
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0099,
+          "status": "pass"
+        },
+        {
+          "case": "llama/causal+qk_norm+softcap5",
+          "preset": "llama",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn"
+          ],
+          "mask_variants": "attn_softcap=5.0 + qk_norm=True",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn"
+          ],
+          "renamed_keys": 8,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.6023056507110596,
+          "budget": 1e-06,
+          "liveness": {
+            "qk_norm": 0.23543675243854523,
+            "softcap": 0.37517258524894714
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0106,
+          "status": "pass"
+        },
+        {
+          "case": "llama/causal+value_residual",
+          "preset": "llama",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn"
+          ],
+          "mask_variants": "value_residual=True",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn"
+          ],
+          "renamed_keys": 4,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.5242958068847656,
+          "budget": 1e-06,
+          "liveness": {
+            "lam_v": 0.0
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [
+            "lam_v"
+          ],
+          "forward_seconds": 0.0085,
+          "status": "pass"
+        },
+        {
+          "case": "looped/causal+value_residual",
+          "preset": "looped",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn"
+          ],
+          "mask_variants": "value_residual=True",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn"
+          ],
+          "renamed_keys": 1,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 1.5596375465393066,
+          "budget": 1e-06,
+          "liveness": {
+            "lam_v": 0.18019188940525055
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0066,
+          "status": "pass"
+        },
+        {
+          "case": "photon/encoder(causal)",
+          "preset": "photon",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn"
+          ],
+          "mask_variants": "preset defaults",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn"
+          ],
+          "renamed_keys": 0,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.9307589530944824,
+          "budget": 1e-06,
+          "liveness": {
+            "o_proj": 0.023921549320220947
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0247,
+          "status": "pass"
+        },
+        {
+          "case": "photon/local_dec(window=64)",
+          "preset": "photon",
+          "device": "cuda:0",
+          "targets": [
+            "local_dec_block.attn"
+          ],
+          "mask_variants": "preset defaults",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LocalDecBlock.attn: Attention -> L3Module_LocalDecBlockAttn"
+          ],
+          "renamed_keys": 0,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.9307589530944824,
+          "budget": 1e-06,
+          "liveness": {
+            "o_proj": 0.5315618515014648
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0201,
+          "status": "pass"
+        },
+        {
+          "case": "photon/enc+local(window=64)",
+          "preset": "photon",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn",
+            "local_dec_block.attn"
+          ],
+          "mask_variants": "preset defaults",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn",
+            "Subgraph_LocalDecBlock.attn: Attention -> L3Module_LocalDecBlockAttn"
+          ],
+          "renamed_keys": 0,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.9307589530944824,
+          "budget": 1e-06,
+          "liveness": {
+            "o_proj": 0.023921549320220947
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0223,
+          "status": "pass"
+        },
+        {
+          "case": "photon/enc+local(window=64)+qk_norm+softcap30",
+          "preset": "photon",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn",
+            "local_dec_block.attn"
+          ],
+          "mask_variants": "attn_softcap=30.0 + qk_norm=True",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn",
+            "Subgraph_LocalDecBlock.attn: Attention -> L3Module_LocalDecBlockAttn"
+          ],
+          "renamed_keys": 20,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.6524085998535156,
+          "budget": 1e-06,
+          "liveness": {
+            "qk_norm": 0.009844258427619934,
+            "softcap": 0.0018755421042442322
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0307,
+          "status": "pass"
+        },
+        {
+          "case": "photon/enc+local(window=64)+value_residual",
+          "preset": "photon",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn",
+            "local_dec_block.attn"
+          ],
+          "mask_variants": "value_residual=True",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn",
+            "Subgraph_LocalDecBlock.attn: Attention -> L3Module_LocalDecBlockAttn"
+          ],
+          "renamed_keys": 10,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.9307589530944824,
+          "budget": 1e-06,
+          "liveness": {
+            "lam_v": 0.0
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [
+            "lam_v"
+          ],
+          "forward_seconds": 0.0261,
+          "status": "pass"
+        },
+        {
+          "case": "photon/enc+local(window=64)+qk_norm+softcap30 [enable_gqa]",
+          "preset": "photon",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn",
+            "local_dec_block.attn"
+          ],
+          "mask_variants": "attn_softcap=30.0 + qk_norm=True",
+          "profile": "sm89_ada",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn",
+            "Subgraph_LocalDecBlock.attn: Attention -> L3Module_LocalDecBlockAttn"
+          ],
+          "renamed_keys": 20,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.6524085998535156,
+          "budget": 1e-06,
+          "liveness": {
+            "qk_norm": 0.009844258427619934,
+            "softcap": 0.0018755421042442322
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0305,
+          "status": "pass"
+        },
+        {
+          "case": "llama/causal [fp16 autocast]",
+          "preset": "llama",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn"
+          ],
+          "mask_variants": "preset defaults",
+          "profile": "auto",
+          "dtype": "fp16 autocast",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn"
+          ],
+          "renamed_keys": 0,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.5234375,
+          "budget": 0.001,
+          "liveness": {
+            "o_proj": 0.37890625
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0779,
+          "status": "pass"
+        },
+        {
+          "case": "llama/causal+qk_norm+softcap30 [fp16 autocast]",
+          "preset": "llama",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn"
+          ],
+          "mask_variants": "attn_softcap=30.0 + qk_norm=True",
+          "profile": "auto",
+          "dtype": "fp16 autocast",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn"
+          ],
+          "renamed_keys": 8,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.607421875,
+          "budget": 0.001,
+          "liveness": {
+            "qk_norm": 0.3922119140625,
+            "softcap": 0.093048095703125
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0136,
+          "status": "pass"
+        },
+        {
+          "case": "photon/enc+local(window=64) [fp16 autocast]",
+          "preset": "photon",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn",
+            "local_dec_block.attn"
+          ],
+          "mask_variants": "preset defaults",
+          "profile": "auto",
+          "dtype": "fp16 autocast",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn",
+            "Subgraph_LocalDecBlock.attn: Attention -> L3Module_LocalDecBlockAttn"
+          ],
+          "renamed_keys": 0,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.931640625,
+          "budget": 0.001,
+          "liveness": {
+            "o_proj": 0.0244140625
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0391,
+          "status": "pass"
+        },
+        {
+          "case": "photon/enc+local(window=64)+qk_norm+softcap30 [fp16 autocast]",
+          "preset": "photon",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn",
+            "local_dec_block.attn"
+          ],
+          "mask_variants": "attn_softcap=30.0 + qk_norm=True",
+          "profile": "auto",
+          "dtype": "fp16 autocast",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn",
+            "Subgraph_LocalDecBlock.attn: Attention -> L3Module_LocalDecBlockAttn"
+          ],
+          "renamed_keys": 20,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.65234375,
+          "budget": 0.001,
+          "liveness": {
+            "qk_norm": 0.01007080078125,
+            "softcap": 0.002197265625
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0348,
+          "status": "pass"
+        },
+        {
+          "case": "photon/enc+local+qk_norm+softcap30 [fp16 + enable_gqa]",
+          "preset": "photon",
+          "device": "cuda:0",
+          "targets": [
+            "llama_block.attn",
+            "local_dec_block.attn"
+          ],
+          "mask_variants": "attn_softcap=30.0 + qk_norm=True",
+          "profile": "sm89_ada",
+          "dtype": "fp16 autocast",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn",
+            "Subgraph_LocalDecBlock.attn: Attention -> L3Module_LocalDecBlockAttn"
+          ],
+          "renamed_keys": 20,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.65234375,
+          "budget": 0.001,
+          "liveness": {
+            "qk_norm": 0.01007080078125,
+            "softcap": 0.002197265625
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.037,
+          "status": "pass"
+        }
+      ],
+      "headline": "18 cases, worst max|Δlogits|=0.0"
+    },
+    {
+      "id": "check3_causality",
+      "title": "FP64 causality on device (last-token perturbation)",
+      "device": "cuda:0",
+      "budget": "max|d logits[:, :-1]| < 1e-10 in fp64",
+      "status": "pass",
+      "problems": [],
+      "rows": [
+        {
+          "preset": "photon",
+          "device": "cuda:0",
+          "seq": 192,
+          "fp64_prefix_max_abs_delta": 0.0,
+          "fp64_last_token_delta": 0.10618417973955857,
+          "fp32_prefix_max_abs_delta": 0.0,
+          "fp32_last_token_delta": 0.10618409514427185,
+          "fp64_seconds": 0.059,
+          "fp32_seconds": 0.019,
+          "budget": 1e-10,
+          "status": "pass"
+        },
+        {
+          "preset": "photon_mod_loop",
+          "device": "cuda:0",
+          "seq": 192,
+          "fp64_prefix_max_abs_delta": 0.0,
+          "fp64_last_token_delta": 0.11797638739978328,
+          "fp32_prefix_max_abs_delta": 0.0,
+          "fp32_last_token_delta": 0.11797642707824707,
+          "fp64_seconds": 0.045,
+          "fp32_seconds": 0.026,
+          "budget": 1e-10,
+          "status": "pass"
+        }
+      ],
+      "headline": "worst fp64 max|Δlogits[:, :-1]|=0.0"
+    },
+    {
+      "id": "check4_vram",
+      "title": "VRAM sanity for PHOTON at S=512/1024 (sliding-window path)",
+      "device": "cuda:0",
+      "gpu": "NVIDIA GeForce RTX 4070",
+      "device_total_mb": 12281.5,
+      "free_mb_before": 10820.0,
+      "free_mb_after": 11030.0,
+      "params": 432388096,
+      "weights_mb": 1726.5712890625,
+      "activation_growth_ratio_512_to_1024": 2.0247395833333335,
+      "budget": "activation growth < 3x for S=512->1024 (T^2 would be ~4x); sliding-window kernel allocation < dense [T,T] mask and < 3x when T doubles",
+      "status": "pass",
+      "problems": [],
+      "rows": [
+        {
+          "mode": "fp32 (no backward)",
+          "seq": 512,
+          "peak_allocated_mb": 1803.3,
+          "peak_reserved_mb": 2000.0,
+          "activation_mb": 76.8,
+          "weights_mb": 1726.6,
+          "logits_shape": [
+            1,
+            512,
+            32000
+          ],
+          "forward_seconds": 0.091
+        },
+        {
+          "mode": "fp32 (no backward)",
+          "seq": 1024,
+          "peak_allocated_mb": 1882.1,
+          "peak_reserved_mb": 2108.0,
+          "activation_mb": 155.5,
+          "weights_mb": 1726.6,
+          "logits_shape": [
+            1,
+            1024,
+            32000
+          ],
+          "forward_seconds": 0.031
+        },
+        {
+          "mode": "fp16 autocast, fp32 weights (no backward)",
+          "seq": 1024,
+          "peak_allocated_mb": 2641.2,
+          "peak_reserved_mb": 2918.0,
+          "activation_mb": 914.7,
+          "weights_mb": 1726.6,
+          "logits_shape": [
+            1,
+            1024,
+            32000
+          ],
+          "forward_seconds": null
+        }
+      ],
+      "kernel": {
+        "batch": 1,
+        "heads": 16,
+        "head_dim": 64,
+        "window": 64,
+        "seqs": [
+          512,
+          1024
+        ],
+        "rows": [
+          {
+            "seq": 512,
+            "windowed_peak_mb": 17.55,
+            "dense_mask_peak_mb": 18.0,
+            "dense_scores_mb_one_layer": 16.0
+          },
+          {
+            "seq": 1024,
+            "windowed_peak_mb": 37.06,
+            "dense_mask_peak_mb": 68.0,
+            "dense_scores_mb_one_layer": 64.0
+          }
+        ],
+        "windowed_growth_ratio": 2.111680911680912,
+        "dense_growth_ratio": 3.7777777777777777
+      },
+      "headline": "fp32 peak 1882 MB at S=1024 (of which 156 MB transient); activation growth 2.0247x"
+    }
+  ],
+  "findings": [
+    {
+      "id": "value_residual_inert_without_weight_sharing",
+      "severity": "P2 (pre-existing, outside the L3 scope)",
+      "observation": "With value_residual=True on a plain (share_weights=False) Repeat, perturbing `lam_v` by +0.5 changes the logits by exactly 0.0: the emitted block returns its v-anchor but the root forward calls the next block with `x` only (`v_layers_out, _ = _block(v_layers_out)`), so the anchor never reaches a second attention. Value residual is therefore a no-op in that shape.",
+      "evidence": [
+        {
+          "case": "llama/causal+value_residual",
+          "lam_v_delta_after_perturbation": 0.0
+        },
+        {
+          "case": "photon/enc+local(window=64)+value_residual",
+          "lam_v_delta_after_perturbation": 0.0
+        }
+      ]
+    },
+    {
+      "id": "value_residual_live_with_weight_sharing",
+      "severity": "informational (confirms the anchor path works)",
+      "observation": "In the looped preset (share_weights=True) the root forward threads `v_anchor=_anchors[0]` after the first pass, and the same `lam_v` perturbation does move the logits - native and materialised L3 agree there as well.",
+      "evidence": [
+        {
+          "case": "looped/causal+value_residual",
+          "lam_v_delta_after_perturbation": 0.18019188940525055
+        }
+      ]
+    },
+    {
+      "id": "softcap_30_is_nearly_linear",
+      "severity": "informational",
+      "observation": "`attn_softcap=30` (the value the P0 acceptance used) barely bends anything while `qk_norm=False`: with 0.02-std random projections the attention logits are small, so `tanh(score/30)*30 ~= score` and making the cap five times sharper moves the logits by only ~3e-5. With `qk_norm=True` the logits are O(sqrt(head_dim)) and the same ablation moves them by ~0.09, while the `softcap=5` case moves by ~0.38 - so the matrix keeps both a P0-compatible and a genuinely non-linear variant, and the native/materialised equality holds exactly in all of them.",
+      "evidence": [
+        {
+          "case": "llama/causal+softcap30",
+          "softcap_liveness_delta": 3.115832805633545e-05
+        },
+        {
+          "case": "llama/causal+qk_norm+softcap30",
+          "softcap_liveness_delta": 0.09319828450679779
+        },
+        {
+          "case": "llama/causal+qk_norm+softcap5",
+          "softcap_liveness_delta": 0.37517258524894714
+        },
+        {
+          "case": "photon/enc+local(window=64)+qk_norm+softcap30",
+          "softcap_liveness_delta": 0.0018755421042442322
+        },
+        {
+          "case": "photon/enc+local(window=64)+qk_norm+softcap30 [enable_gqa]",
+          "softcap_liveness_delta": 0.0018755421042442322
+        },
+        {
+          "case": "llama/causal+qk_norm+softcap30 [fp16 autocast]",
+          "softcap_liveness_delta": 0.093048095703125
+        },
+        {
+          "case": "photon/enc+local(window=64)+qk_norm+softcap30 [fp16 autocast]",
+          "softcap_liveness_delta": 0.002197265625
+        },
+        {
+          "case": "photon/enc+local+qk_norm+softcap30 [fp16 + enable_gqa]",
+          "softcap_liveness_delta": 0.002197265625
+        }
+      ]
+    },
+    {
+      "id": "browse_writes_only_previews",
+      "severity": "informational (the property under test)",
+      "observation": "Browse passes wrote only to `state.l3_previews`; `blueprint.l3_graphs` stayed empty in every preset and `full_model/model.py` stayed byte-identical.",
+      "evidence": [
+        {
+          "preset": "llama",
+          "l3_graphs_after": [],
+          "model_py_identical": true
+        },
+        {
+          "preset": "photon",
+          "l3_graphs_after": [],
+          "model_py_identical": true
+        },
+        {
+          "preset": "photon_mod_loop",
+          "l3_graphs_after": [],
+          "model_py_identical": true
+        }
+      ]
+    }
+  ],
+  "secondary": [
+    {
+      "device": "cuda:1",
+      "name": "Tesla V100-SXM2-16GB",
+      "status": "skip",
+      "free_mb": 286.0,
+      "detail": "only 286 MB free; not run (another process holds the device)"
+    }
+  ],
+  "summary": {
+    "total": 4,
+    "passed": 4,
+    "failed": 0,
+    "skipped": 0,
+    "elapsed_seconds": 8.95
+  },
+  "limits": [
+    "DearPyGui cannot be instantiated headlessly, so `_refresh_all` is exercised through `refresh_all_equivalent()` (all non-DPG state paths) rather than by calling the UI callback.",
+    "The equivalence matrix runs on the **wind-tunnel proxy** (d_model=256, 4 heads, 2 KV heads, vocab 4096) at seq=192, not on the 432 M-parameter full model except in `check4_vram`.",
+    "Only one dtype pair is covered for equivalence: fp32 and fp16 autocast. bf16 and fp8 are not exercised here.",
+    "Gradients are not compared in this script (the CPU suite covers them in `tests/test_l3_semantics.py::test_materialize_preserves_outputs_and_gradients`); this is a forward-only numerical acceptance.",
+    "Sliding-window coverage is `window_size=64` at seq=192 (three windows). Long-context behaviour beyond `max_seq_len=4096` is untested."
+  ],
+  "exit_code": 0
+}
