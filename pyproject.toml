@@ -27,6 +27,9 @@ torch = [
 dev = [
     "pytest>=8.0",
     "hypothesis>=6.100",
+    # torch's tensor<->numpy bridges and several tests expect numpy; it is not a runtime
+    # dependency of the editor/compiler, so it lives here rather than in [project].
+    "numpy>=1.24",
 ]
 
 [project.scripts]

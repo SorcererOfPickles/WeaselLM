@@ -13,6 +13,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import struct
 import math
 import platform
 import statistics
@@ -1202,7 +1203,14 @@ def _run(args: argparse.Namespace) -> None:
             dataset_file=args.dataset_file,
             dataset_revision=args.dataset_revision,
         )
-        val_hash = hashlib.sha256(b"".join(b.cpu().numpy().tobytes() for b in val_batches)).hexdigest()[:16]
+        # numpy-free: the exported bundle must run on a machine that only has torch
+        # installed (torch does not depend on numpy, and requiring it produced a confusing
+        # "Failed to initialize NumPy" warning plus a non-zero exit on CI).
+        _val_hasher = hashlib.sha256()
+        for _batch in val_batches:
+            _flat = _batch.detach().to("cpu").contiguous().to(torch.int64).reshape(-1).tolist()
+            _val_hasher.update(struct.pack(f"<{len(_flat)}q", *_flat))
+        val_hash = _val_hasher.hexdigest()[:16]
         print(f"seed={seed} val_hash={val_hash}")
 
         _set_seed(seed)
