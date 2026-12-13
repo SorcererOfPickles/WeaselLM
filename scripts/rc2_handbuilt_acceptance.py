@@ -69,7 +69,13 @@ from weasellm.schema import ArchBlueprint, EdgeDef  # noqa: E402
 from weasellm.ui import diagram as diagram_module  # noqa: E402
 from weasellm.ui.state import blueprint_hash  # noqa: E402
 
-REPO_PARENT = ROOT.parents[1]  # ...\archloom-src (holds .deps and .venv-cuda)
+# The CUDA venv lives next to the repo (archloom-src/.venv-cuda), but this script also
+# runs from a git worktree (archloom-src/wt/<name>), so search upwards instead of assuming
+# a fixed depth.  Missing CUDA is a skipped section, never a hard failure.
+REPO_PARENT = next(
+    (base for base in (ROOT, *ROOT.parents) if (base / ".venv-cuda").exists()),
+    ROOT.parent,
+)
 DEPS = REPO_PARENT / ".deps"
 CUDA_PY = REPO_PARENT / ".venv-cuda" / "Scripts" / "python.exe"
 CUDA_SITE = REPO_PARENT / ".venv-cuda" / "Lib" / "site-packages"
@@ -1131,7 +1137,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--only", default=None, help="comma list of project keys (or 'gqa')")
     args = parser.parse_args(argv)
     only = {part.strip() for part in args.only.split(",")} if args.only else None
-    required = [CUDA_PY, PROBE, TRAIN_ACCEPT]
+    # GPU sections are optional: on a CPU-only machine they are reported as SKIPPED
+    # instead of failing the whole acceptance run.
+    if not CUDA_PY.exists():
+        print(f"rc2 acceptance: CUDA python not found ({CUDA_PY}); GPU sections will be skipped")
+    required = [PROBE, TRAIN_ACCEPT]
     missing = [str(p) for p in required if not p.exists()]
     if missing:
         print(f"rc2 acceptance: missing required files: {missing}", file=sys.stderr)

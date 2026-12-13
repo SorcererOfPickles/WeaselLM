@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-13T07:58:49+00:00",
-  "git_sha": "0108ff83f92d78d2834c738322c11d08b42ac0e0",
-  "worktree": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept",
+  "generated_at": "2026-12-13T08:06:45+00:00",
+  "git_sha": "a1639950aad057ce67fdef415d5729ac2ffcda04",
+  "worktree": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom",
   "corpus": {
-    "path": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\corpus\\tinystories_2mb.txt",
+    "path": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\corpus\\tinystories_2mb.txt",
     "bytes": 1999545
   },
   "environment": {
@@ -46,7 +46,7 @@
         {
           "label": "project saved",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\a_standard\\a_standard.loom"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\a_standard\\a_standard.loom"
         },
         {
           "label": "reload restores blueprint_hash",
@@ -66,32 +66,32 @@
         {
           "label": "GUI export + dry-run reported OK",
           "ok": true,
-          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\a_standard\\export"
+          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\a_standard\\export"
         },
         {
           "label": "full export exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\a_standard\\export\\full_model\\model.py"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\a_standard\\export\\full_model\\model.py"
         },
         {
           "label": "proxy export exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\a_standard\\export\\wind_tunnel\\model_proxy.py"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\a_standard\\export\\wind_tunnel\\model_proxy.py"
         },
         {
           "label": "architecture.json exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\a_standard\\export\\architecture.json"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\a_standard\\export\\architecture.json"
         },
         {
           "label": "static full params == real deduplicated PyTorch params",
           "ok": true,
-          "evidence": "{'static': 208978944, 'real': 208978944, 'probe': 'lm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\a_standard\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 208978944,\\n  \"tensor_count\": 146,\\n  \"parameters_yielded\": 146,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 176210944\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
+          "evidence": "{'static': 208978944, 'real': 208978944, 'probe': 'ess\\\\\\\\llm\\\\\\\\archloom-src\\\\\\\\archloom\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\a_standard\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 208978944,\\n  \"tensor_count\": 146,\\n  \"parameters_yielded\": 146,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 176210944\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
         },
         {
           "label": "static proxy params == real deduplicated PyTorch params",
           "ok": true,
-          "evidence": "{'static': 3804416, 'real': 3804416, 'probe': 'llm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\a_standard\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 3804416,\\n  \"tensor_count\": 38,\\n  \"parameters_yielded\": 38,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 2755840\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
+          "evidence": "{'static': 3804416, 'real': 3804416, 'probe': 'ness\\\\\\\\llm\\\\\\\\archloom-src\\\\\\\\archloom\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\a_standard\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 3804416,\\n  \"tensor_count\": 38,\\n  \"parameters_yielded\": 38,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 2755840\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
         },
         {
           "label": "full model parameter count matches ledger body+embed+head",
@@ -111,7 +111,7 @@
         {
           "label": "independent proxy forward+backward (clean subprocess)",
           "ok": true,
-          "evidence": " \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 3804416,\n  \"tensor_count\": 38,\n  \"parameters_yielded\": 38,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 2755840\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.384452819824219,\n  \"grad_norm\": 9.049461364746094,\n  \"logits_hash\": \"f6d39ba0883b543620f5bde356e3c5085e867ea0123b9aa379c85fbc7f0a7523\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\a_standard\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
+          "evidence": "14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 3804416,\n  \"tensor_count\": 38,\n  \"parameters_yielded\": 38,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 2755840\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.384452819824219,\n  \"grad_norm\": 9.049461364746094,\n  \"logits_hash\": \"f6d39ba0883b543620f5bde356e3c5085e867ea0123b9aa379c85fbc7f0a7523\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\a_standard\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
         },
         {
           "label": "forward loss is finite",
@@ -121,17 +121,17 @@
         {
           "label": "full model forward+backward on RTX 4070 (clean subprocess)",
           "ok": true,
-          "evidence": "pseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\a_standard\\\\export\\\\full_model\\\\model.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cuda:0\",\n  \"dtype\": \"bf16\",\n  \"total_params\": 208978944,\n  \"tensor_count\": 146,\n  \"parameters_yielded\": 146,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 32768000,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 176210944\n  },\n  \"vocabulary\": 32000,\n  \"loss\": 10.594758033752441,\n  \"grad_norm\": 101.44593048095703,\n  \"logits_hash\": \"ea1a542cfc6c08c252e976dfc6323d3c3c744eddc9801fb247e5b215d3f1aa62\",\n  \"logits_shape\": [\n    1,\n    32,\n    32000\n  ],\n  \"batch\": 1,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
+          "evidence": "s\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\a_standard\\\\export\\\\full_model\\\\model.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cuda:0\",\n  \"dtype\": \"bf16\",\n  \"total_params\": 208978944,\n  \"tensor_count\": 146,\n  \"parameters_yielded\": 146,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 32768000,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 176210944\n  },\n  \"vocabulary\": 32000,\n  \"loss\": 10.594758033752441,\n  \"grad_norm\": 101.44593048095703,\n  \"logits_hash\": \"ea1a542cfc6c08c252e976dfc6323d3c3c744eddc9801fb247e5b215d3f1aa62\",\n  \"logits_shape\": [\n    1,\n    32,\n    32000\n  ],\n  \"batch\": 1,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
         },
         {
           "label": "real-corpus training completed",
           "ok": true,
-          "evidence": "6df03ac7ae081a3a42635e9e6\n[train_accept] a_standard | bundle 3,804,416 params (body 2,755,840) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 7.1202 | total 7.1202 | grad_norm 6.753\n[train_accept] step    6 | ce 6.7250 | total 6.7250 | grad_norm 4.670\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\a_standard\\train\\ckpt.pt (45.7 MB), boundary probe loss 6.537822\n[train_accept] resumed: probe 6.537822 -> 6.537822 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.3886 | total 6.3886 | grad_norm 6.040\n[train_accept] step   12 | ce 6.0673 | total 6.0673 | grad_norm 4.119\n[train_accept] a_standard: 3,804,416 params, 3,072 tokens in 0.4s (8103 tok/s), peak VRAM 116.2 MB\n[train_accept] loss 8.3552 -> 6.06727409362793 | val ce 5.8988 (ppl 364.61) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\a_standard\\train\\run_report.json\n"
+          "evidence": "ece01c2a7e6df03ac7ae081a3a42635e9e6\n[train_accept] a_standard | bundle 3,804,416 params (body 2,755,840) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 7.1202 | total 7.1202 | grad_norm 6.753\n[train_accept] step    6 | ce 6.7250 | total 6.7250 | grad_norm 4.670\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\a_standard\\train\\ckpt.pt (45.7 MB), boundary probe loss 6.537822\n[train_accept] resumed: probe 6.537822 -> 6.537822 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.3886 | total 6.3886 | grad_norm 6.040\n[train_accept] step   12 | ce 6.0673 | total 6.0673 | grad_norm 4.119\n[train_accept] a_standard: 3,804,416 params, 3,072 tokens in 0.4s (7979 tok/s), peak VRAM 116.2 MB\n[train_accept] loss 8.3552 -> 6.06727409362793 | val ce 5.8988 (ppl 364.61) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\a_standard\\train\\run_report.json\n"
         },
         {
           "label": "checkpoint save + same-architecture resume (|delta| ~ 0)",
           "ok": true,
-          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\a_standard\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 6.537822246551514, 'probe_after_load': 6.537822246551514, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 6.537822246551514, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 6.724950313568115, 'last_loss_after_resume': 6.06727409362793}"
+          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\a_standard\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 6.537822246551514, 'probe_after_load': 6.537822246551514, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 6.537822246551514, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 6.724950313568115, 'last_loss_after_resume': 6.06727409362793}"
         },
         {
           "label": "training loss is finite / no non-finite steps",
@@ -141,7 +141,7 @@
         {
           "label": "real-corpus training used the TinyStories slice",
           "ok": true,
-          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.01211049989797175, 'train_windows': 7528}"
+          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.014717499958351254, 'train_windows': 7528}"
         },
         {
           "label": "rename touched every node id",
@@ -176,7 +176,7 @@
         {
           "label": "renamed model loads the original weights positionally",
           "ok": true,
-          "evidence": "oom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\a_standard\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 3804416,\n  \"tensor_count\": 38,\n  \"parameters_yielded\": 38,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 2755840\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.384452819824219,\n  \"grad_norm\": 9.049461364746094,\n  \"logits_hash\": \"f6d39ba0883b543620f5bde356e3c5085e867ea0123b9aa379c85fbc7f0a7523\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
+          "evidence": "\\archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\a_standard\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 3804416,\n  \"tensor_count\": 38,\n  \"parameters_yielded\": 38,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 2755840\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.384452819824219,\n  \"grad_norm\": 9.049461364746094,\n  \"logits_hash\": \"f6d39ba0883b543620f5bde356e3c5085e867ea0123b9aa379c85fbc7f0a7523\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
         },
         {
           "label": "renamed model produces identical loss / grad / logits",
@@ -261,13 +261,13 @@
         "dry_run": {
           "full": {
             "ok": true,
-            "seconds": 2.579,
+            "seconds": 2.541,
             "rc": 0,
             "output": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
           },
           "proxy": {
             "ok": true,
-            "seconds": 2.448,
+            "seconds": 2.402,
             "rc": 0,
             "output": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
           }
@@ -276,19 +276,19 @@
           "loss": 8.384452819824219,
           "grad_norm": 9.049461364746094,
           "logits_hash": "f6d39ba0883b543620f5bde356e3c5085e867ea0123b9aa379c85fbc7f0a7523",
-          "seconds": 1.581
+          "seconds": 1.553
         },
         "full_gpu_forward": {
           "loss": 10.594758033752441,
           "grad_norm": 101.44593048095703,
-          "seconds": 3.315
+          "seconds": 3.266
         },
         "train": {
           "val_ce": 5.898840525793651,
           "val_ppl": 364.61446161679527,
           "loss_first": 8.355158805847168,
           "loss_last": 6.06727409362793,
-          "tokens_per_sec": 8103.129200571823,
+          "tokens_per_sec": 7978.559700570688,
           "peak_vram_mb": 116.19482421875,
           "resume_delta": 0.0,
           "resume_bit_identical": true,
@@ -444,8 +444,8 @@
         }
       ],
       "errors": [],
-      "started": "2026-12-13T07:56:42+00:00",
-      "duration_s": 28.0,
+      "started": "2026-12-13T08:04:38+00:00",
+      "duration_s": 28.5,
       "checks_total": 42,
       "checks_passed": 42
     },
@@ -487,7 +487,7 @@
         {
           "label": "project saved",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\b_fully_tied\\b_fully_tied.loom"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\b_fully_tied\\b_fully_tied.loom"
         },
         {
           "label": "reload restores blueprint_hash",
@@ -507,32 +507,32 @@
         {
           "label": "GUI export + dry-run reported OK",
           "ok": true,
-          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\b_fully_tied\\export"
+          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\b_fully_tied\\export"
         },
         {
           "label": "full export exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\b_fully_tied\\export\\full_model\\model.py"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\b_fully_tied\\export\\full_model\\model.py"
         },
         {
           "label": "proxy export exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\b_fully_tied\\export\\wind_tunnel\\model_proxy.py"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\b_fully_tied\\export\\wind_tunnel\\model_proxy.py"
         },
         {
           "label": "architecture.json exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\b_fully_tied\\export\\architecture.json"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\b_fully_tied\\export\\architecture.json"
         },
         {
           "label": "static full params == real deduplicated PyTorch params",
           "ok": true,
-          "evidence": "{'static': 43782144, 'real': 43782144, 'probe': '\\\\llm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\b_fully_tied\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 43782144,\\n  \"tensor_count\": 11,\\n  \"parameters_yielded\": 11,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 11014144\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
+          "evidence": "{'static': 43782144, 'real': 43782144, 'probe': 'rness\\\\\\\\llm\\\\\\\\archloom-src\\\\\\\\archloom\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\b_fully_tied\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 43782144,\\n  \"tensor_count\": 11,\\n  \"parameters_yielded\": 11,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 11014144\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
         },
         {
           "label": "static proxy params == real deduplicated PyTorch params",
           "ok": true,
-          "evidence": "{'static': 1737728, 'real': 1737728, 'probe': 'lm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\b_fully_tied\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 1737728,\\n  \"tensor_count\": 11,\\n  \"parameters_yielded\": 11,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 689152\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
+          "evidence": "{'static': 1737728, 'real': 1737728, 'probe': 'ess\\\\\\\\llm\\\\\\\\archloom-src\\\\\\\\archloom\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\b_fully_tied\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 1737728,\\n  \"tensor_count\": 11,\\n  \"parameters_yielded\": 11,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 689152\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
         },
         {
           "label": "full model parameter count matches ledger body+embed+head",
@@ -552,7 +552,7 @@
         {
           "label": "independent proxy forward+backward (clean subprocess)",
           "ok": true,
-          "evidence": "\"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 1737728,\n  \"tensor_count\": 11,\n  \"parameters_yielded\": 11,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 689152\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.401750564575195,\n  \"grad_norm\": 6.635368824005127,\n  \"logits_hash\": \"f9326c16bc05f3c6a4ed2a905672b9ab9796db1272cafb5e383df398c47d1a82\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\b_fully_tied\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
+          "evidence": "4\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 1737728,\n  \"tensor_count\": 11,\n  \"parameters_yielded\": 11,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 689152\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.401750564575195,\n  \"grad_norm\": 6.635368824005127,\n  \"logits_hash\": \"f9326c16bc05f3c6a4ed2a905672b9ab9796db1272cafb5e383df398c47d1a82\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\b_fully_tied\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
         },
         {
           "label": "forward loss is finite",
@@ -562,12 +562,12 @@
         {
           "label": "real-corpus training completed",
           "ok": true,
-          "evidence": "13c4993d81b5f6cdcd\n[train_accept] b_fully_tied | bundle 1,737,728 params (body 689,152) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 7.4369 | total 7.4369 | grad_norm 7.462\n[train_accept] step    6 | ce 6.8769 | total 6.8769 | grad_norm 4.797\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\b_fully_tied\\train\\ckpt.pt (20.9 MB), boundary probe loss 6.687500\n[train_accept] resumed: probe 6.687500 -> 6.687500 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.5758 | total 6.5758 | grad_norm 4.464\n[train_accept] step   12 | ce 6.2085 | total 6.2085 | grad_norm 4.294\n[train_accept] b_fully_tied: 1,737,728 params, 3,072 tokens in 0.4s (8467 tok/s), peak VRAM 74.7 MB\n[train_accept] loss 8.3106 -> 6.2084574699401855 | val ce 6.0666 (ppl 431.21) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\b_fully_tied\\train\\run_report.json\n"
+          "evidence": "767fdc23b713c4993d81b5f6cdcd\n[train_accept] b_fully_tied | bundle 1,737,728 params (body 689,152) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 7.4369 | total 7.4369 | grad_norm 7.462\n[train_accept] step    6 | ce 6.8769 | total 6.8769 | grad_norm 4.797\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\b_fully_tied\\train\\ckpt.pt (20.9 MB), boundary probe loss 6.687500\n[train_accept] resumed: probe 6.687500 -> 6.687500 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.5758 | total 6.5758 | grad_norm 4.464\n[train_accept] step   12 | ce 6.2085 | total 6.2085 | grad_norm 4.294\n[train_accept] b_fully_tied: 1,737,728 params, 3,072 tokens in 0.4s (8341 tok/s), peak VRAM 74.7 MB\n[train_accept] loss 8.3106 -> 6.2084574699401855 | val ce 6.0666 (ppl 431.21) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\b_fully_tied\\train\\run_report.json\n"
         },
         {
           "label": "checkpoint save + same-architecture resume (|delta| ~ 0)",
           "ok": true,
-          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\b_fully_tied\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 6.6875, 'probe_after_load': 6.6875, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 6.6875, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 6.87686014175415, 'last_loss_after_resume': 6.2084574699401855}"
+          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\b_fully_tied\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 6.6875, 'probe_after_load': 6.6875, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 6.6875, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 6.87686014175415, 'last_loss_after_resume': 6.2084574699401855}"
         },
         {
           "label": "training loss is finite / no non-finite steps",
@@ -577,7 +577,7 @@
         {
           "label": "real-corpus training used the TinyStories slice",
           "ok": true,
-          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.011978400056250393, 'train_windows': 7528}"
+          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.014773800037801266, 'train_windows': 7528}"
         },
         {
           "label": "rename touched every node id",
@@ -612,7 +612,7 @@
         {
           "label": "renamed model loads the original weights positionally",
           "ok": true,
-          "evidence": "om-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\b_fully_tied\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 1737728,\n  \"tensor_count\": 11,\n  \"parameters_yielded\": 11,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 689152\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.401750564575195,\n  \"grad_norm\": 6.635368824005127,\n  \"logits_hash\": \"f9326c16bc05f3c6a4ed2a905672b9ab9796db1272cafb5e383df398c47d1a82\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
+          "evidence": "archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\b_fully_tied\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 1737728,\n  \"tensor_count\": 11,\n  \"parameters_yielded\": 11,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 689152\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.401750564575195,\n  \"grad_norm\": 6.635368824005127,\n  \"logits_hash\": \"f9326c16bc05f3c6a4ed2a905672b9ab9796db1272cafb5e383df398c47d1a82\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
         },
         {
           "label": "renamed model produces identical loss / grad / logits",
@@ -697,13 +697,13 @@
         "dry_run": {
           "full": {
             "ok": true,
-            "seconds": 2.456,
+            "seconds": 2.38,
             "rc": 0,
             "output": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
           },
           "proxy": {
             "ok": true,
-            "seconds": 2.465,
+            "seconds": 2.396,
             "rc": 0,
             "output": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
           }
@@ -712,14 +712,14 @@
           "loss": 8.401750564575195,
           "grad_norm": 6.635368824005127,
           "logits_hash": "f9326c16bc05f3c6a4ed2a905672b9ab9796db1272cafb5e383df398c47d1a82",
-          "seconds": 1.558
+          "seconds": 1.545
         },
         "train": {
           "val_ce": 6.066592261904762,
           "val_ppl": 431.2087285724039,
           "loss_first": 8.310640335083008,
           "loss_last": 6.2084574699401855,
-          "tokens_per_sec": 8467.31882169194,
+          "tokens_per_sec": 8340.731930182174,
           "peak_vram_mb": 74.7060546875,
           "resume_delta": 0.0,
           "resume_bit_identical": true,
@@ -887,8 +887,8 @@
         }
       ],
       "errors": [],
-      "started": "2026-12-13T07:57:10+00:00",
-      "duration_s": 52.2,
+      "started": "2026-12-13T08:05:06+00:00",
+      "duration_s": 52.3,
       "checks_total": 42,
       "checks_passed": 42
     },
@@ -925,7 +925,7 @@
         {
           "label": "project saved",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\c_selectively_tied\\c_selectively_tied.loom"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\c_selectively_tied\\c_selectively_tied.loom"
         },
         {
           "label": "reload restores blueprint_hash",
@@ -945,32 +945,32 @@
         {
           "label": "GUI export + dry-run reported OK",
           "ok": true,
-          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\c_selectively_tied\\export"
+          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\c_selectively_tied\\export"
         },
         {
           "label": "full export exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\c_selectively_tied\\export\\full_model\\model.py"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\c_selectively_tied\\export\\full_model\\model.py"
         },
         {
           "label": "proxy export exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\c_selectively_tied\\export\\wind_tunnel\\model_proxy.py"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\c_selectively_tied\\export\\wind_tunnel\\model_proxy.py"
         },
         {
           "label": "architecture.json exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\c_selectively_tied\\export\\architecture.json"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\c_selectively_tied\\export\\architecture.json"
         },
         {
           "label": "static full params == real deduplicated PyTorch params",
           "ok": true,
-          "evidence": "{'static': 51652608, 'real': 51652608, 'probe': 'archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\c_selectively_tied\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 51652608,\\n  \"tensor_count\": 29,\\n  \"parameters_yielded\": 29,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 18884608\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
+          "evidence": "{'static': 51652608, 'real': 51652608, 'probe': '\\\\llm\\\\\\\\archloom-src\\\\\\\\archloom\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\c_selectively_tied\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 51652608,\\n  \"tensor_count\": 29,\\n  \"parameters_yielded\": 29,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 18884608\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
         },
         {
           "label": "static proxy params == real deduplicated PyTorch params",
           "ok": true,
-          "evidence": "{'static': 2230784, 'real': 2230784, 'probe': 'hloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\c_selectively_tied\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 2230784,\\n  \"tensor_count\": 29,\\n  \"parameters_yielded\": 29,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 1182208\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
+          "evidence": "{'static': 2230784, 'real': 2230784, 'probe': 'm\\\\\\\\archloom-src\\\\\\\\archloom\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\c_selectively_tied\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 2230784,\\n  \"tensor_count\": 29,\\n  \"parameters_yielded\": 29,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 1182208\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
         },
         {
           "label": "full model parameter count matches ledger body+embed+head",
@@ -990,7 +990,7 @@
         {
           "label": "independent proxy forward+backward (clean subprocess)",
           "ok": true,
-          "evidence": "h\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 2230784,\n  \"tensor_count\": 29,\n  \"parameters_yielded\": 29,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 1182208\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.37861442565918,\n  \"grad_norm\": 8.73878288269043,\n  \"logits_hash\": \"a65183b3776d9e7f64512159c22ad28b7f07ac6f04d0e055519525797789a751\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\c_selectively_tied\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
+          "evidence": " \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 2230784,\n  \"tensor_count\": 29,\n  \"parameters_yielded\": 29,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 1182208\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.37861442565918,\n  \"grad_norm\": 8.73878288269043,\n  \"logits_hash\": \"a65183b3776d9e7f64512159c22ad28b7f07ac6f04d0e055519525797789a751\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\c_selectively_tied\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
         },
         {
           "label": "forward loss is finite",
@@ -1000,12 +1000,12 @@
         {
           "label": "real-corpus training completed",
           "ok": true,
-          "evidence": "_accept] c_selectively_tied | bundle 2,230,784 params (body 1,182,208) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 7.1019 | total 7.1019 | grad_norm 6.642\n[train_accept] step    6 | ce 6.6970 | total 6.6970 | grad_norm 4.804\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\c_selectively_tied\\train\\ckpt.pt (26.8 MB), boundary probe loss 6.516245\n[train_accept] resumed: probe 6.516245 -> 6.516245 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.3687 | total 6.3687 | grad_norm 6.331\n[train_accept] step   12 | ce 6.0467 | total 6.0467 | grad_norm 4.145\n[train_accept] c_selectively_tied: 2,230,784 params, 3,072 tokens in 0.4s (8137 tok/s), peak VRAM 89.2 MB\n[train_accept] loss 8.3157 -> 6.046689033508301 | val ce 5.8780 (ppl 357.10) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\c_selectively_tied\\train\\run_report.json\n"
+          "evidence": "d47\n[train_accept] c_selectively_tied | bundle 2,230,784 params (body 1,182,208) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 7.1019 | total 7.1019 | grad_norm 6.642\n[train_accept] step    6 | ce 6.6970 | total 6.6970 | grad_norm 4.804\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\c_selectively_tied\\train\\ckpt.pt (26.8 MB), boundary probe loss 6.516245\n[train_accept] resumed: probe 6.516245 -> 6.516245 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.3687 | total 6.3687 | grad_norm 6.331\n[train_accept] step   12 | ce 6.0467 | total 6.0467 | grad_norm 4.145\n[train_accept] c_selectively_tied: 2,230,784 params, 3,072 tokens in 0.4s (8246 tok/s), peak VRAM 89.2 MB\n[train_accept] loss 8.3157 -> 6.046689033508301 | val ce 5.8780 (ppl 357.10) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\c_selectively_tied\\train\\run_report.json\n"
         },
         {
           "label": "checkpoint save + same-architecture resume (|delta| ~ 0)",
           "ok": true,
-          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\c_selectively_tied\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 6.516244888305664, 'probe_after_load': 6.516244888305664, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 6.516244888305664, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 6.697048664093018, 'last_loss_after_resume': 6.046689033508301}"
+          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\c_selectively_tied\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 6.516244888305664, 'probe_after_load': 6.516244888305664, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 6.516244888305664, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 6.697048664093018, 'last_loss_after_resume': 6.046689033508301}"
         },
         {
           "label": "training loss is finite / no non-finite steps",
@@ -1015,7 +1015,7 @@
         {
           "label": "real-corpus training used the TinyStories slice",
           "ok": true,
-          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.012556900037452579, 'train_windows': 7528}"
+          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.012083800043910742, 'train_windows': 7528}"
         },
         {
           "label": "rename touched every node id",
@@ -1050,7 +1050,7 @@
         {
           "label": "renamed model loads the original weights positionally",
           "ok": true,
-          "evidence": "c\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\c_selectively_tied\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 2230784,\n  \"tensor_count\": 29,\n  \"parameters_yielded\": 29,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 1182208\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.37861442565918,\n  \"grad_norm\": 8.73878288269043,\n  \"logits_hash\": \"a65183b3776d9e7f64512159c22ad28b7f07ac6f04d0e055519525797789a751\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
+          "evidence": "oom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\c_selectively_tied\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 2230784,\n  \"tensor_count\": 29,\n  \"parameters_yielded\": 29,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 1182208\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.37861442565918,\n  \"grad_norm\": 8.73878288269043,\n  \"logits_hash\": \"a65183b3776d9e7f64512159c22ad28b7f07ac6f04d0e055519525797789a751\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
         },
         {
           "label": "renamed model produces identical loss / grad / logits",
@@ -1135,13 +1135,13 @@
         "dry_run": {
           "full": {
             "ok": true,
-            "seconds": 2.476,
+            "seconds": 2.467,
             "rc": 0,
             "output": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
           },
           "proxy": {
             "ok": true,
-            "seconds": 2.44,
+            "seconds": 2.452,
             "rc": 0,
             "output": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
           }
@@ -1150,14 +1150,14 @@
           "loss": 8.37861442565918,
           "grad_norm": 8.73878288269043,
           "logits_hash": "a65183b3776d9e7f64512159c22ad28b7f07ac6f04d0e055519525797789a751",
-          "seconds": 1.588
+          "seconds": 1.57
         },
         "train": {
           "val_ce": 5.878007192460317,
           "val_ppl": 357.0969067631725,
           "loss_first": 8.31572437286377,
           "loss_last": 6.046689033508301,
-          "tokens_per_sec": 8137.235321130303,
+          "tokens_per_sec": 8245.930583444957,
           "peak_vram_mb": 89.17724609375,
           "resume_delta": 0.0,
           "resume_bit_identical": true,
@@ -1349,8 +1349,8 @@
         }
       ],
       "errors": [],
-      "started": "2026-12-13T07:57:34+00:00",
-      "duration_s": 76.8,
+      "started": "2026-12-13T08:05:30+00:00",
+      "duration_s": 76.9,
       "checks_total": 41,
       "checks_passed": 41
     },
@@ -1392,7 +1392,7 @@
         {
           "label": "project saved",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\d_ffn_mod\\d_ffn_mod.loom"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\d_ffn_mod\\d_ffn_mod.loom"
         },
         {
           "label": "reload restores blueprint_hash",
@@ -1412,32 +1412,32 @@
         {
           "label": "GUI export + dry-run reported OK",
           "ok": true,
-          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\d_ffn_mod\\export"
+          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\d_ffn_mod\\export"
         },
         {
           "label": "full export exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\d_ffn_mod\\export\\full_model\\model.py"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\d_ffn_mod\\export\\full_model\\model.py"
         },
         {
           "label": "proxy export exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\d_ffn_mod\\export\\wind_tunnel\\model_proxy.py"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\d_ffn_mod\\export\\wind_tunnel\\model_proxy.py"
         },
         {
           "label": "architecture.json exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\d_ffn_mod\\export\\architecture.json"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\d_ffn_mod\\export\\architecture.json"
         },
         {
           "label": "static full params == real deduplicated PyTorch params",
           "ok": true,
-          "evidence": "{'static': 76825600, 'real': 76825600, 'probe': 'ss\\\\\\\\llm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\d_ffn_mod\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 76825600,\\n  \"tensor_count\": 42,\\n  \"parameters_yielded\": 42,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 44057600\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
+          "evidence": "{'static': 76825600, 'real': 76825600, 'probe': '-harness\\\\\\\\llm\\\\\\\\archloom-src\\\\\\\\archloom\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\d_ffn_mod\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 76825600,\\n  \"tensor_count\": 42,\\n  \"parameters_yielded\": 42,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 44057600\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
         },
         {
           "label": "static proxy params == real deduplicated PyTorch params",
           "ok": true,
-          "evidence": "{'static': 3805440, 'real': 3805440, 'probe': '\\\\llm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\d_ffn_mod\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 3805440,\\n  \"tensor_count\": 42,\\n  \"parameters_yielded\": 42,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 2756864\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
+          "evidence": "{'static': 3805440, 'real': 3805440, 'probe': 'rness\\\\\\\\llm\\\\\\\\archloom-src\\\\\\\\archloom\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\d_ffn_mod\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 3805440,\\n  \"tensor_count\": 42,\\n  \"parameters_yielded\": 42,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 2756864\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
         },
         {
           "label": "full model parameter count matches ledger body+embed+head",
@@ -1457,7 +1457,7 @@
         {
           "label": "independent proxy forward+backward (clean subprocess)",
           "ok": true,
-          "evidence": "  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 3805440,\n  \"tensor_count\": 42,\n  \"parameters_yielded\": 42,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 2756864\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.381067276000977,\n  \"grad_norm\": 8.962248802185059,\n  \"logits_hash\": \"ca2571652c77e39c31e7246336e8881a8493bbfd3bfd5b3283d8e485f79b9cef\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\d_ffn_mod\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
+          "evidence": ".14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 3805440,\n  \"tensor_count\": 42,\n  \"parameters_yielded\": 42,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 2756864\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.381067276000977,\n  \"grad_norm\": 8.962248802185059,\n  \"logits_hash\": \"ca2571652c77e39c31e7246336e8881a8493bbfd3bfd5b3283d8e485f79b9cef\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\d_ffn_mod\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
         },
         {
           "label": "forward loss is finite",
@@ -1467,12 +1467,12 @@
         {
           "label": "real-corpus training completed",
           "ok": true,
-          "evidence": "4eaece611e3243a7ad946f96f7e5\n[train_accept] d_ffn_mod | bundle 3,805,440 params (body 2,756,864) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 7.1680 | total 7.1680 | grad_norm 7.128\n[train_accept] step    6 | ce 6.6761 | total 6.6761 | grad_norm 4.527\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\d_ffn_mod\\train\\ckpt.pt (45.7 MB), boundary probe loss 6.541047\n[train_accept] resumed: probe 6.541047 -> 6.541047 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.4495 | total 6.4495 | grad_norm 5.319\n[train_accept] step   12 | ce 6.0208 | total 6.0208 | grad_norm 4.178\n[train_accept] d_ffn_mod: 3,805,440 params, 3,072 tokens in 0.5s (6735 tok/s), peak VRAM 114.8 MB\n[train_accept] loss 8.3296 -> 6.020771503448486 | val ce 5.9067 (ppl 367.49) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\d_ffn_mod\\train\\run_report.json\n"
+          "evidence": "aba7facb274eaece611e3243a7ad946f96f7e5\n[train_accept] d_ffn_mod | bundle 3,805,440 params (body 2,756,864) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 7.1680 | total 7.1680 | grad_norm 7.128\n[train_accept] step    6 | ce 6.6761 | total 6.6761 | grad_norm 4.527\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\d_ffn_mod\\train\\ckpt.pt (45.7 MB), boundary probe loss 6.541047\n[train_accept] resumed: probe 6.541047 -> 6.541047 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.4495 | total 6.4495 | grad_norm 5.319\n[train_accept] step   12 | ce 6.0208 | total 6.0208 | grad_norm 4.178\n[train_accept] d_ffn_mod: 3,805,440 params, 3,072 tokens in 0.5s (6652 tok/s), peak VRAM 114.8 MB\n[train_accept] loss 8.3296 -> 6.020771503448486 | val ce 5.9067 (ppl 367.49) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\d_ffn_mod\\train\\run_report.json\n"
         },
         {
           "label": "checkpoint save + same-architecture resume (|delta| ~ 0)",
           "ok": true,
-          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\d_ffn_mod\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 6.541046619415283, 'probe_after_load': 6.541046619415283, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 6.541046619415283, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 6.676091194152832, 'last_loss_after_resume': 6.020771503448486}"
+          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\d_ffn_mod\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 6.541046619415283, 'probe_after_load': 6.541046619415283, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 6.541046619415283, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 6.676091194152832, 'last_loss_after_resume': 6.020771503448486}"
         },
         {
           "label": "training loss is finite / no non-finite steps",
@@ -1482,7 +1482,7 @@
         {
           "label": "real-corpus training used the TinyStories slice",
           "ok": true,
-          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.012064000009559095, 'train_windows': 7528}"
+          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.014868599944747984, 'train_windows': 7528}"
         },
         {
           "label": "rename touched every node id",
@@ -1517,7 +1517,7 @@
         {
           "label": "renamed model loads the original weights positionally",
           "ok": true,
-          "evidence": "loom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\d_ffn_mod\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 3805440,\n  \"tensor_count\": 42,\n  \"parameters_yielded\": 42,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 2756864\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.381067276000977,\n  \"grad_norm\": 8.962248802185059,\n  \"logits_hash\": \"ca2571652c77e39c31e7246336e8881a8493bbfd3bfd5b3283d8e485f79b9cef\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
+          "evidence": "\\\\archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\d_ffn_mod\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 3805440,\n  \"tensor_count\": 42,\n  \"parameters_yielded\": 42,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 2756864\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.381067276000977,\n  \"grad_norm\": 8.962248802185059,\n  \"logits_hash\": \"ca2571652c77e39c31e7246336e8881a8493bbfd3bfd5b3283d8e485f79b9cef\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
         },
         {
           "label": "renamed model produces identical loss / grad / logits",
@@ -1602,13 +1602,13 @@
         "dry_run": {
           "full": {
             "ok": true,
-            "seconds": 2.462,
+            "seconds": 2.46,
             "rc": 0,
             "output": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
           },
           "proxy": {
             "ok": true,
-            "seconds": 2.448,
+            "seconds": 2.442,
             "rc": 0,
             "output": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
           }
@@ -1624,7 +1624,7 @@
           "val_ppl": 367.4855608870603,
           "loss_first": 8.329612731933594,
           "loss_last": 6.020771503448486,
-          "tokens_per_sec": 6734.675489879939,
+          "tokens_per_sec": 6652.012895340672,
           "peak_vram_mb": 114.82177734375,
           "resume_delta": 0.0,
           "resume_bit_identical": true,
@@ -1796,8 +1796,8 @@
         }
       ],
       "errors": [],
-      "started": "2026-12-13T07:57:59+00:00",
-      "duration_s": 101.3,
+      "started": "2026-12-13T08:05:54+00:00",
+      "duration_s": 101.5,
       "checks_total": 42,
       "checks_passed": 42
     },
@@ -1839,7 +1839,7 @@
         {
           "label": "project saved",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\e_photon\\e_photon.loom"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\e_photon\\e_photon.loom"
         },
         {
           "label": "reload restores blueprint_hash",
@@ -1859,32 +1859,32 @@
         {
           "label": "GUI export + dry-run reported OK",
           "ok": true,
-          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\e_photon\\export"
+          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\e_photon\\export"
         },
         {
           "label": "full export exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\e_photon\\export\\full_model\\model.py"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\e_photon\\export\\full_model\\model.py"
         },
         {
           "label": "proxy export exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\e_photon\\export\\wind_tunnel\\model_proxy.py"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\e_photon\\export\\wind_tunnel\\model_proxy.py"
         },
         {
           "label": "architecture.json exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\e_photon\\export\\architecture.json"
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\e_photon\\export\\architecture.json"
         },
         {
           "label": "static full params == real deduplicated PyTorch params",
           "ok": true,
-          "evidence": "{'static': 107245568, 'real': 107245568, 'probe': 'ss\\\\\\\\llm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\e_photon\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 107245568,\\n  \"tensor_count\": 69,\\n  \"parameters_yielded\": 69,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 74477568\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
+          "evidence": "{'static': 107245568, 'real': 107245568, 'probe': '-harness\\\\\\\\llm\\\\\\\\archloom-src\\\\\\\\archloom\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\e_photon\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 107245568,\\n  \"tensor_count\": 69,\\n  \"parameters_yielded\": 69,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 74477568\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
         },
         {
           "label": "static proxy params == real deduplicated PyTorch params",
           "ok": true,
-          "evidence": "{'static': 5708800, 'real': 5708800, 'probe': '\\\\\\\\llm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\e_photon\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 5708800,\\n  \"tensor_count\": 69,\\n  \"parameters_yielded\": 69,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 4660224\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
+          "evidence": "{'static': 5708800, 'real': 5708800, 'probe': 'arness\\\\\\\\llm\\\\\\\\archloom-src\\\\\\\\archloom\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\e_photon\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 5708800,\\n  \"tensor_count\": 69,\\n  \"parameters_yielded\": 69,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 4660224\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
         },
         {
           "label": "full model parameter count matches ledger body+embed+head",
@@ -1904,7 +1904,7 @@
         {
           "label": "independent proxy forward+backward (clean subprocess)",
           "ok": true,
-          "evidence": "\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 5708800,\n  \"tensor_count\": 69,\n  \"parameters_yielded\": 69,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 4660224\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.431023597717285,\n  \"grad_norm\": 4.930959701538086,\n  \"logits_hash\": \"3adc0c32ae243c46f0d0c16ae07d485b2cfce7957cf46a84e597ebefb0dcc840\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\e_photon\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
+          "evidence": "2.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 5708800,\n  \"tensor_count\": 69,\n  \"parameters_yielded\": 69,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 4660224\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.431023597717285,\n  \"grad_norm\": 4.930959701538086,\n  \"logits_hash\": \"3adc0c32ae243c46f0d0c16ae07d485b2cfce7957cf46a84e597ebefb0dcc840\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\e_photon\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
         },
         {
           "label": "forward loss is finite",
@@ -1914,12 +1914,12 @@
         {
           "label": "real-corpus training completed",
           "ok": true,
-          "evidence": "7701805d07b65626c9061de3af12df82\n[train_accept] e_photon | bundle 5,708,800 params (body 4,660,224) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 8.0778 | total 8.1482 | grad_norm 3.240\n[train_accept] step    6 | ce 7.5120 | total 7.5745 | grad_norm 4.176\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\e_photon\\train\\ckpt.pt (68.6 MB), boundary probe loss 7.345415\n[train_accept] resumed: probe 7.345415 -> 7.345415 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.8543 | total 6.9019 | grad_norm 4.238\n[train_accept] step   12 | ce 6.2595 | total 6.2936 | grad_norm 4.052\n[train_accept] e_photon: 5,708,800 params, 3,072 tokens in 0.7s (4657 tok/s), peak VRAM 161.0 MB\n[train_accept] loss 8.4825 -> 6.293636322021484 | val ce 6.1301 (ppl 459.50) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\e_photon\\train\\run_report.json\n"
+          "evidence": "2e134a6a8c7701805d07b65626c9061de3af12df82\n[train_accept] e_photon | bundle 5,708,800 params (body 4,660,224) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 8.0778 | total 8.1482 | grad_norm 3.240\n[train_accept] step    6 | ce 7.5120 | total 7.5745 | grad_norm 4.176\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\e_photon\\train\\ckpt.pt (68.6 MB), boundary probe loss 7.345415\n[train_accept] resumed: probe 7.345415 -> 7.345415 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.8543 | total 6.9019 | grad_norm 4.238\n[train_accept] step   12 | ce 6.2595 | total 6.2936 | grad_norm 4.052\n[train_accept] e_photon: 5,708,800 params, 3,072 tokens in 0.7s (4634 tok/s), peak VRAM 161.0 MB\n[train_accept] loss 8.4825 -> 6.293636322021484 | val ce 6.1301 (ppl 459.50) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\rc2_acceptance\\e_photon\\train\\run_report.json\n"
         },
         {
           "label": "checkpoint save + same-architecture resume (|delta| ~ 0)",
           "ok": true,
-          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\e_photon\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 7.345415115356445, 'probe_after_load': 7.345415115356445, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 7.345415115356445, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 7.574452877044678, 'last_loss_after_resume': 6.293636322021484}"
+          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\e_photon\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 7.345415115356445, 'probe_after_load': 7.345415115356445, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 7.345415115356445, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 7.574452877044678, 'last_loss_after_resume': 6.293636322021484}"
         },
         {
           "label": "training loss is finite / no non-finite steps",
@@ -1929,7 +1929,7 @@
         {
           "label": "real-corpus training used the TinyStories slice",
           "ok": true,
-          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.015615100041031837, 'train_windows': 7528}"
+          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\archloom\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.012494200025685132, 'train_windows': 7528}"
         },
         {
           "label": "rename touched every node id",
@@ -1964,7 +1964,7 @@
         {
           "label": "renamed model loads the original weights positionally",
           "ok": true,
-          "evidence": "hloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\e_photon\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 5708800,\n  \"tensor_count\": 69,\n  \"parameters_yielded\": 69,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 4660224\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.431023597717285,\n  \"grad_norm\": 4.930959701538086,\n  \"logits_hash\": \"3adc0c32ae243c46f0d0c16ae07d485b2cfce7957cf46a84e597ebefb0dcc840\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
+          "evidence": "m\\\\archloom-src\\\\archloom\\\\build\\\\rc2_acceptance\\\\e_photon\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 5708800,\n  \"tensor_count\": 69,\n  \"parameters_yielded\": 69,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 4660224\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.431023597717285,\n  \"grad_norm\": 4.930959701538086,\n  \"logits_hash\": \"3adc0c32ae243c46f0d0c16ae07d485b2cfce7957cf46a84e597ebefb0dcc840\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
         },
         {
           "label": "renamed model produces identical loss / grad / logits",
@@ -2049,13 +2049,13 @@
         "dry_run": {
           "full": {
             "ok": true,
-            "seconds": 2.417,
+            "seconds": 2.526,
             "rc": 0,
             "output": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
           },
           "proxy": {
             "ok": true,
-            "seconds": 2.43,
+            "seconds": 2.437,
             "rc": 0,
             "output": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
           }
@@ -2064,14 +2064,14 @@
           "loss": 8.431023597717285,
           "grad_norm": 4.930959701538086,
           "logits_hash": "3adc0c32ae243c46f0d0c16ae07d485b2cfce7957cf46a84e597ebefb0dcc840",
-          "seconds": 1.589
+          "seconds": 1.587
         },
         "train": {
           "val_ce": 6.130146329365079,
           "val_ppl": 459.5033946006494,
           "loss_first": 8.4824857711792,
           "loss_last": 6.293636322021484,
-          "tokens_per_sec": 4657.222651548968,
+          "tokens_per_sec": 4634.136995750173,
           "peak_vram_mb": 160.9580078125,
           "resume_delta": 0.0,
           "resume_bit_identical": true,
@@ -2399,8 +2399,8 @@
         }
       ],
       "errors": [],
-      "started": "2026-12-13T07:58:23+00:00",
-      "duration_s": 127.0,
+      "started": "2026-12-13T08:06:19+00:00",
+      "duration_s": 127.6,
       "checks_total": 42,
       "checks_passed": 42
     }
@@ -2546,5 +2546,5 @@
     "checks_total": 11,
     "checks_passed": 11
   },
-  "duration_s": 127.1
+  "duration_s": 127.6
 }
