@@ -493,15 +493,17 @@ def test_stale_navigation_never_crashes_the_first_frame() -> None:
 
 
 def test_first_save_asks_for_a_folder_and_supports_save_as(tmp_path) -> None:
-    """First save opens the in-app panel; later saves are in place; Save As re-opens it.
+    """First save opens the shared file browser; later saves are in place; Save As reopens it.
 
-    The panel replaced the native DearPyGui file browser, which aborted the process when
-    it listed a large home directory (crash_native.log).  Quick paths (Documents, Desktop,
-    Projects…) are part of the panel instead.
+    The browser replaced both the native DearPyGui dialog (it aborted the process when
+    it listed a large home directory, crash_native.log) and the old hand-rolled
+    ``file_panel``.  Save / Save As / Open / Export all construct the same
+    :class:`FileBrowserDialog`, so this test drives that component directly.
     """
     import dearpygui.dearpygui as dpg
 
     from weasellm.ui import app as ui_app
+    from weasellm.ui.file_browser import FileBrowserDialog
     from weasellm.ui.state import AppState
 
     dpg.create_context()
@@ -510,35 +512,40 @@ def test_first_save_asks_for_a_folder_and_supports_save_as(tmp_path) -> None:
         tags = ui_app.build_ui(state)
         state.load_preset("llama")
 
-        # 1. first save opens the panel and writes nothing
+        # 1. first save opens the browser and writes nothing
         assert state.project_path is None
         tags["save_loom"]()
-        assert dpg.does_item_exist("file_panel")
+        dialog = tags["file_browser"]()
+        assert isinstance(dialog, FileBrowserDialog)
+        assert dialog.is_open and dialog.mode == "save"
         assert state.project_path is None
-        # quick paths are offered inside the panel
-        assert dpg.does_item_exist("file_panel_dir")
-        dpg.delete_item("file_panel")
+        assert dialog.current_dir.is_dir()  # a real folder is listed, not a placeholder
 
-        # 2. the programmatic path (same code as the Save button) writes and appends .loom
-        tags["save_to_path"](tmp_path / "my_model")
-        saved = tmp_path / "my_model.loom"
+        # 2. accepting the browser writes the project and appends .loom
+        dialog.navigate(tmp_path)
+        dpg.set_value(dialog.tags["name"], "my_model")
+        dialog.accept()
+        saved = (tmp_path / "my_model.loom").resolve()
         assert saved.is_file()
         assert state.project_path == saved
         assert state.dirty is False
+        assert not dialog.is_open and dialog.accepted_path == saved
 
-        # 3. a later Ctrl+S saves in place (no panel)
+        # 3. a later Ctrl+S saves in place (no browser)
         tags["save_loom"]()
-        assert not dpg.does_item_exist("file_panel")
+        assert not dialog.is_open
+        assert saved.is_file()
 
-        # 4. Save As re-opens the panel and switches the current project
+        # 4. Save As re-opens the browser and switches the current project
         tags["save_loom_as"]()
-        assert dpg.does_item_exist("file_panel")
-        dpg.set_value("file_panel_dir", str(tmp_path))
-        dpg.set_value("file_panel_name", "copy.loom")
-        dpg.delete_item("file_panel")
-        tags["save_to_path"](tmp_path / "copy.loom")
+        dialog_as = tags["file_browser"]()
+        assert isinstance(dialog_as, FileBrowserDialog)
+        assert dialog_as is not dialog and dialog_as.is_open and dialog_as.mode == "save"
+        dialog_as.navigate(tmp_path)
+        dpg.set_value(dialog_as.tags["name"], "copy.loom")
+        dialog_as.accept()
         assert (tmp_path / "copy.loom").is_file()
-        assert state.project_path == tmp_path / "copy.loom"
+        assert state.project_path == (tmp_path / "copy.loom").resolve()
         assert saved.is_file()  # the original is left alone
     finally:
         dpg.destroy_context()
@@ -664,15 +671,17 @@ def test_dragged_node_position_survives_pan_add_and_fit() -> None:
         dpg.destroy_context()
 
 
-def test_save_panel_can_create_a_folder_and_save_into_it(tmp_path) -> None:
-    """The save panel offers folder navigation and a "New Folder" action.
+def test_save_browser_can_create_a_folder_and_save_into_it(tmp_path) -> None:
+    """The shared save browser offers folder creation and saves into the new folder.
 
     The native file browser cannot be used (it aborts the process on big directories), so
-    the panel has its own listing plus folder creation.
+    the in-app browser has its own listing plus folder creation; this keeps the coverage
+    the old ``file_panel`` test had, now against :class:`FileBrowserDialog`.
     """
     import dearpygui.dearpygui as dpg
 
     from weasellm.ui import app as ui_app
+    from weasellm.ui.file_browser import FileBrowserDialog
     from weasellm.ui.state import AppState
 
     dpg.create_context()
@@ -681,22 +690,21 @@ def test_save_panel_can_create_a_folder_and_save_into_it(tmp_path) -> None:
         tags = ui_app.build_ui(state)
         state.load_preset("llama")
         tags["save_loom_as"]()
-        assert dpg.does_item_exist("file_panel")
-        assert dpg.does_item_exist("file_panel_new_dir")
-        assert dpg.does_item_exist("file_panel_list")
+        dialog = tags["file_browser"]()
+        assert isinstance(dialog, FileBrowserDialog)
+        assert dialog.is_open and dialog.mode == "save"
 
-        dpg.set_value("file_panel_dir", str(tmp_path))
-        dpg.set_value("file_panel_new_dir", "nested")
-        tags["make_folder"]()
-        created = tmp_path / "nested"
+        dialog.navigate(tmp_path)
+        created = dialog.create_folder("nested")
+        assert created == (tmp_path / "nested").resolve()
         assert created.is_dir()
-        # the panel follows the new folder
-        assert tmp_path.joinpath("nested").samefile(created)
+        # the browser follows the new folder
+        assert dialog.current_dir == created
 
-        dpg.set_value("file_panel_name", "model")
-        tags["save_to_path"](created / "model")
+        dpg.set_value(dialog.tags["name"], "model")
+        dialog.accept()
         assert (created / "model.loom").is_file()
-        assert state.project_path == created / "model.loom"
+        assert state.project_path == (created / "model.loom").resolve()
     finally:
         dpg.destroy_context()
 
@@ -828,6 +836,7 @@ def test_export_directory_is_selectable(tmp_path) -> None:
     import dearpygui.dearpygui as dpg
 
     from weasellm.ui import app as ui_app
+    from weasellm.ui.file_browser import FileBrowserDialog
     from weasellm.ui.state import AppState
 
     dpg.create_context()
@@ -840,13 +849,17 @@ def test_export_directory_is_selectable(tmp_path) -> None:
         assert default.name == "weasellm_exports"
 
         tags["export_to"]()
-        assert dpg.does_item_exist("file_panel")
-        assert dpg.does_item_exist("file_panel_dir")
-        assert not dpg.does_item_exist("file_panel_name")  # folder-only chooser
-        dpg.delete_item("file_panel")
+        dialog = tags["file_browser"]()
+        assert isinstance(dialog, FileBrowserDialog)
+        assert dialog.is_open and dialog.mode == "directory"
+        dialog.navigate(tmp_path)
+        dialog.accept()
 
-        state.export_dir = tmp_path
-        assert tags["export_target"]() == tmp_path
-        assert state.export_dir == tmp_path
+        chosen = tmp_path.resolve()
+        assert state.export_dir == chosen
+        assert tags["export_target"]() == chosen
+        # accepting the folder runs the fast export into it (no verification)
+        assert (chosen / "full_model" / "model.py").is_file()
+        assert state.last_dry_run_ok is False
     finally:
         dpg.destroy_context()

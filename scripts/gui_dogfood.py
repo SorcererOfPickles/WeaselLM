@@ -30,10 +30,10 @@ Known harness limitations (reported, not worked around silently):
   (``monkeypatch.setattr(app_module, "get_selected_node_ids", ...)``).  The
   inspector widgets and their callbacks are the real ones; the *selection* is
   simulated.
-* There is no way to click through a native modal file dialog headlessly, so the
-  ``File ▸ Open`` half of workflow 7 fires the project's own exposed file-dialog
-  callback (``tags["on_loom_selected"]``) with a chosen path — the same callback
-  the dialog invokes after the user picks a file.
+* There is no way to click through a *native* modal file dialog headlessly.  The studio
+  no longer uses one: every project I/O entry point opens the in-app
+  ``FileBrowserDialog``, which this driver drives directly (navigate, set the file name,
+  ``accept()``) exactly like the widgets' own callbacks.
 
 Usage:
     python scripts/gui_dogfood.py [--out ui_dogfood] [--no-artifacts]
@@ -1522,30 +1522,30 @@ def wf7_undo_save_reload(gui: Gui, rec: Recording) -> None:
     save_item = gui.find(label=t("file.save"), parent="menu_file", kinds=(MENU_ITEM,))
     if save_item is None:
         raise AssertionError(f"Save menu item missing: {gui.find_all_labels('menu_file')}")
-    # Since RC1 the first Save opens the in-app panel; drive the same callback the
-    # panel's Save button uses, and assert the panel appeared (no silent write).
+    # The first Save opens the shared in-app file browser; drive the same widget the
+    # user does: navigate to a scratch folder, name the project and press accept.
     gui.fire(save_item, rec=rec, describe="File menu -> 保存工程 (.loom)")
+    dialog = gui.tags["file_browser"]()
     rec.check(
-        "first save opens the in-app panel",
-        dpg.does_item_exist("file_panel") and st.project_path is None,
-        f"panel={dpg.does_item_exist('file_panel')} project_path={st.project_path}",
+        "first save opens the in-app file browser",
+        dialog is not None and dialog.is_open and dialog.mode == "save" and st.project_path is None,
+        f"dialog={dialog is not None and dialog.is_open} project_path={st.project_path}",
     )
-    if dpg.does_item_exist("file_panel"):
-        dpg.delete_item("file_panel")
     import tempfile as _tempfile
     _save_dir = Path(_tempfile.mkdtemp(prefix="weasellm_dogfood_save_"))
-    _save_cb = (gui.tags or {}).get("save_to_path")
-    if _save_cb is not None:
-        _save_cb(_save_dir / "dogfood_project")
+    dialog.navigate(_save_dir)
+    dpg.set_value(dialog.tags["name"], "dogfood_project")
+    dialog.accept()
     gui.frame(1)
     gui.frame(1)
     loom = st.project_path
     rec.check("project file written", loom is not None and Path(loom).exists(), f"project_path={loom}")
-    rec.check("saved file is a .loom", Path(loom).suffix == ".loom", str(loom))
+    rec.check("saved file is a .loom", loom is not None and Path(loom).suffix == ".loom", str(loom))
     rec.check("project is clean after save", st.dirty is False, f"dirty={st.dirty}")
+    rec.check("the browser closed after save", not dialog.is_open, f"is_open={dialog.is_open}")
     rec.note(
-        "Save has no file picker: with no project_path yet it silently writes "
-        f"{loom} (a Save-As dialog does not exist)."
+        "Save uses the shared FileBrowserDialog: navigate -> name -> accept() wrote "
+        f"{loom} (no direct save_to_path shortcut)."
     )
 
     # Tear the studio down and rebuild it from scratch.
@@ -1553,14 +1553,19 @@ def wf7_undo_save_reload(gui: Gui, rec: Recording) -> None:
     gui.build("WeaselLM - GUI Dogfood (rebuilt)")
     st = gui.state
     rec.check("rebuilt studio starts from the default preset", st.blueprint.meta.name.startswith("Llama"))
-    # File -> Open (Ctrl+O) exists (B1 fixed).  The modal dialog itself cannot be
-    # clicked headlessly, so its exposed file-dialog callback is fired with the path.
+    # File -> Open (Ctrl+O) exists (B1 fixed) and uses the same browser.
     open_item = gui.find(label=t("file.open"), parent="menu_file", kinds=(MENU_ITEM,))
     rec.check("File menu offers Open Project", open_item is not None, gui.find_all_labels("menu_file"))
-    rec.act("Callback", f"file-dialog callback on_loom_selected({{'file_path_name': {str(loom)!r}}})")
-    on_loom = gui.tags["on_loom_selected"]
-    dpg.run_callbacks([(on_loom, None, {"file_path_name": str(loom)}, None)])
-    gui.tags["refresh_all"]()
+    gui.fire(open_item, rec=rec, describe="File menu -> 打开工程 (.loom)")
+    open_dialog = gui.tags["file_browser"]()
+    rec.check(
+        "Open uses the same in-app file browser",
+        open_dialog is not None and open_dialog.is_open and open_dialog.mode == "open",
+        f"dialog={open_dialog is not None and open_dialog.is_open}",
+    )
+    open_dialog.navigate(Path(loom).parent)
+    dpg.set_value(open_dialog.tags["name"], Path(loom).name)
+    open_dialog.accept()
     gui.frame(3)
     rec.check(
         "restored blueprint_hash equals the saved one",

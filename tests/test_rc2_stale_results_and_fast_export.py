@@ -310,11 +310,11 @@ def test_gui_default_export_is_fast_and_the_menu_opt_in_verifies(tmp_path, monke
         tags = ui_app.build_ui(state)
         state.export_dir = tmp_path / "fast"
 
-        # The export panel offers the opt-in checkbox, default OFF.
+        # File -> Export Code to... uses the shared folder browser and never verifies.
         tags["export_to"]()
-        assert dpg.does_item_exist("export_verify_checkbox")
-        assert dpg.get_value("export_verify_checkbox") is False
-        dpg.delete_item("file_panel")
+        dialog = tags["file_browser"]()
+        assert dialog is not None and dialog.is_open and dialog.mode == "directory"
+        dialog.close()
 
         monkeypatch.setattr(state_mod.subprocess, "Popen", _NoSpawn)
         toolbar = dpg.get_item_configuration("btn_dry_run")["callback"]

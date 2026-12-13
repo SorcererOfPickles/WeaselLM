@@ -1,6 +1,6 @@
 # GUI dogfood raw results
 
-git: `dc22993e4d31545be487505fd4d6e9754860a7bc`  |  duration: 27.1s
+git: `9b1b8d2212995ac9c9e1799149664be58c774b6a`  |  duration: 30.5s
 
 ## 1. Blank project -> L0 Graph Edit — **PASS**
 layers: Callback
@@ -121,12 +121,14 @@ layers: Callback
 - [PASS] undo count matches the four edits
 - [PASS] redo restored every edit
 - [PASS] redo count matches
-- [PASS] first save opens the in-app panel
+- [PASS] first save opens the in-app file browser
 - [PASS] project file written
 - [PASS] saved file is a .loom
 - [PASS] project is clean after save
+- [PASS] the browser closed after save
 - [PASS] rebuilt studio starts from the default preset
 - [PASS] File menu offers Open Project
+- [PASS] Open uses the same in-app file browser
 - [PASS] restored blueprint_hash equals the saved one
 - [PASS] restored ledger matches the saved ledger
 - [PASS] restored project is the saved architecture

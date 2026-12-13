@@ -49,6 +49,7 @@ from weasellm.ui.diagram import (
     render_2d_diagram,
     render_module_internals,
 )
+from weasellm.ui.file_browser import FileBrowserDialog
 from weasellm.ui.i18n import is_en, set_lang, t
 from weasellm.ui.history import PreviewUndoRedoStack
 from weasellm.ui.inspector import render_inspector_panel
@@ -405,6 +406,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     apply_global_theme()
 
     tags: dict[str, int | str] = {}
+    #: The one file browser in the studio (save / open / export all share it).
+    _file_browser: FileBrowserDialog | None = None
     zoom_state = {
         "value": state.graph_zoom,
         "dirty": False,
@@ -896,6 +899,13 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             return None
         return float(rmin[0]), float(rmin[1])
 
+    def _browser_window_tag() -> int | str | None:
+        """Tag of the live file-browser window, if one is open."""
+        browser = _file_browser
+        if browser is None or not browser.is_open:
+            return None
+        return browser.window_tag
+
     def _mouse_over_canvas() -> bool:
         """True when the cursor is genuinely over the graph canvas.
 
@@ -908,7 +918,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if not pos:
             return False
         try:
-            for overlay in ("log_window", "file_panel"):
+            overlays = ["log_window"]
+            browser_tag = _browser_window_tag()
+            if browser_tag is not None:
+                overlays.append(browser_tag)
+            for overlay in overlays:
                 if dpg.does_item_exist(overlay) and dpg.get_item_configuration(overlay).get("show"):
                     if dpg.is_item_hovered(overlay):
                         return False
@@ -2416,7 +2430,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         A left click on a popup menu must not clear the Ctrl+A logical selection
         before the menu item (copy / paste / delete) runs.
         """
-        for _tag in ("canvas_context_menu", "diagram_context_menu", "tab_search_popup", "file_panel", "log_window"):
+        overlays = ["canvas_context_menu", "diagram_context_menu", "tab_search_popup", "log_window"]
+        browser_tag = _browser_window_tag()
+        if browser_tag is not None:
+            overlays.append(browser_tag)
+        for _tag in overlays:
             try:
                 if not dpg.does_item_exist(_tag):
                     continue
@@ -2540,29 +2558,79 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if _ctrl_down():
             _redo()
 
-    def _hotkey_save() -> None:
-        if _ctrl_down():
-            _save_loom()
-
-    def _on_loom_selected(sender: int | str, app_data) -> None:
-        """File-dialog callback for File -> Open."""
-        path = app_data.get("file_path_name") if isinstance(app_data, dict) else None
-        if not path:
-            return
+    def _load_loom_path(path) -> None:
+        """Load a ``.loom`` project picked in the file browser and refresh the studio."""
+        target = Path(path)
         try:
-            state.load_loom(Path(path))
+            state.load_loom(target)
         except Exception as exc:  # noqa: BLE001 - report, never crash the UI
             state.last_log = f"打开工程失败: {exc}"
             dpg.set_value("log_text", state.last_log)
             return
-        state.project_path = Path(path)
+        state.project_path = target
         _reset_preview_history()
+        _invalidate_camera_keys()
         zoom_state["refresh_all"] = True
         dpg.set_value("log_text", state.last_log)
 
+    def _on_loom_selected(sender=None, app_data=None) -> None:
+        """Compatibility seam for callers handing over a native-dialog payload."""
+        raw = app_data.get("file_path_name") if isinstance(app_data, dict) else app_data
+        if raw:
+            _load_loom_path(Path(raw))
+
+    def _accept_export_dir(folder) -> None:
+        """Export target picked in the browser: remember it and run the fast export."""
+        target = Path(folder)
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise RuntimeError(f"无法创建导出目录: {exc}") from exc
+        state.export_dir = target
+        _run_dry_run(verify=False)
+
+    def _open_browser(mode: str) -> FileBrowserDialog:
+        """Open the studio's single in-app file browser (save / open / export)."""
+        nonlocal _file_browser
+        if _file_browser is not None:
+            _file_browser.close()
+        project_dir = state.project_path.parent if state.project_path is not None else None
+        if mode == "open":
+            dialog = FileBrowserDialog(
+                mode="open",
+                title="打开工程 / OPEN PROJECT" if not is_en() else "OPEN PROJECT",
+                start_dir=project_dir,
+                extension=".loom",
+                on_accept=_load_loom_path,
+            )
+        elif mode == "export":
+            dialog = FileBrowserDialog(
+                mode="directory",
+                title="选择导出目录 / EXPORT TO…" if not is_en() else "EXPORT TO…",
+                start_dir=(
+                    Path(state.export_dir)
+                    if state.export_dir is not None
+                    else Path.home() / "weasellm_exports"
+                ),
+                extension="",
+                on_accept=_accept_export_dir,
+            )
+        else:
+            dialog = FileBrowserDialog(
+                mode="save",
+                title="保存工程 / SAVE PROJECT" if not is_en() else "SAVE PROJECT",
+                start_dir=project_dir,
+                default_name=state.project_path.name if state.project_path is not None else "untitled",
+                extension=".loom",
+                on_accept=lambda path: tags["save_to_path"](path),
+            )
+        _file_browser = dialog
+        dialog.open()
+        return dialog
+
     def _open_loom() -> None:
-        """File -> Open (Ctrl+O): in-app panel with quick paths (no native browser)."""
-        _open_file_panel("open")
+        """File -> Open (Ctrl+O): the shared in-app file browser (no native dialog)."""
+        _open_browser("open")
 
     def _set_title_from_project() -> None:
         """Window title follows the current project (untitled before the first save)."""
@@ -2571,10 +2639,6 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.set_viewport_title(f"WeaselLM — {name}")
         except Exception:  # noqa: BLE001 - headless test contexts have no viewport
             pass
-
-    def _hotkey_save() -> None:
-        if _ctrl_down() and not _shift_down():
-            _save_loom()
 
     def _hotkey_save_as() -> None:
         if _ctrl_down() and _shift_down():
@@ -2585,264 +2649,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             _open_loom()
 
     def _save_loom_as() -> None:
-        """Ask for folder + file name in an in-app panel (Ctrl+Shift+S)."""
-        _open_file_panel("save")
+        """Ask for folder + file name in the shared browser (Ctrl+Shift+S)."""
+        _open_browser("save")
 
     def _save_to_path(path) -> None:
-        """Programmatic save used by tests/automation (same code path as the panel)."""
-        target = Path(path)
-        if target.suffix.lower() != ".loom":
-            target = target.with_suffix(".loom")
-        state.save_loom(target)
-        _set_title_from_project()
-
-    def _quick_paths() -> list[tuple[str, Path]]:
-        """Shortcuts shown in the save/open panel.
-
-        No native file browser: DearPyGui's file dialog aborts the process when it lists
-        a large home directory (see ``crash_native.log``), so the panel offers the four
-        places people actually save to plus the last project folder.
-        """
-        from weasellm.paths import get_projects_dir
-
-        home = Path.home()
-        candidates: list[tuple[str, Path]] = []
-        if state.project_path is not None and state.project_path.parent.exists():
-            candidates.append(("上次位置 Last", state.project_path.parent))
-        candidates += [
-            ("文档 Documents", home / "Documents"),
-            ("桌面 Desktop", home / "Desktop"),
-            ("工程目录 Projects", get_projects_dir()),
-            ("导出 Exports", home / "weasellm_exports"),
-            ("主目录 Home", home),
-        ]
-        out: list[tuple[str, Path]] = []
-        seen: set[Path] = set()
-        for label, path in candidates:
-            if path in seen or not path.exists():
-                continue
-            seen.add(path)
-            out.append((label, path))
-        return out
-
-    def _nav_file_panel(folder: Path) -> None:
-        """Point the panel at ``folder`` and refresh its listing."""
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-        except Exception:  # noqa: BLE001 - keep the old folder when it cannot be created
-            pass
-        if dpg.does_item_exist("file_panel_dir"):
-            dpg.set_value("file_panel_dir", str(folder))
-        _refresh_file_panel_list()
-
-    def _make_folder() -> None:
-        """Create a sub-folder inside the panel's current folder."""
-        base = Path(str(dpg.get_value("file_panel_dir") or "")).expanduser()
-        name = str(dpg.get_value("file_panel_new_dir") or "").strip()
-        tokens = get_tokens()
-        if not name:
-            dpg.set_value("file_panel_status", "请填写新文件夹名" if not is_en() else "enter a folder name")
-            return
-        target = base / name
-        try:
-            target.mkdir(parents=True, exist_ok=False)
-        except FileExistsError:
-            dpg.set_value("file_panel_status", f"已存在: {target.name}")
-            dpg.set_value("file_panel_dir", str(target))
-            _refresh_file_panel_list()
-            return
-        except Exception as exc:  # noqa: BLE001
-            dpg.set_value("file_panel_status", f"新建文件夹失败: {exc}")
-            return
-        dpg.set_value("file_panel_new_dir", "")
-        dpg.set_value("file_panel_status", f"已新建文件夹: {target.name}")
-        _nav_file_panel(target)
-
-    def _file_panel_body(mode: str) -> None:
-        from weasellm.paths import get_projects_dir
-
-        if mode == "export":
-            start_dir = _export_target()
-        else:
-            start_dir = state.project_path.parent if state.project_path else get_projects_dir()
-        if not start_dir.exists():
-            start_dir = get_projects_dir()
-        tokens = get_tokens()
-        title = {
-            "save": "保存工程 / SAVE PROJECT",
-            "open": "打开工程 / OPEN PROJECT",
-            "export": "选择导出目录 / EXPORT TO…",
-        }.get(mode, "保存工程 / SAVE PROJECT")
-        dpg.add_text(title, color=tokens["accent"])
-        if mode == "export":
-            dpg.add_text(
-                f"当前导出目录: {_export_target()}" if not is_en() else f"current export folder: {_export_target()}",
-                color=tokens["text_secondary"], wrap=560,
-            )
-            dpg.add_checkbox(
-                label=t("export.verify"),
-                tag="export_verify_checkbox",
-                default_value=False,
-            )
-            dpg.add_text(
-                "默认只导出代码，立即返回；勾选后额外运行 "
-                "python full_model/model.py --dry-run（较慢）。"
-                if not is_en()
-                else "Export only (fast) by default; tick to also run "
-                     "python full_model/model.py --dry-run (slower).",
-                color=tokens["border_l1_ctrl"], wrap=560,
-            )
-        dpg.add_text("快捷位置 / Quick paths", color=tokens["border_l1_ctrl"])
-        with dpg.group(horizontal=True):
-            for label, path in _quick_paths():
-                btn = dpg.add_button(
-                    label=label,
-                    user_data=str(path),
-                    callback=lambda s, a, u: _nav_file_panel(Path(u)),
-                )
-                dpg.bind_item_theme(btn, get_splitter_theme())
-        dpg.add_input_text(
-            tag="file_panel_dir",
-            label="当前文件夹 Folder",
-            default_value=str(start_dir),
-            width=-1,
-            callback=lambda: _refresh_file_panel_list(),
-        )
-        with dpg.group(horizontal=True):
-            up = dpg.add_button(label="↑ 上一级", callback=lambda: _nav_file_panel(
-                Path(str(dpg.get_value("file_panel_dir") or ".")).expanduser().parent))
-            dpg.bind_item_theme(up, get_splitter_theme())
-            dpg.add_input_text(
-                tag="file_panel_new_dir",
-                hint="新文件夹名…" if not is_en() else "new folder name…",
-                width=200,
-            )
-            new_btn = dpg.add_button(label="新建文件夹 New Folder", callback=lambda: _make_folder())
-            dpg.bind_item_theme(new_btn, get_accent_button_theme())
-        with dpg.child_window(tag="file_panel_list", height=140, border=True):
-            pass
-        if mode != "export":
-            dpg.add_input_text(
-                tag="file_panel_name",
-                label="文件名 Name",
-                default_value=(state.project_path.name if state.project_path else "untitled.loom"),
-                width=-1,
-            )
-        dpg.add_separator()
-        with dpg.group(horizontal=True):
-            if mode == "save":
-                ok = dpg.add_button(label="保存 Save", callback=lambda: _panel_save())
-            elif mode == "export":
-                ok = dpg.add_button(label="导出到此处 Export here", callback=lambda: _panel_export())
-            else:
-                ok = dpg.add_button(label="打开 Open", callback=lambda: _panel_open())
-            dpg.bind_item_theme(ok, get_accent_button_theme())
-            dpg.add_button(label="取消 Cancel", callback=lambda: dpg.delete_item("file_panel"))
-        dpg.add_text("", tag="file_panel_status", color=tokens["border_l1_ctrl"])
-
-    def _refresh_file_panel_list() -> None:
-        """List sub-folders (always) and ``*.loom`` projects (open mode)."""
-        if not dpg.does_item_exist("file_panel_list"):
-            return
-        folder_raw = str(dpg.get_value("file_panel_dir") or "")
-        folder = Path(folder_raw).expanduser()
-        tokens = get_tokens()
-        dpg.delete_item("file_panel_list", children_only=True)
-        if not folder.is_dir():
-            dpg.add_text("文件夹不存在" if not is_en() else "folder does not exist",
-                         parent="file_panel_list", color=tokens["error"])
-            return
-        try:
-            dirs = sorted(p for p in folder.iterdir() if p.is_dir() and not p.name.startswith("."))[:200]
-        except Exception as exc:  # noqa: BLE001 - permission denied etc.
-            dpg.add_text(f"无法读取: {exc}", parent="file_panel_list", color=tokens["error"])
-            return
-        for entry in dirs:
-            dpg.add_button(
-                label=f"[DIR] {entry.name}", parent="file_panel_list", width=-1,
-                user_data=str(entry),
-                callback=lambda s, a, u: _nav_file_panel(Path(u)),
-            )
-        if dpg.does_item_exist("file_panel_new_dir"):
-            files = sorted(folder.glob("*.loom"))[:200]
-            for entry in files:
-                dpg.add_button(
-                    label=entry.name, parent="file_panel_list", width=-1, user_data=entry.name,
-                    callback=lambda s, a, u: dpg.set_value("file_panel_name", u),
-                )
-        if not dirs and not list(folder.glob("*.loom")):
-            dpg.add_text("空文件夹" if not is_en() else "empty folder",
-                         parent="file_panel_list", color=tokens["border_l1_ctrl"])
-
-    def _open_file_panel(mode: str) -> None:
-        if dpg.does_item_exist("file_panel"):
-            dpg.delete_item("file_panel")
-        dpg.add_window(
-            tag="file_panel",
-            label=("保存工程" if mode == "save" else "打开工程"),
-            modal=True,
-            show=True,
-            width=620,
-            height={"open": 430, "save": 320, "export": 430}.get(mode, 320),
-            pos=[240, 160],
-        )
-        dpg.push_container_stack("file_panel")
-        _file_panel_body(mode)
-        dpg.pop_container_stack()
-        if mode == "open":
-            _refresh_file_panel_list()
-            dpg.configure_item("file_panel_dir", callback=lambda: _refresh_file_panel_list())
-        if dpg.does_item_exist("file_panel_name"):
-            dpg.focus_item("file_panel_name")
-
-    def _panel_target() -> Path | None:
-        folder = Path(str(dpg.get_value("file_panel_dir") or "")).expanduser()
-        name = str(dpg.get_value("file_panel_name") or "").strip()
-        if not name:
-            dpg.set_value("file_panel_status", "请填写文件名" if not is_en() else "enter a file name")
-            return None
-        target = Path(name)
-        if not target.is_absolute():
-            target = folder / name
-        if target.suffix.lower() != ".loom":
-            target = target.with_suffix(".loom")
-        return target
-
-    def _panel_save() -> None:
-        target = _panel_target()
-        if target is None:
-            return
-        try:
-            state.save_loom(target)
-        except Exception as exc:  # noqa: BLE001 - a bad path must not kill the studio
-            dpg.set_value("file_panel_status", f"保存失败: {exc}")
-            return
-        _set_title_from_project()
-        if dpg.does_item_exist("file_panel"):
-            dpg.delete_item("file_panel")
-        dpg.set_value("log_text", f"已保存工程: {target}")
-
-    def _panel_open() -> None:
-        target = _panel_target()
-        if target is None:
-            return
-        if not target.is_file():
-            dpg.set_value("file_panel_status", f"文件不存在: {target}")
-            return
-        try:
-            state.load_loom(target)
-        except Exception as exc:  # noqa: BLE001
-            dpg.set_value("file_panel_status", f"打开失败: {exc}")
-            return
-        _set_title_from_project()
-        _invalidate_camera_keys()
-        if dpg.does_item_exist("file_panel"):
-            dpg.delete_item("file_panel")
-        zoom_state["refresh_all"] = True
-        dpg.set_value("log_text", state.last_log)
-
-    def _save_to_path(path) -> None:
-        """Programmatic save (tests/automation); same code path as the panel."""
+        """Programmatic save used by tests/automation (same code path as the browser)."""
         target = Path(path)
         if target.suffix.lower() != ".loom":
             target = target.with_suffix(".loom")
@@ -3675,38 +3486,20 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         return Path.home() / "weasellm_exports"
 
     def _open_export_panel() -> None:
-        """File -> Export to...: pick the output folder in the in-app browser."""
-        _open_file_panel("export")
-
-    def _panel_export() -> None:
-        folder = Path(str(dpg.get_value("file_panel_dir") or "")).expanduser()
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-        except Exception as exc:  # noqa: BLE001
-            dpg.set_value("file_panel_status", f"无法创建导出目录: {exc}")
-            return
-        state.export_dir = folder
-        # Read the opt-in before the panel (and its checkbox) is destroyed.
-        verify = bool(dpg.get_value("export_verify_checkbox")) if dpg.does_item_exist(
-            "export_verify_checkbox"
-        ) else False
-        if dpg.does_item_exist("file_panel"):
-            dpg.delete_item("file_panel")
-        _run_dry_run(verify=verify)
+        """File -> Export to...: pick the output folder in the shared browser."""
+        _open_browser("export")
 
     def _run_dry_run(verify: bool | None = None) -> None:
         """Export the code; run ``--dry-run`` only when explicitly requested.
 
         The old default spawned ``python full_model/model.py --dry-run`` (torch import +
         a 200 M-parameter build) and the button appeared stuck.  The default now writes
-        the bundle and returns immediately; verification lives behind the export
-        panel's checkbox and the Actions -> "导出并校验" menu item.
+        the bundle and returns immediately; verification lives behind the Actions ->
+        "导出并校验" menu item (the folder browser itself never verifies).
         """
         target = _export_target()
         if verify is None:
-            verify = bool(dpg.get_value("export_verify_checkbox")) if dpg.does_item_exist(
-                "export_verify_checkbox"
-            ) else bool(getattr(state, "export_verify", False))
+            verify = bool(getattr(state, "export_verify", False))
         state.export_verify = bool(verify)
         try:
             log_text = state.export_code_subprocess(target, verify=bool(verify))
@@ -3772,13 +3565,12 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["open_loom"] = _open_loom  # type: ignore[assignment]
     tags["save_loom_as"] = _save_loom_as  # type: ignore[assignment]
     tags["save_to_path"] = _save_to_path  # type: ignore[assignment]
-    tags["open_file_panel"] = _open_file_panel  # type: ignore[assignment]
+    tags["open_browser"] = _open_browser  # type: ignore[assignment]
+    tags["file_browser"] = lambda: _file_browser  # type: ignore[assignment]
     tags["tab_search"] = _open_tab_search  # type: ignore[assignment]
-    tags["make_folder"] = _make_folder  # type: ignore[assignment]
     tags["export_to"] = _open_export_panel  # type: ignore[assignment]
     tags["export_target"] = _export_target  # type: ignore[assignment]
     tags["export_code"] = lambda verify=False: _run_dry_run(verify=verify)  # type: ignore[assignment]
-    tags["nav_file_panel"] = _nav_file_panel  # type: ignore[assignment]
     tags["save_loom"] = _save_loom  # type: ignore[assignment]
     tags["on_loom_selected"] = _on_loom_selected  # type: ignore[assignment]
     # RC2 node editing entry points (the same callbacks menus / hotkeys / the canvas
