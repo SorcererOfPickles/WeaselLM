@@ -748,7 +748,11 @@ def render_node_canvas(
             _LIVE_DRAWN_PLACEMENT = _LIVE_PLACEMENT
             _LIVE_PORT_TAGS["__out__"] = out_tag
             for p in out_ports:
-                txt = '预测: "蓝色的"' if (plain_mode and graph_key == "root") else _plain_port(p, plain_mode)
+                txt = (
+                    '预测输出（示例文本，非真实生成）: "蓝色的"'
+                    if (plain_mode and graph_key == "root")
+                    else _plain_port(p, plain_mode)
+                )
                 with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Input) as aid:
                     dpg.add_text(txt)
                     attr_tags[f"out:{p}"] = aid

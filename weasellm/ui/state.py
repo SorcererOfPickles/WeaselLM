@@ -122,6 +122,9 @@ class AppState:
         self.wheel_zoom_mode: bool = False
         #: Measured MoD activation rate from a wind-tunnel run (None = never measured).
         self.mod_actual_rate: float | None = None
+        # Wind Tunnel lifecycle + last summary, rendered by the results panel.
+        self.wt_status: str = "idle"          # idle | live | completed | failed
+        self.wt_result: dict | None = None
         self.proxy_steps: list[float] = []
         self.proxy_losses: list[float] = []
         self.base_steps: list[float] = []
@@ -1265,6 +1268,8 @@ class AppState:
         self.bench_eta_text = "[Smoke Test] 风洞启动中，预计约 5-15 秒..." if self.wt_synthetic else "风洞启动中..."
         # B9: a new run has not measured anything yet; never show a stale rate.
         self.mod_actual_rate = None
+        self.wt_status = "live"
+        self.wt_result = None
         self.proxy_steps.clear()
         self.proxy_losses.clear()
         self.base_steps.clear()
@@ -1301,6 +1306,7 @@ class AppState:
         self.last_log = self.bench_eta_text
 
     def stop_wind_tunnel_subprocess(self) -> None:
+        self.wt_status = "idle" if self.bench_proc is None else "idle"
         if self.bench_proc is not None:
             self.bench_proc.terminate()
             self.bench_proc = None
@@ -1340,6 +1346,9 @@ class AppState:
                 if not ln.strip():
                     continue
                 rec = json.loads(ln)
+                if rec.get("event") == "summary":
+                    self.wt_result = rec
+                    continue
                 if rec.get("model") == "Proxy":
                     self.proxy_steps.append(float(len(self.proxy_steps) + 1))
                     self.proxy_losses.append(float(rec["loss"]))
@@ -1362,6 +1371,7 @@ class AppState:
             if measured is not None:
                 self.mod_actual_rate = measured
             self.last_log = raw_log if raw_log.startswith("[Smoke Test]") else f"[Smoke Test] {raw_log}"
+            self.wt_status = "completed" if (self.bench_proc.returncode or 0) == 0 else "failed"
             self.bench_proc = None
             self.bench_eta_text = ""
             return True

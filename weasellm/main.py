@@ -65,8 +65,13 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
     wt_dir = out_dir / "wind_tunnel"
     wt_dir.mkdir(exist_ok=True)
     (wt_dir / "model_proxy.py").write_text(art_proxy.model_py, encoding="utf-8")
+    # FLOPs/token of the *proxy* itself, so the studio can show a real number instead of
+    # "-" in the Wind Tunnel results panel.
+    spec_payload = dict(baseline.__dict__)
+    spec_payload["proxy_flops_per_token"] = int(inf_proxy.ledger.flops_per_token)
+    spec_payload["proxy_body_params"] = int(inf_proxy.ledger.active_body_params)
     (wt_dir / "baseline_spec.json").write_text(
-        json.dumps(baseline.__dict__, indent=2), encoding="utf-8"
+        json.dumps(spec_payload, indent=2), encoding="utf-8"
     )
     tmpl_path = Path(__file__).parent / "templates" / "bench.py.tmpl"
     if tmpl_path.exists():

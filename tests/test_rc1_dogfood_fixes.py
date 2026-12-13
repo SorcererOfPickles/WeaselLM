@@ -723,3 +723,56 @@ def test_tab_palette_has_a_fixed_size() -> None:
         assert dpg.does_item_exist("tab_search_input")
     finally:
         dpg.destroy_context()
+
+
+def test_wind_tunnel_results_panel_and_log_window() -> None:
+    """The log is its own window and the Wind Tunnel panel shows the run metrics."""
+    import dearpygui.dearpygui as dpg
+
+    from weasellm.ui import app as ui_app
+    from weasellm.ui.state import AppState
+
+    dpg.create_context()
+    try:
+        state = AppState()
+        tags = ui_app.build_ui(state)
+        state.load_preset("llama")
+
+        # the log no longer occupies a section slot
+        assert "log" not in ui_app.SECTION_ORDER
+        assert dpg.does_item_exist("log_window")
+        assert not dpg.get_item_configuration("log_window")["show"]
+        assert dpg.does_item_exist("log_container") and dpg.does_item_exist("log_text")
+
+        # result cards
+        state.wt_status = "completed"
+        state.wt_result = {
+            "event": "summary", "mode": "synthetic", "seeds": [42], "device": "cuda:0",
+            "dtype": "autocast", "vocab_size": 4096,
+            "models": [
+                {"model": "Proxy", "body_params": 2_886_912, "flops_per_token": 28_842_496,
+                 "val_loss": 8.3738, "val_ppl": 4332.1, "tokens_per_sec": 2485,
+                 "effective_tokens": 4096, "peak_vram_mb": 612.0, "elapsed_s": 1.85},
+                {"model": "LlamaBaseline", "val_loss": 8.362, "val_ppl": 4280.0},
+            ],
+        }
+        tags["refresh_all"]()
+        texts: list[str] = []
+
+        def walk(tag: str) -> None:
+            for child in dpg.get_item_children(tag, 1) or []:
+                if dpg.get_item_type(child).endswith("mvText"):
+                    try:
+                        texts.append(dpg.get_value(child))
+                    except Exception:  # noqa: BLE001
+                        pass
+                walk(child)
+
+        walk("wt_results_group")
+        joined = " | ".join(v for v in texts if v)
+        for expected in ("STATUS: COMPLETED", "MODE: SMOKE TEST", "VAL LOSS", "8.3738",
+                         "PERPLEXITY", "THROUGHPUT", "EFFECTIVE TOKENS", "FLOPs / TOKEN",
+                         "28,842,496", "PEAK VRAM: 612 MB"):
+            assert expected in joined, expected
+    finally:
+        dpg.destroy_context()

@@ -71,7 +71,9 @@ from weasellm.ui.theme import (
 from weasellm.ui.tutorial import TUTORIAL_STEPS, render_tutorial_banner
 
 # Right-hand instrument column: order matters for the draggable splitters.
-SECTION_ORDER = ["inspector", "ledger", "plot", "log"]
+# The log moved into its own window (View -> System Log), like a DCC script editor;
+# the freed height goes to the Wind Tunnel results panel.
+SECTION_ORDER = ["inspector", "ledger", "plot"]
 DEFAULT_SECTION_HEIGHTS = {"inspector": 196, "ledger": 232, "plot": 212, "log": -1}
 
 #: Comfortable framing ceiling for Frame Selected in the node editor.  It is *not* the
@@ -303,6 +305,19 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.bind_item_theme(bar, get_splitter_theme())
 
 
+    with dpg.window(
+        tag="log_window",
+        label="SYSTEM LOG / 系统日志",
+        show=False,
+        width=620,
+        height=420,
+        pos=[180, 160],
+    ):
+        with dpg.child_window(tag="log_container", height=-1, border=False):
+            dpg.bind_item_theme("log_container", get_compact_log_theme())
+            dpg.add_text(t("panel.log"), tag="log_title", color=get_tokens()["accent"])
+            dpg.add_text(state.last_log, tag="log_text", wrap=560)
+
     with dpg.window(tag="main_window", label="WeaselLM Studio (v0.4.0)"):
         with dpg.menu_bar():
             with dpg.menu(label=t("menu.file"), tag="menu_file"):
@@ -329,6 +344,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 with dpg.menu(label=t("menu.add_node"), tag="add_node_menu"):
                     pass
             with dpg.menu(label="视图" if not is_en() else "View", tag="menu_view"):
+                dpg.add_menu_item(
+                    label="系统日志 / System Log",
+                    callback=lambda: _toggle_log_window(),
+                )
+                dpg.add_separator()
                 dpg.add_menu_item(
                     label="适配全图 (Fit All)  [A]" if not is_en() else "Fit All  [A]",
                     callback=lambda: _viewport_command("fit"),
@@ -367,6 +387,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                         else "风洞需要 PyTorch，请使用 Full 发行版。",
                     )
             dpg.add_button(label=t("action.export_code"), tag="btn_dry_run", callback=lambda: _run_dry_run())
+            _log_btn = dpg.add_button(label="日志 Log", tag="btn_log", callback=lambda: _toggle_log_window())
 
         # Left column has a fixed width (so the canvas is never squeezed) and the right
         # column stretches; the border between them stays draggable.
@@ -477,6 +498,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                                         default_value=state.wt_seeds,
                                         callback=lambda _s, a: setattr(state, "wt_seeds", str(a)),
                                     )
+                                with dpg.group(tag="wt_results_group"):
+                                    pass
                                 with dpg.plot(label=t("panel.plot"), tag="wt_plot", height=-1, width=-1):
                                     dpg.add_plot_legend(location=dpg.mvPlot_Location_NorthEast, outside=True)
                                     dpg.add_plot_axis(dpg.mvXAxis, label="", tag="wt_x_axis")
@@ -487,11 +510,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                                 dpg.bind_item_theme("wt_base_series", get_plot_series_theme(primary=False))
                                 dpg.set_axis_limits("wt_x_axis", 0.0, 20.0)
                                 dpg.set_axis_limits("wt_y_axis", 0.0, 9.0)
-                        else:
-                            with dpg.child_window(tag="log_container", height=-1, border=False):
-                                dpg.bind_item_theme("log_container", get_compact_log_theme())
-                                dpg.add_text(t("panel.log"), tag="log_title", color=get_tokens()["accent"])
-                                dpg.add_text(state.last_log, tag="log_text", wrap=360)
+                        # (the system log lives in its own window: see log_window)
 
                     for _idx, _name in enumerate(SECTION_ORDER):
                         _h = section_heights.get(_name, -1)
@@ -1198,6 +1217,13 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         state.last_log = "视图已重置 (100%)" if not is_en() else "View reset to 100%"
 
 
+    def _toggle_log_window() -> None:
+        """Show/hide the system log window (the log no longer occupies a panel slot)."""
+        if not dpg.does_item_exist("log_window"):
+            return
+        cfg = dpg.get_item_configuration("log_window")
+        dpg.configure_item("log_window", show=not bool(cfg.get("show", False)))
+
     def _heal_stale_navigation() -> None:
         """Drop navigation entries the current blueprint cannot satisfy.
 
@@ -1223,6 +1249,89 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         level, target = state.nav_stack[-1]
         if level == "L0" and state.active_graph not in ("diagram", "root"):
             state.active_graph = "root"
+
+    def _render_wt_results() -> None:
+        """Draw the Wind Tunnel result cards (val loss, ppl, throughput, tokens, params, time)."""
+        if not dpg.does_item_exist("wt_results_group"):
+            return
+        dpg.delete_item("wt_results_group", children_only=True)
+        tokens = get_tokens()
+        status = state.wt_status
+        status_text = {
+            "idle": "IDLE",
+            "live": "LIVE",
+            "completed": "COMPLETED",
+            "failed": "FAILED",
+        }.get(status, status.upper())
+        status_color = tokens["success"] if status == "completed" else (
+            tokens["error"] if status == "failed" else tokens["accent"]
+        )
+        with dpg.group(horizontal=True, parent="wt_results_group"):
+            dpg.add_text(f"STATUS: {status_text}", color=status_color)
+            result = state.wt_result or {}
+            mode = result.get("mode")
+            if mode:
+                dpg.add_text(
+                    "MODE: " + ("SMOKE TEST" if mode == "synthetic" else "REAL CORPUS"),
+                    color=tokens["text_primary"],
+                )
+            if result.get("seeds"):
+                dpg.add_text(f"SEEDS: {len(result['seeds'])}", color=tokens["text_secondary"])
+        if not state.wt_result:
+            dpg.add_text(
+                "运行一次风洞后这里会显示 VAL LOSS / PPL / 吞吐 / 参数量 / 耗时。"
+                if not is_en() else "Run the Wind Tunnel to fill in the result cards.",
+                parent="wt_results_group", color=tokens["border_l1_ctrl"], wrap=380,
+            )
+            return
+        result = state.wt_result
+        models = {m.get("model"): m for m in result.get("models", [])}
+        proxy = models.get("Proxy", {})
+        base = models.get("LlamaBaseline", {})
+        device = str(result.get("device", "?"))
+        dtype = str(result.get("dtype", "?"))
+        peak = float(proxy.get("peak_vram_mb") or 0.0)
+        device_line = f"DEVICE: {device}  |  DTYPE: {dtype}"
+        if peak > 0:
+            device_line += f"  |  PEAK VRAM: {peak:.0f} MB"
+        else:
+            device_line += "  |  VRAM: n/a (CPU run)"
+        dpg.add_text(device_line, parent="wt_results_group", color=tokens["text_secondary"])
+
+        def _card(label: str, value: str, sub: str = "") -> None:
+            with dpg.group(parent="wt_results_group"):
+                dpg.add_text(label, color=tokens["border_l1_ctrl"])
+                dpg.add_text(value, color=tokens["accent"])
+                if sub:
+                    dpg.add_text(sub, color=tokens["text_secondary"])
+
+        cards = [
+            ("VAL LOSS", f"{float(proxy.get('val_loss', 0.0)):.4f}",
+             f"baseline {float(base.get('val_loss', 0.0)):.4f}" if base else ""),
+            ("PERPLEXITY", f"{float(proxy.get('val_ppl', 0.0)):.2f}",
+             f"baseline {float(base.get('val_ppl', 0.0)):.2f}" if base else ""),
+            ("THROUGHPUT", f"{float(proxy.get('tokens_per_sec', 0.0)):,.0f} tok/s", ""),
+            ("EFFECTIVE TOKENS", f"{int(proxy.get('effective_tokens', 0) or 0):,}", ""),
+            ("BODY PARAMS", f"{int(proxy.get('body_params', 0) or 0) / 1e6:.2f} M", ""),
+            ("FLOPs / TOKEN", f"{int(proxy.get('flops_per_token', 0) or 0):,}", ""),
+            ("ELAPSED", f"{float(proxy.get('elapsed_s', 0.0)):.2f} s", ""),
+            ("VOCAB", f"{int(result.get('vocab_size', 0) or 0):,}", ""),
+        ]
+        with dpg.table(header_row=False, parent="wt_results_group", policy=dpg.mvTable_SizingStretchProp,
+                       borders_innerH=False, borders_innerV=False, pad_outerX=False):
+            dpg.add_table_column()
+            dpg.add_table_column()
+            for i in range(0, len(cards), 2):
+                with dpg.table_row():
+                    for label, value, sub in cards[i:i + 2]:
+                        with dpg.table_cell():
+                            _card(label, value, sub)
+        if mode_is_smoke := (state.wt_result.get("mode") == "synthetic"):
+            dpg.add_text(
+                "随机语料测试，仅用于运行正确性检查，不用于架构能力排名。"
+                if not is_en() else "Synthetic run: execution check only, not a capability ranking.",
+                parent="wt_results_group", color=tokens["error"], wrap=380,
+            )
 
     def _ensure_diagram_context_menu() -> None:
         """Right-click menu for the drawlist views, styled exactly like the node editor's.
@@ -1512,7 +1621,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     "plot_header_slot",
                     "[03]",
                     "WIND TUNNEL" if is_en() else "风洞实验",
-                    "LIVE" if state.bench_proc is not None else "IDLE",
+                    {"idle": "IDLE", "live": "LIVE", "completed": "COMPLETED", "failed": "FAILED"}.get(
+                        getattr(state, "wt_status", "idle"), "IDLE"
+                    ),
                     width=_hdr_w,
                 )
             else:
@@ -1556,6 +1667,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.configure_item("wt_base_series", label=t("panel.series_base"))
             dpg.bind_item_theme("wt_base_series", get_plot_series_theme(primary=False))
         _refresh_right_headers()
+        _render_wt_results()
         if dpg.does_item_exist("btn_wind_tunnel"):
             dpg.bind_item_theme(
                 "btn_wind_tunnel",
