@@ -1200,6 +1200,11 @@ def _render_topological_flow(
 
         y = int(40 * zoom)
         seq_div = 1
+        # Cumulative 1-based layer index of each Repeat, so a container click dives into
+        # *its own* subgraph.  RC2 fix: every Repeat used to carry payload 1, so in a
+        # multi-Repeat architecture (PHOTON / YOCO / Huginn) clicking enc2 or local_dec
+        # always opened the first block.
+        layer_cursor = 0
         node_anchors: dict[str, tuple[int, int]] = {}
         node_index: dict[str, int] = {n.id: i for i, n in enumerate(flow_nodes)}
         for idx, n in enumerate(flow_nodes):
@@ -1255,6 +1260,8 @@ def _render_topological_flow(
             elif n.type == "Repeat":
                 rh = _repeat_height(n)
                 times = _repeat_times(n, bp)
+                repeat_first_layer = layer_cursor + 1
+                layer_cursor += max(1, int(times))
                 share_w = bool(n.params.get("share_weights", False))
                 mod_cap = float(n.params.get("mod_capacity", 1.0))
                 sg_id = str(n.params.get("subgraph", ""))
@@ -1556,7 +1563,7 @@ def _render_topological_flow(
                         _draw_text((lx + int(8 * zoom), (y_top + y_bot) // 2 - int(8 * zoom)), loop_lbl, size=fs_sm, color=sage_color)
 
                 node_anchors[n.id] = (rx + cur_rep_w, y + rh // 2)
-                clickable_rects.append((rx, y, rx + cur_rep_w, y + rh, rep_key, 1))
+                clickable_rects.append((rx, y, rx + cur_rep_w, y + rh, rep_key, repeat_first_layer))
                 y += rh
             elif n.type == "Add":
                 ah = int(24 * zoom)

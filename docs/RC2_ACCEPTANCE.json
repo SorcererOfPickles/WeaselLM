@@ -1,0 +1,2550 @@
+{
+  "generated_at": "2026-12-13T07:58:49+00:00",
+  "git_sha": "0108ff83f92d78d2834c738322c11d08b42ac0e0",
+  "worktree": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept",
+  "corpus": {
+    "path": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\corpus\\tinystories_2mb.txt",
+    "bytes": 1999545
+  },
+  "environment": {
+    "python": "3.12.14",
+    "cuda_python": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe",
+    "torch_cuda": "2.14.1+cu126",
+    "note": "CUDA runs put the venv site-packages before .deps because .deps ships torch 2.15.0+cpu, which otherwise shadows the CUDA build."
+  },
+  "projects": [
+    {
+      "key": "a_standard",
+      "title": "A - Standard Transformer",
+      "verdict": "PASS",
+      "checks": [
+        {
+          "label": "no error diagnostics after building",
+          "ok": true,
+          "evidence": "[]"
+        },
+        {
+          "label": "Repeat node(s) present",
+          "ok": true,
+          "evidence": "[('repeat_1', 'Repeat'), ('tokenembedding_1', 'TokenEmbedding'), ('rmsnorm_1', 'RMSNorm'), ('linear_1', 'Linear')]"
+        },
+        {
+          "label": "share_weights as intended",
+          "ok": true,
+          "evidence": "[('repeat_1', False)]"
+        },
+        {
+          "label": "full ledger measured",
+          "ok": true,
+          "evidence": "208978944"
+        },
+        {
+          "label": "proxy ledger measured",
+          "ok": true,
+          "evidence": "3804416"
+        },
+        {
+          "label": "project saved",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\a_standard\\a_standard.loom"
+        },
+        {
+          "label": "reload restores blueprint_hash",
+          "ok": true,
+          "evidence": "cf7ccac9d732b5fb1bed4e90bcaa413cad6a6612e4ef6ff0b4d944070f09441a vs cf7ccac9d732b5fb1bed4e90bcaa413cad6a6612e4ef6ff0b4d944070f09441a"
+        },
+        {
+          "label": "reload restores the full ledger",
+          "ok": true,
+          "evidence": "{'before': {'full_total': 208978944, 'full_body': 176210944, 'full_active_body': 176210944, 'full_embed_head': 32768000, 'full_flops_per_token': 686393344}, 'after': {'full_total': 208978944, 'full_body': 176210944, 'full_active_body': 176210944, 'full_embed_head': 32768000, 'full_flops_per_token': 686393344}}"
+        },
+        {
+          "label": "reload restores the proxy ledger",
+          "ok": true,
+          "evidence": "{'before': {'proxy_total': 3804416, 'proxy_body': 2755840, 'proxy_active_body': 2755840, 'proxy_depth': 4}, 'after': {'proxy_total': 3804416, 'proxy_body': 2755840, 'proxy_active_body': 2755840, 'proxy_depth': 4}}"
+        },
+        {
+          "label": "GUI export + dry-run reported OK",
+          "ok": true,
+          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\a_standard\\export"
+        },
+        {
+          "label": "full export exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\a_standard\\export\\full_model\\model.py"
+        },
+        {
+          "label": "proxy export exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\a_standard\\export\\wind_tunnel\\model_proxy.py"
+        },
+        {
+          "label": "architecture.json exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\a_standard\\export\\architecture.json"
+        },
+        {
+          "label": "static full params == real deduplicated PyTorch params",
+          "ok": true,
+          "evidence": "{'static': 208978944, 'real': 208978944, 'probe': 'lm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\a_standard\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 208978944,\\n  \"tensor_count\": 146,\\n  \"parameters_yielded\": 146,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 176210944\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
+        },
+        {
+          "label": "static proxy params == real deduplicated PyTorch params",
+          "ok": true,
+          "evidence": "{'static': 3804416, 'real': 3804416, 'probe': 'llm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\a_standard\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 3804416,\\n  \"tensor_count\": 38,\\n  \"parameters_yielded\": 38,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 2755840\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
+        },
+        {
+          "label": "full model parameter count matches ledger body+embed+head",
+          "ok": true,
+          "evidence": "{'real': 208978944, 'body': 176210944, 'embed_head': 32768000}"
+        },
+        {
+          "label": "full: independent `--dry-run` (PYTHONPATH cleared)",
+          "ok": true,
+          "evidence": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
+        },
+        {
+          "label": "proxy: independent `--dry-run` (PYTHONPATH cleared)",
+          "ok": true,
+          "evidence": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
+        },
+        {
+          "label": "independent proxy forward+backward (clean subprocess)",
+          "ok": true,
+          "evidence": " \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 3804416,\n  \"tensor_count\": 38,\n  \"parameters_yielded\": 38,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 2755840\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.384452819824219,\n  \"grad_norm\": 9.049461364746094,\n  \"logits_hash\": \"f6d39ba0883b543620f5bde356e3c5085e867ea0123b9aa379c85fbc7f0a7523\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\a_standard\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
+        },
+        {
+          "label": "forward loss is finite",
+          "ok": true,
+          "evidence": "8.384452819824219"
+        },
+        {
+          "label": "full model forward+backward on RTX 4070 (clean subprocess)",
+          "ok": true,
+          "evidence": "pseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\a_standard\\\\export\\\\full_model\\\\model.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cuda:0\",\n  \"dtype\": \"bf16\",\n  \"total_params\": 208978944,\n  \"tensor_count\": 146,\n  \"parameters_yielded\": 146,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 32768000,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 176210944\n  },\n  \"vocabulary\": 32000,\n  \"loss\": 10.594758033752441,\n  \"grad_norm\": 101.44593048095703,\n  \"logits_hash\": \"ea1a542cfc6c08c252e976dfc6323d3c3c744eddc9801fb247e5b215d3f1aa62\",\n  \"logits_shape\": [\n    1,\n    32,\n    32000\n  ],\n  \"batch\": 1,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
+        },
+        {
+          "label": "real-corpus training completed",
+          "ok": true,
+          "evidence": "6df03ac7ae081a3a42635e9e6\n[train_accept] a_standard | bundle 3,804,416 params (body 2,755,840) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 7.1202 | total 7.1202 | grad_norm 6.753\n[train_accept] step    6 | ce 6.7250 | total 6.7250 | grad_norm 4.670\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\a_standard\\train\\ckpt.pt (45.7 MB), boundary probe loss 6.537822\n[train_accept] resumed: probe 6.537822 -> 6.537822 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.3886 | total 6.3886 | grad_norm 6.040\n[train_accept] step   12 | ce 6.0673 | total 6.0673 | grad_norm 4.119\n[train_accept] a_standard: 3,804,416 params, 3,072 tokens in 0.4s (8103 tok/s), peak VRAM 116.2 MB\n[train_accept] loss 8.3552 -> 6.06727409362793 | val ce 5.8988 (ppl 364.61) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\a_standard\\train\\run_report.json\n"
+        },
+        {
+          "label": "checkpoint save + same-architecture resume (|delta| ~ 0)",
+          "ok": true,
+          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\a_standard\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 6.537822246551514, 'probe_after_load': 6.537822246551514, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 6.537822246551514, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 6.724950313568115, 'last_loss_after_resume': 6.06727409362793}"
+        },
+        {
+          "label": "training loss is finite / no non-finite steps",
+          "ok": true,
+          "evidence": "{'loss_decreased': True, 'no_nonfinite': True, 'resume_continuous': True}"
+        },
+        {
+          "label": "real-corpus training used the TinyStories slice",
+          "ok": true,
+          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.01211049989797175, 'train_windows': 7528}"
+        },
+        {
+          "label": "rename touched every node id",
+          "ok": true,
+          "evidence": "{'': 4, 'block_1': 6}"
+        },
+        {
+          "label": "renamed export has no diagnostics",
+          "ok": true,
+          "evidence": "[]"
+        },
+        {
+          "label": "renamed ledger == original ledger",
+          "ok": true,
+          "evidence": "{'original': (208978944, 176210944, 176210944), 'renamed': (208978944, 176210944, 176210944)}"
+        },
+        {
+          "label": "renaming changes the blueprint fingerprint",
+          "ok": true,
+          "evidence": "3f54ca8548b1c74e9ff2e743ddb19623aea79634f61664b7d1691b22d27f4440 vs cf7ccac9d732b5fb1bed4e90bcaa413cad6a6612e4ef6ff0b4d944070f09441a"
+        },
+        {
+          "label": "renamed proxy real param count identical",
+          "ok": true,
+          "evidence": "{'original': 3804416, 'renamed': 3804416}"
+        },
+        {
+          "label": "renamed full real param count identical",
+          "ok": true,
+          "evidence": "{'original': 208978944, 'renamed': 208978944}"
+        },
+        {
+          "label": "renamed model loads the original weights positionally",
+          "ok": true,
+          "evidence": "oom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\a_standard\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 3804416,\n  \"tensor_count\": 38,\n  \"parameters_yielded\": 38,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 2755840\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.384452819824219,\n  \"grad_norm\": 9.049461364746094,\n  \"logits_hash\": \"f6d39ba0883b543620f5bde356e3c5085e867ea0123b9aa379c85fbc7f0a7523\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
+        },
+        {
+          "label": "renamed model produces identical loss / grad / logits",
+          "ok": true,
+          "evidence": "{'original': {'loss': 8.384452819824219, 'grad_norm': 9.049461364746094, 'logits_hash': 'f6d39ba0883b543620f5bde356e3c5085e867ea0123b9aa379c85fbc7f0a7523'}, 'renamed': {'loss': 8.384452819824219, 'grad_norm': 9.049461364746094, 'logits_hash': 'f6d39ba0883b543620f5bde356e3c5085e867ea0123b9aa379c85fbc7f0a7523'}}"
+        },
+        {
+          "label": "illegal[missing_port]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port"
+        },
+        {
+          "label": "illegal[missing_port]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port"
+        },
+        {
+          "label": "illegal[missing_port]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        },
+        {
+          "label": "illegal[cycle]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Cycle detected in graph"
+        },
+        {
+          "label": "illegal[cycle]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Cycle detected in graph"
+        },
+        {
+          "label": "illegal[cycle]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        },
+        {
+          "label": "illegal[add_one_input]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port"
+        },
+        {
+          "label": "illegal[add_one_input]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port"
+        },
+        {
+          "label": "illegal[add_one_input]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        }
+      ],
+      "numbers": {
+        "full_static_total": 208978944,
+        "full_static_body": 176210944,
+        "full_active_body": 176210944,
+        "full_embed_head": 32768000,
+        "proxy_static_total": 3804416,
+        "proxy_static_body": 2755840,
+        "proxy_active_body": 2755840,
+        "depth": 16,
+        "proxy_depth": 4,
+        "blueprint_hash": "cf7ccac9d732b5fb1bed4e90bcaa413cad6a6612e4ef6ff0b4d944070f09441a",
+        "export_bytes": {
+          "full_model_py": 49920,
+          "proxy_model_py": 49905
+        },
+        "full_real_total": 208978944,
+        "proxy_real_total": 3804416,
+        "full_by_role": {
+          "embedding": 32768000,
+          "head": 0,
+          "extra_head": 0,
+          "body": 176210944
+        },
+        "proxy_by_role": {
+          "embedding": 1048576,
+          "head": 0,
+          "extra_head": 0,
+          "body": 2755840
+        },
+        "dry_run": {
+          "full": {
+            "ok": true,
+            "seconds": 2.579,
+            "rc": 0,
+            "output": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
+          },
+          "proxy": {
+            "ok": true,
+            "seconds": 2.448,
+            "rc": 0,
+            "output": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
+          }
+        },
+        "probe_forward": {
+          "loss": 8.384452819824219,
+          "grad_norm": 9.049461364746094,
+          "logits_hash": "f6d39ba0883b543620f5bde356e3c5085e867ea0123b9aa379c85fbc7f0a7523",
+          "seconds": 1.581
+        },
+        "full_gpu_forward": {
+          "loss": 10.594758033752441,
+          "grad_norm": 101.44593048095703,
+          "seconds": 3.315
+        },
+        "train": {
+          "val_ce": 5.898840525793651,
+          "val_ppl": 364.61446161679527,
+          "loss_first": 8.355158805847168,
+          "loss_last": 6.06727409362793,
+          "tokens_per_sec": 8103.129200571823,
+          "peak_vram_mb": 116.19482421875,
+          "resume_delta": 0.0,
+          "resume_bit_identical": true,
+          "eval_tokens": 504,
+          "corpus_sha256": "e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3",
+          "corpus_documents": 2255,
+          "python": "3.12.14",
+          "torch": "2.14.1+cu126",
+          "device": "NVIDIA GeForce RTX 4070",
+          "dtype": "bfloat16"
+        },
+        "rename": {
+          "nodes_renamed": 10,
+          "loss_delta": 0.0,
+          "grad_norm_delta": 0.0,
+          "logits_hash_equal": true,
+          "param_counts_equal": true
+        },
+        "illegal": [
+          {
+            "case": "missing_port",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port",
+            "wrote_bundle": false
+          },
+          {
+            "case": "cycle",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Cycle detected in graph",
+            "wrote_bundle": false
+          },
+          {
+            "case": "add_one_input",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port",
+            "wrote_bundle": false
+          }
+        ],
+        "fidelity": {
+          "topology": {
+            "status": "PRESERVED",
+            "before": "4 root nodes / 5 edges / 1 subgraphs",
+            "after": "4 root nodes / 5 edges / 1 subgraphs"
+          },
+          "residual": {
+            "status": "PRESERVED",
+            "before": "[2] per block, 0 at root",
+            "after": "[2] per block, 0 at root"
+          },
+          "head_dim": {
+            "status": "PRESERVED",
+            "before": "64",
+            "after": "64"
+          },
+          "gqa": {
+            "status": "PRESERVED",
+            "before": "4:1",
+            "after": "4:1"
+          },
+          "depth": {
+            "status": "CHANGED",
+            "before": "16",
+            "after": "4"
+          },
+          "vocabulary": {
+            "status": "CHANGED",
+            "before": "32000",
+            "after": "4096"
+          },
+          "binding": {
+            "status": "PRESERVED",
+            "before": "tied: linear_1->tokenembedding_1",
+            "after": "tied: linear_1->tokenembedding_1"
+          }
+        }
+      },
+      "actions": [
+        {
+          "layer": "Callback",
+          "action": "menu item '新建空白模型'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector GlobalConfig n_layers := 16"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): layers = Repeat"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): embed = TokenEmbedding"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): final_norm = RMSNorm"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): lm_head = Linear"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: in:ids -> tokenembedding_1:ids"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: tokenembedding_1:out -> repeat_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: repeat_1:out -> rmsnorm_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: rmsnorm_1:out -> linear_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: linear_1:out -> out:logits"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'subgraph' of repeat_1 := 'block_1'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'share_weights' of repeat_1 := False"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'tie_weights' of linear_1 := True"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'tie_to' of linear_1 := 'tokenembedding_1'"
+        },
+        {
+          "layer": "Callback",
+          "action": "File->Save callback (save_to_path) -> .loom"
+        },
+        {
+          "layer": "Callback",
+          "action": "File->Open callback (on_loom_selected) -> .loom"
+        },
+        {
+          "layer": "Callback",
+          "action": "press '导出代码' (Export Code / --dry-run)"
+        },
+        {
+          "layer": "Callback",
+          "action": "Export Code button (export_blueprint + --dry-run)"
+        }
+      ],
+      "errors": [],
+      "started": "2026-12-13T07:56:42+00:00",
+      "duration_s": 28.0,
+      "checks_total": 42,
+      "checks_passed": 42
+    },
+    {
+      "key": "b_fully_tied",
+      "title": "B - Fully-tied Loop",
+      "verdict": "PASS",
+      "checks": [
+        {
+          "label": "no error diagnostics after building",
+          "ok": true,
+          "evidence": "[]"
+        },
+        {
+          "label": "Repeat node(s) present",
+          "ok": true,
+          "evidence": "[('repeat_1', 'Repeat'), ('tokenembedding_1', 'TokenEmbedding'), ('rmsnorm_1', 'RMSNorm'), ('linear_1', 'Linear')]"
+        },
+        {
+          "label": "share_weights as intended",
+          "ok": true,
+          "evidence": "[('repeat_1', True)]"
+        },
+        {
+          "label": "full ledger measured",
+          "ok": true,
+          "evidence": "43782144"
+        },
+        {
+          "label": "proxy ledger measured",
+          "ok": true,
+          "evidence": "1737728"
+        },
+        {
+          "label": "fully-tied loop: physical unique depth is 1 (params shared across 4 loops)",
+          "ok": true,
+          "evidence": "{'full_total': 43782144, 'full_body': 11014144, 'full_active_body': 11014144, 'full_embed_head': 32768000, 'full_flops_per_token': 220751872, 'proxy_total': 1737728, 'proxy_body': 689152, 'proxy_active_body': 689152, 'depth': 1, 'proxy_depth': 1, 'baseline': {'d_model': 128, 'n_layers': 4, 'n_heads': 2, 'n_kv_heads': 1}, 'errors': [], 'warnings': []}"
+        },
+        {
+          "label": "project saved",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\b_fully_tied\\b_fully_tied.loom"
+        },
+        {
+          "label": "reload restores blueprint_hash",
+          "ok": true,
+          "evidence": "6c68697c3f7965db34a932d25fd582198edb8aafdc58cf9ce95516648b812163 vs 6c68697c3f7965db34a932d25fd582198edb8aafdc58cf9ce95516648b812163"
+        },
+        {
+          "label": "reload restores the full ledger",
+          "ok": true,
+          "evidence": "{'before': {'full_total': 43782144, 'full_body': 11014144, 'full_active_body': 11014144, 'full_embed_head': 32768000, 'full_flops_per_token': 220751872}, 'after': {'full_total': 43782144, 'full_body': 11014144, 'full_active_body': 11014144, 'full_embed_head': 32768000, 'full_flops_per_token': 220751872}}"
+        },
+        {
+          "label": "reload restores the proxy ledger",
+          "ok": true,
+          "evidence": "{'before': {'proxy_total': 1737728, 'proxy_body': 689152, 'proxy_active_body': 689152, 'proxy_depth': 1}, 'after': {'proxy_total': 1737728, 'proxy_body': 689152, 'proxy_active_body': 689152, 'proxy_depth': 1}}"
+        },
+        {
+          "label": "GUI export + dry-run reported OK",
+          "ok": true,
+          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\b_fully_tied\\export"
+        },
+        {
+          "label": "full export exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\b_fully_tied\\export\\full_model\\model.py"
+        },
+        {
+          "label": "proxy export exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\b_fully_tied\\export\\wind_tunnel\\model_proxy.py"
+        },
+        {
+          "label": "architecture.json exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\b_fully_tied\\export\\architecture.json"
+        },
+        {
+          "label": "static full params == real deduplicated PyTorch params",
+          "ok": true,
+          "evidence": "{'static': 43782144, 'real': 43782144, 'probe': '\\\\llm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\b_fully_tied\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 43782144,\\n  \"tensor_count\": 11,\\n  \"parameters_yielded\": 11,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 11014144\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
+        },
+        {
+          "label": "static proxy params == real deduplicated PyTorch params",
+          "ok": true,
+          "evidence": "{'static': 1737728, 'real': 1737728, 'probe': 'lm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\b_fully_tied\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 1737728,\\n  \"tensor_count\": 11,\\n  \"parameters_yielded\": 11,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 689152\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
+        },
+        {
+          "label": "full model parameter count matches ledger body+embed+head",
+          "ok": true,
+          "evidence": "{'real': 43782144, 'body': 11014144, 'embed_head': 32768000}"
+        },
+        {
+          "label": "full: independent `--dry-run` (PYTHONPATH cleared)",
+          "ok": true,
+          "evidence": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
+        },
+        {
+          "label": "proxy: independent `--dry-run` (PYTHONPATH cleared)",
+          "ok": true,
+          "evidence": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
+        },
+        {
+          "label": "independent proxy forward+backward (clean subprocess)",
+          "ok": true,
+          "evidence": "\"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 1737728,\n  \"tensor_count\": 11,\n  \"parameters_yielded\": 11,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 689152\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.401750564575195,\n  \"grad_norm\": 6.635368824005127,\n  \"logits_hash\": \"f9326c16bc05f3c6a4ed2a905672b9ab9796db1272cafb5e383df398c47d1a82\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\b_fully_tied\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
+        },
+        {
+          "label": "forward loss is finite",
+          "ok": true,
+          "evidence": "8.401750564575195"
+        },
+        {
+          "label": "real-corpus training completed",
+          "ok": true,
+          "evidence": "13c4993d81b5f6cdcd\n[train_accept] b_fully_tied | bundle 1,737,728 params (body 689,152) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 7.4369 | total 7.4369 | grad_norm 7.462\n[train_accept] step    6 | ce 6.8769 | total 6.8769 | grad_norm 4.797\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\b_fully_tied\\train\\ckpt.pt (20.9 MB), boundary probe loss 6.687500\n[train_accept] resumed: probe 6.687500 -> 6.687500 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.5758 | total 6.5758 | grad_norm 4.464\n[train_accept] step   12 | ce 6.2085 | total 6.2085 | grad_norm 4.294\n[train_accept] b_fully_tied: 1,737,728 params, 3,072 tokens in 0.4s (8467 tok/s), peak VRAM 74.7 MB\n[train_accept] loss 8.3106 -> 6.2084574699401855 | val ce 6.0666 (ppl 431.21) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\b_fully_tied\\train\\run_report.json\n"
+        },
+        {
+          "label": "checkpoint save + same-architecture resume (|delta| ~ 0)",
+          "ok": true,
+          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\b_fully_tied\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 6.6875, 'probe_after_load': 6.6875, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 6.6875, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 6.87686014175415, 'last_loss_after_resume': 6.2084574699401855}"
+        },
+        {
+          "label": "training loss is finite / no non-finite steps",
+          "ok": true,
+          "evidence": "{'loss_decreased': True, 'no_nonfinite': True, 'resume_continuous': True}"
+        },
+        {
+          "label": "real-corpus training used the TinyStories slice",
+          "ok": true,
+          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.011978400056250393, 'train_windows': 7528}"
+        },
+        {
+          "label": "rename touched every node id",
+          "ok": true,
+          "evidence": "{'': 4, 'block_1': 6}"
+        },
+        {
+          "label": "renamed export has no diagnostics",
+          "ok": true,
+          "evidence": "[]"
+        },
+        {
+          "label": "renamed ledger == original ledger",
+          "ok": true,
+          "evidence": "{'original': (43782144, 11014144, 11014144), 'renamed': (43782144, 11014144, 11014144)}"
+        },
+        {
+          "label": "renaming changes the blueprint fingerprint",
+          "ok": true,
+          "evidence": "453d7882a6b106c9e62b46f9be14e5fcc416f3d1ba54c0d26c15a38031fe681e vs 6c68697c3f7965db34a932d25fd582198edb8aafdc58cf9ce95516648b812163"
+        },
+        {
+          "label": "renamed proxy real param count identical",
+          "ok": true,
+          "evidence": "{'original': 1737728, 'renamed': 1737728}"
+        },
+        {
+          "label": "renamed full real param count identical",
+          "ok": true,
+          "evidence": "{'original': 43782144, 'renamed': 43782144}"
+        },
+        {
+          "label": "renamed model loads the original weights positionally",
+          "ok": true,
+          "evidence": "om-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\b_fully_tied\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 1737728,\n  \"tensor_count\": 11,\n  \"parameters_yielded\": 11,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 689152\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.401750564575195,\n  \"grad_norm\": 6.635368824005127,\n  \"logits_hash\": \"f9326c16bc05f3c6a4ed2a905672b9ab9796db1272cafb5e383df398c47d1a82\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
+        },
+        {
+          "label": "renamed model produces identical loss / grad / logits",
+          "ok": true,
+          "evidence": "{'original': {'loss': 8.401750564575195, 'grad_norm': 6.635368824005127, 'logits_hash': 'f9326c16bc05f3c6a4ed2a905672b9ab9796db1272cafb5e383df398c47d1a82'}, 'renamed': {'loss': 8.401750564575195, 'grad_norm': 6.635368824005127, 'logits_hash': 'f9326c16bc05f3c6a4ed2a905672b9ab9796db1272cafb5e383df398c47d1a82'}}"
+        },
+        {
+          "label": "illegal[missing_port]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port"
+        },
+        {
+          "label": "illegal[missing_port]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port"
+        },
+        {
+          "label": "illegal[missing_port]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        },
+        {
+          "label": "illegal[cycle]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Cycle detected in graph"
+        },
+        {
+          "label": "illegal[cycle]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Cycle detected in graph"
+        },
+        {
+          "label": "illegal[cycle]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        },
+        {
+          "label": "illegal[add_one_input]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port"
+        },
+        {
+          "label": "illegal[add_one_input]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port"
+        },
+        {
+          "label": "illegal[add_one_input]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        }
+      ],
+      "numbers": {
+        "full_static_total": 43782144,
+        "full_static_body": 11014144,
+        "full_active_body": 11014144,
+        "full_embed_head": 32768000,
+        "proxy_static_total": 1737728,
+        "proxy_static_body": 689152,
+        "proxy_active_body": 689152,
+        "depth": 1,
+        "proxy_depth": 1,
+        "blueprint_hash": "6c68697c3f7965db34a932d25fd582198edb8aafdc58cf9ce95516648b812163",
+        "export_bytes": {
+          "full_model_py": 49972,
+          "proxy_model_py": 49960
+        },
+        "full_real_total": 43782144,
+        "proxy_real_total": 1737728,
+        "full_by_role": {
+          "embedding": 32768000,
+          "head": 0,
+          "extra_head": 0,
+          "body": 11014144
+        },
+        "proxy_by_role": {
+          "embedding": 1048576,
+          "head": 0,
+          "extra_head": 0,
+          "body": 689152
+        },
+        "dry_run": {
+          "full": {
+            "ok": true,
+            "seconds": 2.456,
+            "rc": 0,
+            "output": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
+          },
+          "proxy": {
+            "ok": true,
+            "seconds": 2.465,
+            "rc": 0,
+            "output": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
+          }
+        },
+        "probe_forward": {
+          "loss": 8.401750564575195,
+          "grad_norm": 6.635368824005127,
+          "logits_hash": "f9326c16bc05f3c6a4ed2a905672b9ab9796db1272cafb5e383df398c47d1a82",
+          "seconds": 1.558
+        },
+        "train": {
+          "val_ce": 6.066592261904762,
+          "val_ppl": 431.2087285724039,
+          "loss_first": 8.310640335083008,
+          "loss_last": 6.2084574699401855,
+          "tokens_per_sec": 8467.31882169194,
+          "peak_vram_mb": 74.7060546875,
+          "resume_delta": 0.0,
+          "resume_bit_identical": true,
+          "eval_tokens": 504,
+          "corpus_sha256": "e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3",
+          "corpus_documents": 2255,
+          "python": "3.12.14",
+          "torch": "2.14.1+cu126",
+          "device": "NVIDIA GeForce RTX 4070",
+          "dtype": "bfloat16"
+        },
+        "rename": {
+          "nodes_renamed": 10,
+          "loss_delta": 0.0,
+          "grad_norm_delta": 0.0,
+          "logits_hash_equal": true,
+          "param_counts_equal": true
+        },
+        "illegal": [
+          {
+            "case": "missing_port",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port",
+            "wrote_bundle": false
+          },
+          {
+            "case": "cycle",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Cycle detected in graph",
+            "wrote_bundle": false
+          },
+          {
+            "case": "add_one_input",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port",
+            "wrote_bundle": false
+          }
+        ],
+        "fidelity": {
+          "topology": {
+            "status": "PRESERVED",
+            "before": "4 root nodes / 5 edges / 1 subgraphs",
+            "after": "4 root nodes / 5 edges / 1 subgraphs"
+          },
+          "residual": {
+            "status": "PRESERVED",
+            "before": "[2] per block, 0 at root",
+            "after": "[2] per block, 0 at root"
+          },
+          "head_dim": {
+            "status": "PRESERVED",
+            "before": "64",
+            "after": "64"
+          },
+          "gqa": {
+            "status": "PRESERVED",
+            "before": "4:1",
+            "after": "4:1"
+          },
+          "depth": {
+            "status": "PRESERVED",
+            "before": "4",
+            "after": "4"
+          },
+          "vocabulary": {
+            "status": "CHANGED",
+            "before": "32000",
+            "after": "4096"
+          },
+          "binding": {
+            "status": "PRESERVED",
+            "before": "tied: linear_1->tokenembedding_1",
+            "after": "tied: linear_1->tokenembedding_1"
+          }
+        }
+      },
+      "actions": [
+        {
+          "layer": "Callback",
+          "action": "menu item '新建空白模型'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector GlobalConfig n_layers := 16"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): layers = Repeat"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): embed = TokenEmbedding"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): final_norm = RMSNorm"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): lm_head = Linear"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: in:ids -> tokenembedding_1:ids"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: tokenembedding_1:out -> repeat_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: repeat_1:out -> rmsnorm_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: rmsnorm_1:out -> linear_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: linear_1:out -> out:logits"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'subgraph' of repeat_1 := 'block_1'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'share_weights' of repeat_1 := False"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'tie_weights' of linear_1 := True"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'tie_to' of linear_1 := 'tokenembedding_1'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector GlobalConfig n_layers := 4"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'scalable' of repeat_1 := False"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'share_weights' of repeat_1 := True"
+        },
+        {
+          "layer": "Callback",
+          "action": "File->Save callback (save_to_path) -> .loom"
+        },
+        {
+          "layer": "Callback",
+          "action": "File->Open callback (on_loom_selected) -> .loom"
+        },
+        {
+          "layer": "Callback",
+          "action": "press '导出代码' (Export Code / --dry-run)"
+        },
+        {
+          "layer": "Callback",
+          "action": "Export Code button (export_blueprint + --dry-run)"
+        }
+      ],
+      "errors": [],
+      "started": "2026-12-13T07:57:10+00:00",
+      "duration_s": 52.2,
+      "checks_total": 42,
+      "checks_passed": 42
+    },
+    {
+      "key": "c_selectively_tied",
+      "title": "C - Selectively-tied Loop",
+      "verdict": "PASS",
+      "checks": [
+        {
+          "label": "no error diagnostics after building",
+          "ok": true,
+          "evidence": "[]"
+        },
+        {
+          "label": "Repeat node(s) present",
+          "ok": true,
+          "evidence": "[('repeat_1', 'Repeat'), ('tokenembedding_1', 'TokenEmbedding'), ('rmsnorm_1', 'RMSNorm'), ('linear_1', 'Linear')]"
+        },
+        {
+          "label": "share_weights as intended",
+          "ok": true,
+          "evidence": "[('repeat_1', False)]"
+        },
+        {
+          "label": "full ledger measured",
+          "ok": true,
+          "evidence": "51652608"
+        },
+        {
+          "label": "proxy ledger measured",
+          "ok": true,
+          "evidence": "2230784"
+        },
+        {
+          "label": "project saved",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\c_selectively_tied\\c_selectively_tied.loom"
+        },
+        {
+          "label": "reload restores blueprint_hash",
+          "ok": true,
+          "evidence": "38c7a6d715b84b94b34d1107786a7bf60d67ef1b17033210b6a88fabe596dca8 vs 38c7a6d715b84b94b34d1107786a7bf60d67ef1b17033210b6a88fabe596dca8"
+        },
+        {
+          "label": "reload restores the full ledger",
+          "ok": true,
+          "evidence": "{'before': {'full_total': 51652608, 'full_body': 18884608, 'full_active_body': 18884608, 'full_embed_head': 32768000, 'full_flops_per_token': 220751872}, 'after': {'full_total': 51652608, 'full_body': 18884608, 'full_active_body': 18884608, 'full_embed_head': 32768000, 'full_flops_per_token': 220751872}}"
+        },
+        {
+          "label": "reload restores the proxy ledger",
+          "ok": true,
+          "evidence": "{'before': {'proxy_total': 2230784, 'proxy_body': 1182208, 'proxy_active_body': 1182208, 'proxy_depth': 4}, 'after': {'proxy_total': 2230784, 'proxy_body': 1182208, 'proxy_active_body': 1182208, 'proxy_depth': 4}}"
+        },
+        {
+          "label": "GUI export + dry-run reported OK",
+          "ok": true,
+          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\c_selectively_tied\\export"
+        },
+        {
+          "label": "full export exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\c_selectively_tied\\export\\full_model\\model.py"
+        },
+        {
+          "label": "proxy export exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\c_selectively_tied\\export\\wind_tunnel\\model_proxy.py"
+        },
+        {
+          "label": "architecture.json exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\c_selectively_tied\\export\\architecture.json"
+        },
+        {
+          "label": "static full params == real deduplicated PyTorch params",
+          "ok": true,
+          "evidence": "{'static': 51652608, 'real': 51652608, 'probe': 'archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\c_selectively_tied\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 51652608,\\n  \"tensor_count\": 29,\\n  \"parameters_yielded\": 29,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 18884608\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
+        },
+        {
+          "label": "static proxy params == real deduplicated PyTorch params",
+          "ok": true,
+          "evidence": "{'static': 2230784, 'real': 2230784, 'probe': 'hloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\c_selectively_tied\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 2230784,\\n  \"tensor_count\": 29,\\n  \"parameters_yielded\": 29,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 1182208\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
+        },
+        {
+          "label": "full model parameter count matches ledger body+embed+head",
+          "ok": true,
+          "evidence": "{'real': 51652608, 'body': 18884608, 'embed_head': 32768000}"
+        },
+        {
+          "label": "full: independent `--dry-run` (PYTHONPATH cleared)",
+          "ok": true,
+          "evidence": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
+        },
+        {
+          "label": "proxy: independent `--dry-run` (PYTHONPATH cleared)",
+          "ok": true,
+          "evidence": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
+        },
+        {
+          "label": "independent proxy forward+backward (clean subprocess)",
+          "ok": true,
+          "evidence": "h\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 2230784,\n  \"tensor_count\": 29,\n  \"parameters_yielded\": 29,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 1182208\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.37861442565918,\n  \"grad_norm\": 8.73878288269043,\n  \"logits_hash\": \"a65183b3776d9e7f64512159c22ad28b7f07ac6f04d0e055519525797789a751\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\c_selectively_tied\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
+        },
+        {
+          "label": "forward loss is finite",
+          "ok": true,
+          "evidence": "8.37861442565918"
+        },
+        {
+          "label": "real-corpus training completed",
+          "ok": true,
+          "evidence": "_accept] c_selectively_tied | bundle 2,230,784 params (body 1,182,208) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 7.1019 | total 7.1019 | grad_norm 6.642\n[train_accept] step    6 | ce 6.6970 | total 6.6970 | grad_norm 4.804\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\c_selectively_tied\\train\\ckpt.pt (26.8 MB), boundary probe loss 6.516245\n[train_accept] resumed: probe 6.516245 -> 6.516245 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.3687 | total 6.3687 | grad_norm 6.331\n[train_accept] step   12 | ce 6.0467 | total 6.0467 | grad_norm 4.145\n[train_accept] c_selectively_tied: 2,230,784 params, 3,072 tokens in 0.4s (8137 tok/s), peak VRAM 89.2 MB\n[train_accept] loss 8.3157 -> 6.046689033508301 | val ce 5.8780 (ppl 357.10) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\c_selectively_tied\\train\\run_report.json\n"
+        },
+        {
+          "label": "checkpoint save + same-architecture resume (|delta| ~ 0)",
+          "ok": true,
+          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\c_selectively_tied\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 6.516244888305664, 'probe_after_load': 6.516244888305664, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 6.516244888305664, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 6.697048664093018, 'last_loss_after_resume': 6.046689033508301}"
+        },
+        {
+          "label": "training loss is finite / no non-finite steps",
+          "ok": true,
+          "evidence": "{'loss_decreased': True, 'no_nonfinite': True, 'resume_continuous': True}"
+        },
+        {
+          "label": "real-corpus training used the TinyStories slice",
+          "ok": true,
+          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.012556900037452579, 'train_windows': 7528}"
+        },
+        {
+          "label": "rename touched every node id",
+          "ok": true,
+          "evidence": "{'': 4, 'block_1': 6}"
+        },
+        {
+          "label": "renamed export has no diagnostics",
+          "ok": true,
+          "evidence": "[]"
+        },
+        {
+          "label": "renamed ledger == original ledger",
+          "ok": true,
+          "evidence": "{'original': (51652608, 18884608, 18884608), 'renamed': (51652608, 18884608, 18884608)}"
+        },
+        {
+          "label": "renaming changes the blueprint fingerprint",
+          "ok": true,
+          "evidence": "682a056fa299038db013f9be39bcca1b2b304c3fa1a8c0c12b4479e59b728847 vs 38c7a6d715b84b94b34d1107786a7bf60d67ef1b17033210b6a88fabe596dca8"
+        },
+        {
+          "label": "renamed proxy real param count identical",
+          "ok": true,
+          "evidence": "{'original': 2230784, 'renamed': 2230784}"
+        },
+        {
+          "label": "renamed full real param count identical",
+          "ok": true,
+          "evidence": "{'original': 51652608, 'renamed': 51652608}"
+        },
+        {
+          "label": "renamed model loads the original weights positionally",
+          "ok": true,
+          "evidence": "c\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\c_selectively_tied\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 2230784,\n  \"tensor_count\": 29,\n  \"parameters_yielded\": 29,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 1182208\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.37861442565918,\n  \"grad_norm\": 8.73878288269043,\n  \"logits_hash\": \"a65183b3776d9e7f64512159c22ad28b7f07ac6f04d0e055519525797789a751\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
+        },
+        {
+          "label": "renamed model produces identical loss / grad / logits",
+          "ok": true,
+          "evidence": "{'original': {'loss': 8.37861442565918, 'grad_norm': 8.73878288269043, 'logits_hash': 'a65183b3776d9e7f64512159c22ad28b7f07ac6f04d0e055519525797789a751'}, 'renamed': {'loss': 8.37861442565918, 'grad_norm': 8.73878288269043, 'logits_hash': 'a65183b3776d9e7f64512159c22ad28b7f07ac6f04d0e055519525797789a751'}}"
+        },
+        {
+          "label": "illegal[missing_port]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port"
+        },
+        {
+          "label": "illegal[missing_port]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port"
+        },
+        {
+          "label": "illegal[missing_port]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        },
+        {
+          "label": "illegal[cycle]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Cycle detected in graph"
+        },
+        {
+          "label": "illegal[cycle]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Cycle detected in graph"
+        },
+        {
+          "label": "illegal[cycle]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        },
+        {
+          "label": "illegal[add_one_input]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port"
+        },
+        {
+          "label": "illegal[add_one_input]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port"
+        },
+        {
+          "label": "illegal[add_one_input]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        }
+      ],
+      "numbers": {
+        "full_static_total": 51652608,
+        "full_static_body": 18884608,
+        "full_active_body": 18884608,
+        "full_embed_head": 32768000,
+        "proxy_static_total": 2230784,
+        "proxy_static_body": 1182208,
+        "proxy_active_body": 1182208,
+        "depth": 4,
+        "proxy_depth": 4,
+        "blueprint_hash": "38c7a6d715b84b94b34d1107786a7bf60d67ef1b17033210b6a88fabe596dca8",
+        "export_bytes": {
+          "full_model_py": 50644,
+          "proxy_model_py": 50632
+        },
+        "full_real_total": 51652608,
+        "proxy_real_total": 2230784,
+        "full_by_role": {
+          "embedding": 32768000,
+          "head": 0,
+          "extra_head": 0,
+          "body": 18884608
+        },
+        "proxy_by_role": {
+          "embedding": 1048576,
+          "head": 0,
+          "extra_head": 0,
+          "body": 1182208
+        },
+        "dry_run": {
+          "full": {
+            "ok": true,
+            "seconds": 2.476,
+            "rc": 0,
+            "output": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
+          },
+          "proxy": {
+            "ok": true,
+            "seconds": 2.44,
+            "rc": 0,
+            "output": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
+          }
+        },
+        "probe_forward": {
+          "loss": 8.37861442565918,
+          "grad_norm": 8.73878288269043,
+          "logits_hash": "a65183b3776d9e7f64512159c22ad28b7f07ac6f04d0e055519525797789a751",
+          "seconds": 1.588
+        },
+        "train": {
+          "val_ce": 5.878007192460317,
+          "val_ppl": 357.0969067631725,
+          "loss_first": 8.31572437286377,
+          "loss_last": 6.046689033508301,
+          "tokens_per_sec": 8137.235321130303,
+          "peak_vram_mb": 89.17724609375,
+          "resume_delta": 0.0,
+          "resume_bit_identical": true,
+          "eval_tokens": 504,
+          "corpus_sha256": "e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3",
+          "corpus_documents": 2255,
+          "python": "3.12.14",
+          "torch": "2.14.1+cu126",
+          "device": "NVIDIA GeForce RTX 4070",
+          "dtype": "bfloat16"
+        },
+        "rename": {
+          "nodes_renamed": 10,
+          "loss_delta": 0.0,
+          "grad_norm_delta": 0.0,
+          "logits_hash_equal": true,
+          "param_counts_equal": true
+        },
+        "illegal": [
+          {
+            "case": "missing_port",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port",
+            "wrote_bundle": false
+          },
+          {
+            "case": "cycle",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Cycle detected in graph",
+            "wrote_bundle": false
+          },
+          {
+            "case": "add_one_input",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port",
+            "wrote_bundle": false
+          }
+        ],
+        "fidelity": {
+          "topology": {
+            "status": "PRESERVED",
+            "before": "4 root nodes / 5 edges / 1 subgraphs",
+            "after": "4 root nodes / 5 edges / 1 subgraphs"
+          },
+          "residual": {
+            "status": "PRESERVED",
+            "before": "[2] per block, 0 at root",
+            "after": "[2] per block, 0 at root"
+          },
+          "head_dim": {
+            "status": "PRESERVED",
+            "before": "64",
+            "after": "64"
+          },
+          "gqa": {
+            "status": "PRESERVED",
+            "before": "4:1",
+            "after": "4:1"
+          },
+          "depth": {
+            "status": "PRESERVED",
+            "before": "4",
+            "after": "4"
+          },
+          "vocabulary": {
+            "status": "CHANGED",
+            "before": "32000",
+            "after": "4096"
+          },
+          "binding": {
+            "status": "PRESERVED",
+            "before": "tied: linear_1->tokenembedding_1",
+            "after": "tied: linear_1->tokenembedding_1"
+          }
+        }
+      },
+      "actions": [
+        {
+          "layer": "Callback",
+          "action": "menu item '新建空白模型'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector GlobalConfig n_layers := 16"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): layers = Repeat"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): embed = TokenEmbedding"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): final_norm = RMSNorm"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): lm_head = Linear"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: in:ids -> tokenembedding_1:ids"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: tokenembedding_1:out -> repeat_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: repeat_1:out -> rmsnorm_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: rmsnorm_1:out -> linear_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: linear_1:out -> out:logits"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'subgraph' of repeat_1 := 'block_1'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'share_weights' of repeat_1 := False"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'tie_weights' of linear_1 := True"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'tie_to' of linear_1 := 'tokenembedding_1'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector GlobalConfig n_layers := 4"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'scalable' of repeat_1 := False"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'share_weights' of repeat_1 := False"
+        },
+        {
+          "layer": "Callback",
+          "action": "press '总览视图' (back to L0 Overview)"
+        },
+        {
+          "layer": "Callback",
+          "action": "diagram click router at (654,312) -> L0:layer:1"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector weight-binding mode of norm1 := 'unique'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector weight-binding mode of attn := 'unique'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector weight-binding mode of norm2 := 'unique'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector weight-binding mode of ffn := 'repeat_shared'"
+        },
+        {
+          "layer": "Callback",
+          "action": "File->Save callback (save_to_path) -> .loom"
+        },
+        {
+          "layer": "Callback",
+          "action": "File->Open callback (on_loom_selected) -> .loom"
+        },
+        {
+          "layer": "Callback",
+          "action": "press '导出代码' (Export Code / --dry-run)"
+        },
+        {
+          "layer": "Callback",
+          "action": "Export Code button (export_blueprint + --dry-run)"
+        }
+      ],
+      "errors": [],
+      "started": "2026-12-13T07:57:34+00:00",
+      "duration_s": 76.8,
+      "checks_total": 41,
+      "checks_passed": 41
+    },
+    {
+      "key": "d_ffn_mod",
+      "title": "D - FFN-only MoD",
+      "verdict": "PASS",
+      "checks": [
+        {
+          "label": "no error diagnostics after building",
+          "ok": true,
+          "evidence": "[]"
+        },
+        {
+          "label": "Repeat node(s) present",
+          "ok": true,
+          "evidence": "[('repeat_1', 'Repeat'), ('tokenembedding_1', 'TokenEmbedding'), ('rmsnorm_1', 'RMSNorm'), ('linear_1', 'Linear')]"
+        },
+        {
+          "label": "share_weights as intended",
+          "ok": true,
+          "evidence": "[('repeat_1', False)]"
+        },
+        {
+          "label": "FFN-only MoD configured through the inspector",
+          "ok": true,
+          "evidence": "[('repeat_1', 0.5, 'ffn_only')]"
+        },
+        {
+          "label": "full ledger measured",
+          "ok": true,
+          "evidence": "76825600"
+        },
+        {
+          "label": "proxy ledger measured",
+          "ok": true,
+          "evidence": "3805440"
+        },
+        {
+          "label": "project saved",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\d_ffn_mod\\d_ffn_mod.loom"
+        },
+        {
+          "label": "reload restores blueprint_hash",
+          "ok": true,
+          "evidence": "6f39f6ac16236892af75d11d3fbca6016e42bc6277c9bc40c4c4b3ef9fc4c519 vs 6f39f6ac16236892af75d11d3fbca6016e42bc6277c9bc40c4c4b3ef9fc4c519"
+        },
+        {
+          "label": "reload restores the full ledger",
+          "ok": true,
+          "evidence": "{'before': {'full_total': 76825600, 'full_body': 44057600, 'full_active_body': 27278336, 'full_embed_head': 32768000, 'full_flops_per_token': 187193344}, 'after': {'full_total': 76825600, 'full_body': 44057600, 'full_active_body': 27278336, 'full_embed_head': 32768000, 'full_flops_per_token': 187193344}}"
+        },
+        {
+          "label": "reload restores the proxy ledger",
+          "ok": true,
+          "evidence": "{'before': {'proxy_total': 3805440, 'proxy_body': 2756864, 'proxy_active_body': 1707776, 'proxy_depth': 4}, 'after': {'proxy_total': 3805440, 'proxy_body': 2756864, 'proxy_active_body': 1707776, 'proxy_depth': 4}}"
+        },
+        {
+          "label": "GUI export + dry-run reported OK",
+          "ok": true,
+          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\d_ffn_mod\\export"
+        },
+        {
+          "label": "full export exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\d_ffn_mod\\export\\full_model\\model.py"
+        },
+        {
+          "label": "proxy export exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\d_ffn_mod\\export\\wind_tunnel\\model_proxy.py"
+        },
+        {
+          "label": "architecture.json exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\d_ffn_mod\\export\\architecture.json"
+        },
+        {
+          "label": "static full params == real deduplicated PyTorch params",
+          "ok": true,
+          "evidence": "{'static': 76825600, 'real': 76825600, 'probe': 'ss\\\\\\\\llm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\d_ffn_mod\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 76825600,\\n  \"tensor_count\": 42,\\n  \"parameters_yielded\": 42,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 44057600\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
+        },
+        {
+          "label": "static proxy params == real deduplicated PyTorch params",
+          "ok": true,
+          "evidence": "{'static': 3805440, 'real': 3805440, 'probe': '\\\\llm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\d_ffn_mod\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 3805440,\\n  \"tensor_count\": 42,\\n  \"parameters_yielded\": 42,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 2756864\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
+        },
+        {
+          "label": "full model parameter count matches ledger body+embed+head",
+          "ok": true,
+          "evidence": "{'real': 76825600, 'body': 44057600, 'embed_head': 32768000}"
+        },
+        {
+          "label": "full: independent `--dry-run` (PYTHONPATH cleared)",
+          "ok": true,
+          "evidence": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
+        },
+        {
+          "label": "proxy: independent `--dry-run` (PYTHONPATH cleared)",
+          "ok": true,
+          "evidence": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
+        },
+        {
+          "label": "independent proxy forward+backward (clean subprocess)",
+          "ok": true,
+          "evidence": "  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 3805440,\n  \"tensor_count\": 42,\n  \"parameters_yielded\": 42,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 2756864\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.381067276000977,\n  \"grad_norm\": 8.962248802185059,\n  \"logits_hash\": \"ca2571652c77e39c31e7246336e8881a8493bbfd3bfd5b3283d8e485f79b9cef\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\d_ffn_mod\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
+        },
+        {
+          "label": "forward loss is finite",
+          "ok": true,
+          "evidence": "8.381067276000977"
+        },
+        {
+          "label": "real-corpus training completed",
+          "ok": true,
+          "evidence": "4eaece611e3243a7ad946f96f7e5\n[train_accept] d_ffn_mod | bundle 3,805,440 params (body 2,756,864) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 7.1680 | total 7.1680 | grad_norm 7.128\n[train_accept] step    6 | ce 6.6761 | total 6.6761 | grad_norm 4.527\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\d_ffn_mod\\train\\ckpt.pt (45.7 MB), boundary probe loss 6.541047\n[train_accept] resumed: probe 6.541047 -> 6.541047 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.4495 | total 6.4495 | grad_norm 5.319\n[train_accept] step   12 | ce 6.0208 | total 6.0208 | grad_norm 4.178\n[train_accept] d_ffn_mod: 3,805,440 params, 3,072 tokens in 0.5s (6735 tok/s), peak VRAM 114.8 MB\n[train_accept] loss 8.3296 -> 6.020771503448486 | val ce 5.9067 (ppl 367.49) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\d_ffn_mod\\train\\run_report.json\n"
+        },
+        {
+          "label": "checkpoint save + same-architecture resume (|delta| ~ 0)",
+          "ok": true,
+          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\d_ffn_mod\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 6.541046619415283, 'probe_after_load': 6.541046619415283, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 6.541046619415283, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 6.676091194152832, 'last_loss_after_resume': 6.020771503448486}"
+        },
+        {
+          "label": "training loss is finite / no non-finite steps",
+          "ok": true,
+          "evidence": "{'loss_decreased': True, 'no_nonfinite': True, 'resume_continuous': True}"
+        },
+        {
+          "label": "real-corpus training used the TinyStories slice",
+          "ok": true,
+          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.012064000009559095, 'train_windows': 7528}"
+        },
+        {
+          "label": "rename touched every node id",
+          "ok": true,
+          "evidence": "{'': 4, 'block_1': 6}"
+        },
+        {
+          "label": "renamed export has no diagnostics",
+          "ok": true,
+          "evidence": "[]"
+        },
+        {
+          "label": "renamed ledger == original ledger",
+          "ok": true,
+          "evidence": "{'original': (76825600, 44057600, 27278336), 'renamed': (76825600, 44057600, 27278336)}"
+        },
+        {
+          "label": "renaming changes the blueprint fingerprint",
+          "ok": true,
+          "evidence": "bdee7107776050fed405a50ecf2368e834cb1fdde7b847c0548fb916005466fe vs 6f39f6ac16236892af75d11d3fbca6016e42bc6277c9bc40c4c4b3ef9fc4c519"
+        },
+        {
+          "label": "renamed proxy real param count identical",
+          "ok": true,
+          "evidence": "{'original': 3805440, 'renamed': 3805440}"
+        },
+        {
+          "label": "renamed full real param count identical",
+          "ok": true,
+          "evidence": "{'original': 76825600, 'renamed': 76825600}"
+        },
+        {
+          "label": "renamed model loads the original weights positionally",
+          "ok": true,
+          "evidence": "loom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\d_ffn_mod\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 3805440,\n  \"tensor_count\": 42,\n  \"parameters_yielded\": 42,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 2756864\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.381067276000977,\n  \"grad_norm\": 8.962248802185059,\n  \"logits_hash\": \"ca2571652c77e39c31e7246336e8881a8493bbfd3bfd5b3283d8e485f79b9cef\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
+        },
+        {
+          "label": "renamed model produces identical loss / grad / logits",
+          "ok": true,
+          "evidence": "{'original': {'loss': 8.381067276000977, 'grad_norm': 8.962248802185059, 'logits_hash': 'ca2571652c77e39c31e7246336e8881a8493bbfd3bfd5b3283d8e485f79b9cef'}, 'renamed': {'loss': 8.381067276000977, 'grad_norm': 8.962248802185059, 'logits_hash': 'ca2571652c77e39c31e7246336e8881a8493bbfd3bfd5b3283d8e485f79b9cef'}}"
+        },
+        {
+          "label": "illegal[missing_port]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port"
+        },
+        {
+          "label": "illegal[missing_port]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port"
+        },
+        {
+          "label": "illegal[missing_port]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        },
+        {
+          "label": "illegal[cycle]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Cycle detected in graph"
+        },
+        {
+          "label": "illegal[cycle]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Cycle detected in graph"
+        },
+        {
+          "label": "illegal[cycle]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        },
+        {
+          "label": "illegal[add_one_input]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port"
+        },
+        {
+          "label": "illegal[add_one_input]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port"
+        },
+        {
+          "label": "illegal[add_one_input]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        }
+      ],
+      "numbers": {
+        "full_static_total": 76825600,
+        "full_static_body": 44057600,
+        "full_active_body": 27278336,
+        "full_embed_head": 32768000,
+        "proxy_static_total": 3805440,
+        "proxy_static_body": 2756864,
+        "proxy_active_body": 1707776,
+        "depth": 4,
+        "proxy_depth": 4,
+        "blueprint_hash": "6f39f6ac16236892af75d11d3fbca6016e42bc6277c9bc40c4c4b3ef9fc4c519",
+        "export_bytes": {
+          "full_model_py": 49962,
+          "proxy_model_py": 49949
+        },
+        "full_real_total": 76825600,
+        "proxy_real_total": 3805440,
+        "full_by_role": {
+          "embedding": 32768000,
+          "head": 0,
+          "extra_head": 0,
+          "body": 44057600
+        },
+        "proxy_by_role": {
+          "embedding": 1048576,
+          "head": 0,
+          "extra_head": 0,
+          "body": 2756864
+        },
+        "dry_run": {
+          "full": {
+            "ok": true,
+            "seconds": 2.462,
+            "rc": 0,
+            "output": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
+          },
+          "proxy": {
+            "ok": true,
+            "seconds": 2.448,
+            "rc": 0,
+            "output": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
+          }
+        },
+        "probe_forward": {
+          "loss": 8.381067276000977,
+          "grad_norm": 8.962248802185059,
+          "logits_hash": "ca2571652c77e39c31e7246336e8881a8493bbfd3bfd5b3283d8e485f79b9cef",
+          "seconds": 1.576
+        },
+        "train": {
+          "val_ce": 5.906684027777778,
+          "val_ppl": 367.4855608870603,
+          "loss_first": 8.329612731933594,
+          "loss_last": 6.020771503448486,
+          "tokens_per_sec": 6734.675489879939,
+          "peak_vram_mb": 114.82177734375,
+          "resume_delta": 0.0,
+          "resume_bit_identical": true,
+          "eval_tokens": 504,
+          "corpus_sha256": "e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3",
+          "corpus_documents": 2255,
+          "python": "3.12.14",
+          "torch": "2.14.1+cu126",
+          "device": "NVIDIA GeForce RTX 4070",
+          "dtype": "bfloat16"
+        },
+        "rename": {
+          "nodes_renamed": 10,
+          "loss_delta": 0.0,
+          "grad_norm_delta": 0.0,
+          "logits_hash_equal": true,
+          "param_counts_equal": true
+        },
+        "illegal": [
+          {
+            "case": "missing_port",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port",
+            "wrote_bundle": false
+          },
+          {
+            "case": "cycle",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Cycle detected in graph",
+            "wrote_bundle": false
+          },
+          {
+            "case": "add_one_input",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port",
+            "wrote_bundle": false
+          }
+        ],
+        "fidelity": {
+          "topology": {
+            "status": "PRESERVED",
+            "before": "4 root nodes / 5 edges / 1 subgraphs",
+            "after": "4 root nodes / 5 edges / 1 subgraphs"
+          },
+          "residual": {
+            "status": "PRESERVED",
+            "before": "[2] per block, 0 at root",
+            "after": "[2] per block, 0 at root"
+          },
+          "head_dim": {
+            "status": "PRESERVED",
+            "before": "64",
+            "after": "64"
+          },
+          "gqa": {
+            "status": "PRESERVED",
+            "before": "4:1",
+            "after": "4:1"
+          },
+          "depth": {
+            "status": "PRESERVED",
+            "before": "4",
+            "after": "4"
+          },
+          "vocabulary": {
+            "status": "CHANGED",
+            "before": "32000",
+            "after": "4096"
+          },
+          "binding": {
+            "status": "PRESERVED",
+            "before": "tied: linear_1->tokenembedding_1",
+            "after": "tied: linear_1->tokenembedding_1"
+          }
+        }
+      },
+      "actions": [
+        {
+          "layer": "Callback",
+          "action": "menu item '新建空白模型'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector GlobalConfig n_layers := 16"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): layers = Repeat"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): embed = TokenEmbedding"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): final_norm = RMSNorm"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): lm_head = Linear"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: in:ids -> tokenembedding_1:ids"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: tokenembedding_1:out -> repeat_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: repeat_1:out -> rmsnorm_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: rmsnorm_1:out -> linear_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: linear_1:out -> out:logits"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'subgraph' of repeat_1 := 'block_1'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'share_weights' of repeat_1 := False"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'tie_weights' of linear_1 := True"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'tie_to' of linear_1 := 'tokenembedding_1'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector GlobalConfig n_layers := 4"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'scalable' of repeat_1 := False"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'mod_capacity' of repeat_1 := 0.5"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'mod_scope' of repeat_1 := 'ffn_only'"
+        },
+        {
+          "layer": "Callback",
+          "action": "File->Save callback (save_to_path) -> .loom"
+        },
+        {
+          "layer": "Callback",
+          "action": "File->Open callback (on_loom_selected) -> .loom"
+        },
+        {
+          "layer": "Callback",
+          "action": "press '导出代码' (Export Code / --dry-run)"
+        },
+        {
+          "layer": "Callback",
+          "action": "Export Code button (export_blueprint + --dry-run)"
+        }
+      ],
+      "errors": [],
+      "started": "2026-12-13T07:57:59+00:00",
+      "duration_s": 101.3,
+      "checks_total": 42,
+      "checks_passed": 42
+    },
+    {
+      "key": "e_photon",
+      "title": "E - PHOTON + selective loop + MoD",
+      "verdict": "PASS",
+      "checks": [
+        {
+          "label": "no error diagnostics after building",
+          "ok": true,
+          "evidence": "[]"
+        },
+        {
+          "label": "Repeat node(s) present",
+          "ok": true,
+          "evidence": "[('tokenembedding_1', 'TokenEmbedding'), ('chunk_1', 'Chunk'), ('repeat_1', 'Repeat'), ('chunk_2', 'Chunk'), ('repeat_2', 'Repeat'), ('repeat_3', 'Repeat'), ('unchunk_1', 'Unchunk'), ('add_1', 'Add'), ('unchunk_2', 'Unchunk'), ('rmsnorm_1', 'RMSNorm'), ('add_2', 'Add'), ('rmsnorm_2', 'RMSNorm'), ('linear_1', 'Linear')]"
+        },
+        {
+          "label": "share_weights as intended",
+          "ok": true,
+          "evidence": "[('repeat_1', False), ('repeat_2', False), ('repeat_3', False)]"
+        },
+        {
+          "label": "FFN-only MoD configured through the inspector",
+          "ok": true,
+          "evidence": "[('repeat_1', 0.5, 'ffn_only'), ('repeat_2', 1.0, 'block'), ('repeat_3', 1.0, 'block')]"
+        },
+        {
+          "label": "full ledger measured",
+          "ok": true,
+          "evidence": "107245568"
+        },
+        {
+          "label": "proxy ledger measured",
+          "ok": true,
+          "evidence": "5708800"
+        },
+        {
+          "label": "project saved",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\e_photon\\e_photon.loom"
+        },
+        {
+          "label": "reload restores blueprint_hash",
+          "ok": true,
+          "evidence": "0ddcf37912d8201351fc8c6d821ed9d7fa407709cbcc396b0582313b8eff3997 vs 0ddcf37912d8201351fc8c6d821ed9d7fa407709cbcc396b0582313b8eff3997"
+        },
+        {
+          "label": "reload restores the full ledger",
+          "ok": true,
+          "evidence": "{'before': {'full_total': 107245568, 'full_body': 74477568, 'full_active_body': 66087936, 'full_embed_head': 32768000, 'full_flops_per_token': 166483072}, 'after': {'full_total': 107245568, 'full_body': 74477568, 'full_active_body': 66087936, 'full_embed_head': 32768000, 'full_flops_per_token': 166483072}}"
+        },
+        {
+          "label": "reload restores the proxy ledger",
+          "ok": true,
+          "evidence": "{'before': {'proxy_total': 5708800, 'proxy_body': 4660224, 'proxy_active_body': 4135680, 'proxy_depth': 6}, 'after': {'proxy_total': 5708800, 'proxy_body': 4660224, 'proxy_active_body': 4135680, 'proxy_depth': 6}}"
+        },
+        {
+          "label": "GUI export + dry-run reported OK",
+          "ok": true,
+          "evidence": "[导出] DRY-RUN OK: logits shape=(2, 16, 32000)\n目录: C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\e_photon\\export"
+        },
+        {
+          "label": "full export exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\e_photon\\export\\full_model\\model.py"
+        },
+        {
+          "label": "proxy export exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\e_photon\\export\\wind_tunnel\\model_proxy.py"
+        },
+        {
+          "label": "architecture.json exists",
+          "ok": true,
+          "evidence": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\e_photon\\export\\architecture.json"
+        },
+        {
+          "label": "static full params == real deduplicated PyTorch params",
+          "ok": true,
+          "evidence": "{'static': 107245568, 'real': 107245568, 'probe': 'ss\\\\\\\\llm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\e_photon\\\\\\\\export\\\\\\\\full_model\\\\\\\\model.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 107245568,\\n  \"tensor_count\": 69,\\n  \"parameters_yielded\": 69,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 32768000,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 74477568\\n  },\\n  \"vocabulary\": 32000,\\n  \"ok\": true\\n}\\n'}"
+        },
+        {
+          "label": "static proxy params == real deduplicated PyTorch params",
+          "ok": true,
+          "evidence": "{'static': 5708800, 'real': 5708800, 'probe': '\\\\\\\\llm\\\\\\\\archloom-src\\\\\\\\wt\\\\\\\\rc2-accept\\\\\\\\build\\\\\\\\rc2_acceptance\\\\\\\\e_photon\\\\\\\\export\\\\\\\\wind_tunnel\\\\\\\\model_proxy.py\",\\n  \"python\": \"3.12.14\",\\n  \"torch\": \"2.14.1+cu126\",\\n  \"total_params\": 5708800,\\n  \"tensor_count\": 69,\\n  \"parameters_yielded\": 69,\\n  \"shared_parameters\": 0,\\n  \"by_role\": {\\n    \"embedding\": 1048576,\\n    \"head\": 0,\\n    \"extra_head\": 0,\\n    \"body\": 4660224\\n  },\\n  \"vocabulary\": 4096,\\n  \"ok\": true\\n}\\n'}"
+        },
+        {
+          "label": "full model parameter count matches ledger body+embed+head",
+          "ok": true,
+          "evidence": "{'real': 107245568, 'body': 74477568, 'embed_head': 32768000}"
+        },
+        {
+          "label": "full: independent `--dry-run` (PYTHONPATH cleared)",
+          "ok": true,
+          "evidence": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
+        },
+        {
+          "label": "proxy: independent `--dry-run` (PYTHONPATH cleared)",
+          "ok": true,
+          "evidence": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
+        },
+        {
+          "label": "independent proxy forward+backward (clean subprocess)",
+          "ok": true,
+          "evidence": "\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"total_params\": 5708800,\n  \"tensor_count\": 69,\n  \"parameters_yielded\": 69,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 4660224\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.431023597717285,\n  \"grad_norm\": 4.930959701538086,\n  \"logits_hash\": \"3adc0c32ae243c46f0d0c16ae07d485b2cfce7957cf46a84e597ebefb0dcc840\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"state_saved\": \"C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\e_photon\\\\proxy_state.pt\",\n  \"ok\": true\n}\n"
+        },
+        {
+          "label": "forward loss is finite",
+          "ok": true,
+          "evidence": "8.431023597717285"
+        },
+        {
+          "label": "real-corpus training completed",
+          "ok": true,
+          "evidence": "7701805d07b65626c9061de3af12df82\n[train_accept] e_photon | bundle 5,708,800 params (body 4,660,224) | vocab 4096 | dtype bf16 autocast (native bf16 on this device) | corpus tinystories_2mb.txt 1,999,545 B / 2,255 docs / 1,966,514 tokens\n[train_accept] export 0.0s | tokenise 0.0s | train windows 7,528 | val batches 2\n[train_accept] step    3 | ce 8.0778 | total 8.1482 | grad_norm 3.240\n[train_accept] step    6 | ce 7.5120 | total 7.5745 | grad_norm 4.176\n[train_accept] checkpoint saved at step 6 -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\e_photon\\train\\ckpt.pt (68.6 MB), boundary probe loss 7.345415\n[train_accept] resumed: probe 7.345415 -> 7.345415 (|delta| 0.000e+00)\n[train_accept] step    9 | ce 6.8543 | total 6.9019 | grad_norm 4.238\n[train_accept] step   12 | ce 6.2595 | total 6.2936 | grad_norm 4.052\n[train_accept] e_photon: 5,708,800 params, 3,072 tokens in 0.7s (4657 tok/s), peak VRAM 161.0 MB\n[train_accept] loss 8.4825 -> 6.293636322021484 | val ce 6.1301 (ppl 459.50) | nonfinite 0 | report -> C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\rc2-accept\\build\\rc2_acceptance\\e_photon\\train\\run_report.json\n"
+        },
+        {
+          "label": "checkpoint save + same-architecture resume (|delta| ~ 0)",
+          "ok": true,
+          "evidence": "{'requested_at': 6, 'checkpoint': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\e_photon\\\\train\\\\ckpt.pt', 'step': 6, 'optimizer_state_restored': True, 'probe_before_save': 7.345415115356445, 'probe_after_load': 7.345415115356445, 'probe_abs_delta': 0.0, 'probe_bit_identical': True, 'first_loss_after_resume': 7.345415115356445, 'first_loss_vs_probe_delta': 0.0, 'last_loss_before_resume': 7.574452877044678, 'last_loss_after_resume': 6.293636322021484}"
+        },
+        {
+          "label": "training loss is finite / no non-finite steps",
+          "ok": true,
+          "evidence": "{'loss_decreased': True, 'no_nonfinite': True, 'resume_continuous': True}"
+        },
+        {
+          "label": "real-corpus training used the TinyStories slice",
+          "ok": true,
+          "evidence": "{'path': 'C:\\\\Users\\\\Zian Xu\\\\Documents\\\\deepseek-harness\\\\llm\\\\archloom-src\\\\wt\\\\rc2-accept\\\\build\\\\corpus\\\\tinystories_2mb.txt', 'sha256': 'e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3', 'bytes': 1999545, 'documents': 2255, 'tokens': 1966514, 'train_tokens': 1927346, 'val_tokens': 39168, 'tokenizer': 'utf-8 byte level, eos=256', 'tokenise_seconds': 0.015615100041031837, 'train_windows': 7528}"
+        },
+        {
+          "label": "rename touched every node id",
+          "ok": true,
+          "evidence": "{'': 13, 'block_1': 6, 'block_2': 6, 'block_3': 6}"
+        },
+        {
+          "label": "renamed export has no diagnostics",
+          "ok": true,
+          "evidence": "[]"
+        },
+        {
+          "label": "renamed ledger == original ledger",
+          "ok": true,
+          "evidence": "{'original': (107245568, 74477568, 66087936), 'renamed': (107245568, 74477568, 66087936)}"
+        },
+        {
+          "label": "renaming changes the blueprint fingerprint",
+          "ok": true,
+          "evidence": "af2b5f2b36402a4a1b81eee0c0b1ecf6a1bebec403d1e638cc678e3909d688e0 vs 0ddcf37912d8201351fc8c6d821ed9d7fa407709cbcc396b0582313b8eff3997"
+        },
+        {
+          "label": "renamed proxy real param count identical",
+          "ok": true,
+          "evidence": "{'original': 5708800, 'renamed': 5708800}"
+        },
+        {
+          "label": "renamed full real param count identical",
+          "ok": true,
+          "evidence": "{'original': 107245568, 'renamed': 107245568}"
+        },
+        {
+          "label": "renamed model loads the original weights positionally",
+          "ok": true,
+          "evidence": "hloom-src\\\\wt\\\\rc2-accept\\\\build\\\\rc2_acceptance\\\\e_photon\\\\renamed\\\\wind_tunnel\\\\model_proxy.py\",\n  \"python\": \"3.12.14\",\n  \"torch\": \"2.14.1+cu126\",\n  \"device\": \"cpu\",\n  \"dtype\": \"fp32\",\n  \"state_load\": \"by-position\",\n  \"total_params\": 5708800,\n  \"tensor_count\": 69,\n  \"parameters_yielded\": 69,\n  \"shared_parameters\": 0,\n  \"by_role\": {\n    \"embedding\": 1048576,\n    \"head\": 0,\n    \"extra_head\": 0,\n    \"body\": 4660224\n  },\n  \"vocabulary\": 4096,\n  \"loss\": 8.431023597717285,\n  \"grad_norm\": 4.930959701538086,\n  \"logits_hash\": \"3adc0c32ae243c46f0d0c16ae07d485b2cfce7957cf46a84e597ebefb0dcc840\",\n  \"logits_shape\": [\n    2,\n    32,\n    4096\n  ],\n  \"batch\": 2,\n  \"seq\": 32,\n  \"seed\": 1234,\n  \"ok\": true\n}\n"
+        },
+        {
+          "label": "renamed model produces identical loss / grad / logits",
+          "ok": true,
+          "evidence": "{'original': {'loss': 8.431023597717285, 'grad_norm': 4.930959701538086, 'logits_hash': '3adc0c32ae243c46f0d0c16ae07d485b2cfce7957cf46a84e597ebefb0dcc840'}, 'renamed': {'loss': 8.431023597717285, 'grad_norm': 4.930959701538086, 'logits_hash': '3adc0c32ae243c46f0d0c16ae07d485b2cfce7957cf46a84e597ebefb0dcc840'}}"
+        },
+        {
+          "label": "illegal[missing_port]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port"
+        },
+        {
+          "label": "illegal[missing_port]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port"
+        },
+        {
+          "label": "illegal[missing_port]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        },
+        {
+          "label": "illegal[cycle]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Cycle detected in graph"
+        },
+        {
+          "label": "illegal[cycle]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Cycle detected in graph"
+        },
+        {
+          "label": "illegal[cycle]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        },
+        {
+          "label": "illegal[add_one_input]: export refused (ValueError)",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port"
+        },
+        {
+          "label": "illegal[add_one_input]: diagnostic names the violation",
+          "ok": true,
+          "evidence": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port"
+        },
+        {
+          "label": "illegal[add_one_input]: no bundle written",
+          "ok": true,
+          "evidence": "before=[] after=[]"
+        }
+      ],
+      "numbers": {
+        "full_static_total": 107245568,
+        "full_static_body": 74477568,
+        "full_active_body": 66087936,
+        "full_embed_head": 32768000,
+        "proxy_static_total": 5708800,
+        "proxy_static_body": 4660224,
+        "proxy_active_body": 4135680,
+        "depth": 6,
+        "proxy_depth": 6,
+        "blueprint_hash": "0ddcf37912d8201351fc8c6d821ed9d7fa407709cbcc396b0582313b8eff3997",
+        "export_bytes": {
+          "full_model_py": 57505,
+          "proxy_model_py": 57473
+        },
+        "full_real_total": 107245568,
+        "proxy_real_total": 5708800,
+        "full_by_role": {
+          "embedding": 32768000,
+          "head": 0,
+          "extra_head": 0,
+          "body": 74477568
+        },
+        "proxy_by_role": {
+          "embedding": 1048576,
+          "head": 0,
+          "extra_head": 0,
+          "body": 4660224
+        },
+        "dry_run": {
+          "full": {
+            "ok": true,
+            "seconds": 2.417,
+            "rc": 0,
+            "output": "DRY-RUN OK: logits shape=(2, 16, 32000)\n"
+          },
+          "proxy": {
+            "ok": true,
+            "seconds": 2.43,
+            "rc": 0,
+            "output": "DRY-RUN OK: logits shape=(2, 16, 4096)\n"
+          }
+        },
+        "probe_forward": {
+          "loss": 8.431023597717285,
+          "grad_norm": 4.930959701538086,
+          "logits_hash": "3adc0c32ae243c46f0d0c16ae07d485b2cfce7957cf46a84e597ebefb0dcc840",
+          "seconds": 1.589
+        },
+        "train": {
+          "val_ce": 6.130146329365079,
+          "val_ppl": 459.5033946006494,
+          "loss_first": 8.4824857711792,
+          "loss_last": 6.293636322021484,
+          "tokens_per_sec": 4657.222651548968,
+          "peak_vram_mb": 160.9580078125,
+          "resume_delta": 0.0,
+          "resume_bit_identical": true,
+          "eval_tokens": 504,
+          "corpus_sha256": "e7a2d40d0d1f2f6c25b9b3d6dc5159d6202bbf0f2c62c96276e2ccf8a988a0d3",
+          "corpus_documents": 2255,
+          "python": "3.12.14",
+          "torch": "2.14.1+cu126",
+          "device": "NVIDIA GeForce RTX 4070",
+          "dtype": "bfloat16"
+        },
+        "rename": {
+          "nodes_renamed": 31,
+          "loss_delta": 0.0,
+          "grad_norm_delta": 0.0,
+          "logits_hash_equal": true,
+          "param_counts_equal": true
+        },
+        "illegal": [
+          {
+            "case": "missing_port",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Edge 'e2' targets unknown input port 'head:zzz' (valid: x)\n- Node 'head' (Linear) has no connection into its 'x' input port",
+            "wrote_bundle": false
+          },
+          {
+            "case": "cycle",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Cycle detected in graph",
+            "wrote_bundle": false
+          },
+          {
+            "case": "add_one_input",
+            "raised": true,
+            "message": "Cannot export an invalid blueprint:\n- Node 'add_1' (Add) has no connection into its 'b' input port",
+            "wrote_bundle": false
+          }
+        ],
+        "fidelity": {
+          "topology": {
+            "status": "PRESERVED",
+            "before": "13 root nodes / 16 edges / 3 subgraphs",
+            "after": "13 root nodes / 16 edges / 3 subgraphs"
+          },
+          "residual": {
+            "status": "PRESERVED",
+            "before": "[2] per block, 2 at root",
+            "after": "[2] per block, 2 at root"
+          },
+          "head_dim": {
+            "status": "PRESERVED",
+            "before": "64",
+            "after": "64"
+          },
+          "gqa": {
+            "status": "PRESERVED",
+            "before": "4:1",
+            "after": "4:1"
+          },
+          "depth": {
+            "status": "PRESERVED",
+            "before": "6",
+            "after": "6"
+          },
+          "vocabulary": {
+            "status": "CHANGED",
+            "before": "32000",
+            "after": "4096"
+          },
+          "binding": {
+            "status": "PRESERVED",
+            "before": "tied: linear_1->tokenembedding_1",
+            "after": "tied: linear_1->tokenembedding_1"
+          }
+        }
+      },
+      "actions": [
+        {
+          "layer": "Callback",
+          "action": "menu item '新建空白模型'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector GlobalConfig n_layers := 2"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): embed = TokenEmbedding"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): chunk1 = Chunk"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): enc1 = Repeat"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): chunk2 = Chunk"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): enc2 = Repeat"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): local_dec = Repeat"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): unchunk2 = Unchunk"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): lat1_fuse = Add"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): unchunk1 = Unchunk"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): unchunk1_norm = RMSNorm"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): tok_fuse = Add"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): final_norm = RMSNorm"
+        },
+        {
+          "layer": "Callback",
+          "action": "add-node callback (menu/Tab palette): lm_head = Linear"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: in:ids -> tokenembedding_1:ids"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: tokenembedding_1:out -> chunk_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: chunk_1:out -> repeat_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: repeat_1:out -> chunk_2:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: chunk_2:out -> repeat_2:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: repeat_2:out -> unchunk_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: repeat_1:out -> add_1:a"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: unchunk_1:out -> add_1:b"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: add_1:out -> unchunk_2:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: unchunk_2:out -> rmsnorm_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: tokenembedding_1:out -> add_2:a"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: rmsnorm_1:out -> add_2:b"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: add_2:out -> repeat_3:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: repeat_3:out -> rmsnorm_2:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: rmsnorm_2:out -> linear_1:x"
+        },
+        {
+          "layer": "Callback",
+          "action": "node-editor link callback: linear_1:out -> out:logits"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'subgraph' of repeat_1 := 'block_1'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'share_weights' of repeat_1 := False"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'scalable' of repeat_1 := False"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'subgraph' of repeat_2 := 'block_1'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'share_weights' of repeat_2 := False"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'scalable' of repeat_2 := False"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'subgraph' of repeat_3 := 'block_2'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'times' of repeat_3 := '2'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'scalable' of repeat_3 := False"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'mod_capacity' of repeat_1 := 0.5"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'mod_scope' of repeat_1 := 'ffn_only'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'tie_weights' of linear_1 := True"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'tie_to' of linear_1 := 'tokenembedding_1'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'intra_chunk_ar' of unchunk_2 := True"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'intra_chunk_ar' of unchunk_1 := True"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'source_chunk' of unchunk_1 := 'chunk_2'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'source_chunk' of unchunk_2 := 'chunk_1'"
+        },
+        {
+          "layer": "Callback",
+          "action": "press '总览视图' (back to L0 Overview)"
+        },
+        {
+          "layer": "Callback",
+          "action": "diagram click router at (701,210) -> L0:repeat:repeat_1"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector weight-binding mode of norm1 := 'unique'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector weight-binding mode of attn := 'unique'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector weight-binding mode of norm2 := 'unique'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector weight-binding mode of ffn := 'repeat_shared'"
+        },
+        {
+          "layer": "State API",
+          "action": "state.dive_up() x1 -> L0 overview"
+        },
+        {
+          "layer": "State API",
+          "action": "state.dive_into(L1, block_2) - local decoder is the second subgraph"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'mask_type' of attn := 'sliding_window'"
+        },
+        {
+          "layer": "Callback",
+          "action": "inspector widget 'window_size' of attn := 64"
+        },
+        {
+          "layer": "Callback",
+          "action": "File->Save callback (save_to_path) -> .loom"
+        },
+        {
+          "layer": "Callback",
+          "action": "File->Open callback (on_loom_selected) -> .loom"
+        },
+        {
+          "layer": "Callback",
+          "action": "press '导出代码' (Export Code / --dry-run)"
+        },
+        {
+          "layer": "Callback",
+          "action": "Export Code button (export_blueprint + --dry-run)"
+        }
+      ],
+      "errors": [],
+      "started": "2026-12-13T07:58:23+00:00",
+      "duration_s": 127.0,
+      "checks_total": 42,
+      "checks_passed": 42
+    }
+  ],
+  "gqa": {
+    "what": "GQA proxy fidelity",
+    "checks": [
+      {
+        "label": "llama: GQA row PRESERVED (4:1 -> 4:1)",
+        "ok": true,
+        "evidence": "{'status': 'PRESERVED', 'before': '4:1', 'after': '4:1'}"
+      },
+      {
+        "label": "llama: head dim still PRESERVED",
+        "ok": true,
+        "evidence": "{'status': 'PRESERVED', 'before': '64', 'after': '64'}"
+      },
+      {
+        "label": "llama: vocabulary downscale is documented as CHANGED",
+        "ok": true,
+        "evidence": "{'status': 'CHANGED', 'before': '32000', 'after': '4096'}"
+      },
+      {
+        "label": "photon: GQA row PRESERVED (4:1 -> 4:1)",
+        "ok": true,
+        "evidence": "{'status': 'PRESERVED', 'before': '4:1', 'after': '4:1'}"
+      },
+      {
+        "label": "photon: head dim still PRESERVED",
+        "ok": true,
+        "evidence": "{'status': 'PRESERVED', 'before': '64', 'after': '64'}"
+      },
+      {
+        "label": "photon: vocabulary downscale is documented as CHANGED",
+        "ok": true,
+        "evidence": "{'status': 'CHANGED', 'before': '32000', 'after': '4096'}"
+      },
+      {
+        "label": "impossible GQA ratio is refused with a diagnostic",
+        "ok": true,
+        "evidence": "Cannot preserve GQA grouping 3:1 (from n_heads=6, n_kv_heads=2) with proxy n_heads=4: no integer KV-head count gives that ratio (nearest options: 4:1, 4:2). Set proxy_scale.n_heads to a multiple of 3, or change the original n_heads/n_kv_heads. Refusing instead of silently changing the architecture."
+      },
+      {
+        "label": "refusal names the ratio and the proxy head count",
+        "ok": true,
+        "evidence": "Cannot preserve GQA grouping 3:1 (from n_heads=6, n_kv_heads=2) with proxy n_heads=4: no integer KV-head count gives that ratio (nearest options: 4:1, 4:2). Set proxy_scale.n_heads to a multiple of 3, or change the original n_heads/n_kv_heads. Refusing instead of silently changing the architecture."
+      },
+      {
+        "label": "GUI recompute survives the refusal",
+        "ok": true,
+        "evidence": "inf_proxy=None"
+      },
+      {
+        "label": "GUI log carries the refusal reason",
+        "ok": true,
+        "evidence": "Cannot preserve GQA grouping 3:1 (from n_heads=6, n_kv_heads=2) with proxy n_heads=4: no integer KV-head count gives that ratio (nearest options: 4:1, 4:2). Set proxy_scale.n_heads to a multiple of 3, or change the original n_heads/n_kv_heads. Refusing instead of silently changing the architecture."
+      },
+      {
+        "label": "wind tunnel refuses with the same reason",
+        "ok": true,
+        "evidence": "无法运行风洞：Cannot preserve GQA grouping 3:1 (from n_heads=6, n_kv_heads=2) with proxy n_heads=4: no integer KV-head count gives that ratio (nearest options: 4:1, 4:2). Set proxy_scale.n_heads to a multiple of 3, or change the original n_heads/n_kv_heads. Refusing instead of silently changing the architecture."
+      }
+    ],
+    "verdict": "PASS",
+    "llama_rows": {
+      "topology": {
+        "status": "PRESERVED",
+        "before": "5 root nodes / 6 edges / 1 subgraphs",
+        "after": "5 root nodes / 6 edges / 1 subgraphs"
+      },
+      "residual": {
+        "status": "PRESERVED",
+        "before": "[2] per block, 0 at root",
+        "after": "[2] per block, 0 at root"
+      },
+      "head_dim": {
+        "status": "PRESERVED",
+        "before": "64",
+        "after": "64"
+      },
+      "gqa": {
+        "status": "PRESERVED",
+        "before": "4:1",
+        "after": "4:1"
+      },
+      "depth": {
+        "status": "CHANGED",
+        "before": "16",
+        "after": "4"
+      },
+      "vocabulary": {
+        "status": "CHANGED",
+        "before": "32000",
+        "after": "4096"
+      },
+      "binding": {
+        "status": "PRESERVED",
+        "before": "tied: lm_head->embed, mtp->embed",
+        "after": "tied: lm_head->embed, mtp->embed"
+      }
+    },
+    "photon_rows": {
+      "topology": {
+        "status": "PRESERVED",
+        "before": "13 root nodes / 16 edges / 2 subgraphs",
+        "after": "13 root nodes / 16 edges / 2 subgraphs"
+      },
+      "residual": {
+        "status": "PRESERVED",
+        "before": "[2] per block, 2 at root",
+        "after": "[2] per block, 2 at root"
+      },
+      "head_dim": {
+        "status": "PRESERVED",
+        "before": "64",
+        "after": "64"
+      },
+      "gqa": {
+        "status": "PRESERVED",
+        "before": "4:1",
+        "after": "4:1"
+      },
+      "depth": {
+        "status": "CHANGED",
+        "before": "34",
+        "after": "10"
+      },
+      "vocabulary": {
+        "status": "CHANGED",
+        "before": "32000",
+        "after": "4096"
+      },
+      "binding": {
+        "status": "PRESERVED",
+        "before": "tied: lm_head->embed",
+        "after": "tied: lm_head->embed"
+      }
+    },
+    "impossible_ratio": {
+      "refused": true,
+      "message": "Cannot preserve GQA grouping 3:1 (from n_heads=6, n_kv_heads=2) with proxy n_heads=4: no integer KV-head count gives that ratio (nearest options: 4:1, 4:2). Set proxy_scale.n_heads to a multiple of 3, or change the original n_heads/n_kv_heads. Refusing instead of silently changing the architecture."
+    },
+    "checks_total": 11,
+    "checks_passed": 11
+  },
+  "duration_s": 127.1
+}

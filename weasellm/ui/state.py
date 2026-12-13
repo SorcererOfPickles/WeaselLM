@@ -14,7 +14,13 @@ from pathlib import Path
 from typing import Literal
 
 from weasellm.compiler.dag import CompiledDAG, analyze_dag
-from weasellm.compiler.proxy_scale import BaselineSpec, build_proxy_blueprint, solve_analytical_baseline
+from weasellm.compiler.proxy_scale import (
+    BaselineSpec,
+    ProxyGQARatioError,
+    build_proxy_blueprint,
+    normalized_proxy_scale,
+    solve_analytical_baseline,
+)
 from weasellm.compiler.resolve import resolve_blueprint
 from weasellm.compiler.shape_infer import InferenceResult, infer_shapes_and_ledger
 from weasellm.compiler.weight_binding import resolve_weight_bindings
@@ -137,8 +143,17 @@ def _execution_depth(blueprint: ArchBlueprint) -> int:
         if node.type != "Repeat":
             continue
         times = node.params.get("times", 1)
-        if isinstance(times, (int, float)) and not isinstance(times, bool):
+        if isinstance(times, bool):
+            continue
+        if isinstance(times, (int, float)):
             depth += int(times)
+        elif isinstance(times, str):
+            # The inspector stores free-text params as strings; a literal "2" is a
+            # real depth of 2, not 0.  ``$vars`` are resolved before this runs.
+            try:
+                depth += int(times.strip())
+            except ValueError:
+                continue
     return depth
 
 
@@ -1398,7 +1413,16 @@ class AppState:
         self.dag_full = analyze_dag(res_full.blueprint)
         self.inf_full = infer_shapes_and_ledger(res_full.blueprint, self.dag_full)
 
-        proxy_bp = build_proxy_blueprint(self.blueprint)
+        # A GQA ratio that cannot be represented by the proxy head count is refused
+        # (never silently regrouped).  The full model stays usable; only the proxy
+        # ledger / baseline are unavailable, and the reason is surfaced verbatim.
+        try:
+            proxy_bp = build_proxy_blueprint(self.blueprint)
+        except ProxyGQARatioError as exc:
+            self.inf_proxy = None
+            self.baseline = None
+            self.last_log = str(exc)
+            return
         dag_proxy = analyze_dag(proxy_bp)
         self.inf_proxy = infer_shapes_and_ledger(proxy_bp, dag_proxy)
         self.baseline = solve_analytical_baseline(
@@ -1452,7 +1476,15 @@ class AppState:
         Tunnel compiles a *scaled proxy*, where those literal widths do not match the
         proxy ``d_model``, so the proxy fails at the first matmul.  Rather than emit a
         confusing crash, the workflow is refused with an actionable message.
+
+        The proxy also refuses to change the model's GQA grouping: if the original
+        ratio cannot be expressed with the configured proxy head count, the run is
+        refused here with the same diagnostic the compiler raises.
         """
+        try:
+            normalized_proxy_scale(self.blueprint)
+        except ProxyGQARatioError as exc:
+            return f"无法运行风洞：{exc}"
         if not self.blueprint.l3_graphs:
             return None
         d_model = int(self.blueprint.global_config.d_model)
@@ -1480,7 +1512,18 @@ class AppState:
         stamp = blueprint_hash(self.blueprint)
         if self._fidelity_cache is not None and self._fidelity_cache[0] == stamp:
             return self._fidelity_cache[1]
-        report = build_proxy_fidelity_report(self.blueprint)
+        try:
+            report = build_proxy_fidelity_report(self.blueprint)
+        except ProxyGQARatioError as exc:
+            report = {
+                "event": "fidelity",
+                "available": False,
+                "generated_by": "weasellm.ui.state",
+                "rows": [],
+                "notices": [str(exc)],
+                "notice": str(exc),
+                "signatures": {},
+            }
         self._fidelity_cache = (stamp, report)
         return report
 

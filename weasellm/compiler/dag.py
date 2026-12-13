@@ -100,6 +100,27 @@ def _check_subgraph_cycles(blueprint: ArchBlueprint, diagnostics: list[LintDiagn
             dfs(sg_id)
 
 
+def _numeric_int(value, default: int = 1) -> int:
+    """Best-effort integer for a param that the inspector may have stored as text.
+
+    The inspector writes free-text params as ``str``; a ``times`` value typed as "2"
+    used to be read as 1 here even though codegen did ``int("2") == 2``.  That made
+    the reported execution depth (and the residual-init scale derived from it) wrong
+    for a hand-built project.  ``$vars`` are resolved before this runs; if one is not
+    resolved, fall back to the default exactly as before.
+    """
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return default
+    return default
+
+
 def _count_residual_layers(
     nodes: list[NodeDef],
     blueprint: ArchBlueprint,
@@ -111,10 +132,8 @@ def _count_residual_layers(
     for node in nodes:
         if node.type == "Repeat":
             sg_id = str(node.params.get("subgraph", ""))
-            times_raw = node.params.get("times", 1)
-            times = int(times_raw) if isinstance(times_raw, (int, float)) and not isinstance(times_raw, bool) else 1
-            inner_layers_raw = node.params.get("inner_layers", 1)
-            inner_layers = int(inner_layers_raw) if isinstance(inner_layers_raw, (int, float)) and not isinstance(inner_layers_raw, bool) else 1
+            times = _numeric_int(node.params.get("times", 1), 1)
+            inner_layers = _numeric_int(node.params.get("inner_layers", 1), 1)
             # For weight-shared loops, physical unique depth is inner_layers (not loop count T)
             phys_count = max(1, inner_layers) if bool(node.params.get("share_weights", False)) else times
             if sg_id in blueprint.subgraphs and sg_id not in visited:
@@ -134,9 +153,103 @@ def _check_port_connections(blueprint: ArchBlueprint, diagnostics: list[LintDiag
 
     Codegen indexes edges by ``node:port`` and would raise a bare KeyError later, so a
     half-wired graph (e.g. a node just dropped on the canvas) must fail as a lint error.
+
+    As of RC2 this also validates the *names* of the ports an edge uses.  An edge into
+    a port that does not exist on the node (``embed:zzz``) used to be accepted by the
+    DAG check, then silently ignored by codegen while the genuine input port was fed
+    by something else -- or crashed with an unhelpful KeyError.  It is now an explicit
+    diagnostic that names the edge, the port, and the valid alternatives.
     """
 
-    def check(nodes: list[NodeDef], edges: list[EdgeDef], outputs: list[str], sg_id: str | None) -> None:
+    def check(
+        nodes: list[NodeDef],
+        edges: list[EdgeDef],
+        inputs: list[str],
+        outputs: list[str],
+        sg_id: str | None,
+    ) -> None:
+        node_map = {n.id: n for n in nodes}
+        for edge in edges:
+            src_node, _, src_port = edge.source.partition(":")
+            dst_node, _, dst_port = edge.target.partition(":")
+            if not src_port or not dst_port:
+                diagnostics.append(
+                    LintDiagnostic(
+                        edge_id=edge.id,
+                        subgraph_id=sg_id,
+                        level="error",
+                        message=(
+                            f"Edge '{edge.id}' is not a 'node:port' endpoint "
+                            f"('{edge.source}' -> '{edge.target}')"
+                        ),
+                    )
+                )
+                continue
+            if src_node == "in":
+                if src_port not in inputs:
+                    diagnostics.append(
+                        LintDiagnostic(
+                            edge_id=edge.id,
+                            subgraph_id=sg_id,
+                            level="error",
+                            message=(
+                                f"Edge '{edge.id}' reads unknown graph input '{src_port}' "
+                                f"(valid: {', '.join(inputs) or 'none'})"
+                            ),
+                        )
+                    )
+            elif src_node in node_map:
+                try:
+                    _, out_ports = resolve_node_ports(node_map[src_node], blueprint.subgraphs)
+                except Exception:  # noqa: BLE001 - a broken node is reported elsewhere
+                    out_ports = ()
+                if src_port not in out_ports:
+                    diagnostics.append(
+                        LintDiagnostic(
+                            edge_id=edge.id,
+                            node_id=src_node,
+                            subgraph_id=sg_id,
+                            level="error",
+                            message=(
+                                f"Edge '{edge.id}' reads unknown output port "
+                                f"'{src_node}:{src_port}' "
+                                f"(valid: {', '.join(out_ports) or 'none'})"
+                            ),
+                        )
+                    )
+            if dst_node == "out":
+                if dst_port not in outputs:
+                    diagnostics.append(
+                        LintDiagnostic(
+                            edge_id=edge.id,
+                            subgraph_id=sg_id,
+                            level="error",
+                            message=(
+                                f"Edge '{edge.id}' writes unknown graph output '{dst_port}' "
+                                f"(valid: {', '.join(outputs) or 'none'})"
+                            ),
+                        )
+                    )
+            elif dst_node in node_map:
+                try:
+                    in_ports, _ = resolve_node_ports(node_map[dst_node], blueprint.subgraphs)
+                except Exception:  # noqa: BLE001
+                    in_ports = ()
+                if dst_port not in in_ports:
+                    diagnostics.append(
+                        LintDiagnostic(
+                            edge_id=edge.id,
+                            node_id=dst_node,
+                            subgraph_id=sg_id,
+                            level="error",
+                            message=(
+                                f"Edge '{edge.id}' targets unknown input port "
+                                f"'{dst_node}:{dst_port}' "
+                                f"(valid: {', '.join(in_ports) or 'none'})"
+                            ),
+                        )
+                    )
+        # Existing completeness check: every declared input and graph output is fed.
         targets = {e.target for e in edges}
         for node in nodes:
             in_ports, _ = resolve_node_ports(node, blueprint.subgraphs)
@@ -163,11 +276,17 @@ def _check_port_connections(blueprint: ArchBlueprint, diagnostics: list[LintDiag
                     )
                 )
 
-    check(blueprint.graph.nodes, blueprint.graph.edges, blueprint.graph.outputs, None)
+    check(
+        blueprint.graph.nodes,
+        blueprint.graph.edges,
+        blueprint.graph.inputs,
+        blueprint.graph.outputs,
+        None,
+    )
     for sg_id, sg in blueprint.subgraphs.items():
-        check(sg.nodes, sg.edges, sg.outputs, sg_id)
+        check(sg.nodes, sg.edges, sg.inputs, sg.outputs, sg_id)
     for l3_id, l3_sg in blueprint.l3_graphs.items():
-        check(l3_sg.nodes, l3_sg.edges, l3_sg.outputs, f"L3:{l3_id}")
+        check(l3_sg.nodes, l3_sg.edges, l3_sg.inputs, l3_sg.outputs, f"L3:{l3_id}")
 
 
 def analyze_dag(blueprint: ArchBlueprint) -> CompiledDAG:
