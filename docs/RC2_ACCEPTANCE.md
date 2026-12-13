@@ -169,7 +169,9 @@ ratio query term 3 does not divide 4, and the nearest integer KV choices 1 or 2 
 the log), `wind_tunnel_blocker()` refuses the run, and export raises. The acceptance
 block verifies all three (11/11 checks). If an architecture needs a ratio that the
 default proxy width cannot express, set `proxy_scale.n_heads` to a multiple of the
-ratio’s query term (e.g. 12 for 3:1).
+ratio’s query term (e.g. 12 for 3:1) in the `.loom`; there is no inspector widget for
+`proxy_scale` yet, so this is currently a JSON edit — a UX gap recorded in
+`KNOWN_LIMITATIONS.md`.
 
 The legacy `scripts/run_training_acceptance.py` llama probe used `n_heads=6, n_kv_heads=2`
 with an original 16/4 model — that silently measured 3:1. It is now `8/2`, which keeps

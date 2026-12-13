@@ -52,7 +52,7 @@ Four categories, used consistently everywhere in the release documents:
 | `Add(mode="gated")` | Raises `NotImplementedError` and emits a lint error rather than approximating. |
 | Changes to `Unchunk` semantics | Preserved as-is, including its deliberate one-chunk shift. |
 | `value_residual` outside a loop | The anchor is threaded only when the block is invoked repeatedly (`share_weights`); otherwise the root forward discards it, so `lam_v` has no effect. Documented as a P2 finding, deliberately not changed in RC1. |
-| Proxy GQA ratios that the proxy head count cannot express | Refused with `ProxyGQARatioError` (e.g. a 3:1 model with proxy `n_heads=4`). Set `proxy_scale.n_heads` to a multiple of the ratio's query term, or change the original head counts; the proxy never silently regroups heads. |
+| Proxy GQA ratios that the proxy head count cannot express | Refused with `ProxyGQARatioError` (e.g. a 3:1 model with proxy `n_heads=4`). Set `proxy_scale.n_heads` to a multiple of the ratio's query term in the `.loom`, or change the original head counts; the proxy never silently regroups heads. There is no inspector widget for `proxy_scale` yet, so this currently means editing the project JSON. |
 | Renaming a node id in the GUI | There is no rename widget; the acceptance harness renames blueprint ids directly and proves the generated numbers are invariant. |
 | Deleting an unused subgraph in the GUI | Adding a `Repeat` always allocates a fresh block subgraph, so a project with three Repeats and two distinct blocks keeps one unused `block_N` (its class is emitted but never instantiated; ledger and real parameter counts are unaffected). No UI action removes it. |
 
