@@ -30,8 +30,23 @@ from model_proxy import WeaselLMModel, Attention, RMSNorm, SwiGLU
 #: Precision names accepted on the command line, in report order.
 DTYPE_CHOICES = ("fp32", "bf16", "fp16")
 #: Parametrisation the analytical Llama baseline is scaled to match.
-COMPARE_MODES = ("body", "total")
-COMPARE_LABELS = {"body": "EQUAL BODY PARAMS", "total": "EQUAL TOTAL PARAMS"}
+COMPARE_MODES = ("body", "total", "flops")
+COMPARE_LABELS = {
+    "body": "EQUAL BODY PARAMS",
+    "total": "EQUAL TOTAL PARAMS",
+    "flops": "EQUAL FLOPs",
+}
+
+#: Equal-FLOPs mode accepts at most this relative residual; a larger residual is a
+#: refused configuration, never a quietly "matched" run.
+FLOPS_MATCH_TOLERANCE = 0.05
+#: Hard cap on the solved baseline depth (an absurd target is refused, not allocated).
+MAX_BASELINE_LAYERS = 4096
+#: Fallback only for older bundles that predate ``flops_basis`` in baseline_spec.json.
+DEFAULT_FLOPS_BASIS = (
+    "ledger flops_per_token (shape_infer); this bundle predates the recorded basis -- "
+    "re-export it to store the exact estimator wording"
+)
 
 
 class NonFiniteError(RuntimeError):
@@ -820,7 +835,7 @@ def run_dry_run(plan: ExecutionPlan, vocab_size: int) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Analytical comparison baseline: equal body params vs. equal total params
+# Analytical comparison baseline: equal body / total params / FLOPs per token
 # ---------------------------------------------------------------------------
 def _llama_layer_body_params(d_model: int, n_heads: int, n_kv_heads: int, ffn_mult: float) -> int:
     head_dim = d_model // max(1, n_heads)
@@ -832,44 +847,118 @@ def _llama_layer_body_params(d_model: int, n_heads: int, n_kv_heads: int, ffn_mu
     return attn_p + ffn_p + norms_p
 
 
-def solve_baseline_spec(target_params: int, mode: str, vocab_size: int) -> dict:
+def _llama_layer_flops(
+    d_model: int, n_heads: int, n_kv_heads: int, ffn_mult: float, seq_len: int
+) -> int:
+    """Per-layer FLOPs exactly as the ledger (``shape_infer``) counts a Llama block.
+
+    Attention: ``2*attn_params + 4*dim*seq_len``; SwiGLU: ``2*ffn_params``; both
+    RMSNorms: ``2*dim`` each.  ``baseline_spec.json`` carries ``max_seq_len`` -- the
+    same context length the ledger uses for the quadratic attention term.
+    """
+    head_dim = d_model // max(1, n_heads)
+    kv_dim = n_kv_heads * head_dim
+    attn_p = 2 * d_model * d_model + 2 * d_model * kv_dim
+    d_ff = int(round(d_model * ffn_mult))
+    ffn_p = 3 * d_model * d_ff
+    attn_flops = int(round(2 * attn_p + 4 * d_model * int(seq_len)))
+    return attn_flops + int(round(2 * ffn_p)) + 4 * d_model
+
+
+def _llama_baseline_totals(
+    d_model: int,
+    n_layers: int,
+    n_heads: int,
+    n_kv_heads: int,
+    ffn_mult: float,
+    vocab_size: int,
+    seq_len: int,
+) -> tuple[int, int, int]:
+    """``(body_params, total_params, flops_per_token)`` of the plain Llama baseline."""
+    per_layer = _llama_layer_body_params(d_model, n_heads, n_kv_heads, ffn_mult)
+    body = n_layers * per_layer + d_model  # + final RMSNorm
+    total = body + vocab_size * d_model  # tied embedding/head counted once
+    flops = (
+        n_layers * _llama_layer_flops(d_model, n_heads, n_kv_heads, ffn_mult, seq_len)
+        + 2 * d_model  # final RMSNorm
+        + 2 * d_model * vocab_size  # tied LM-head matmul (no extra parameters)
+    )
+    return body, total, flops
+
+
+def solve_baseline_spec(target_params: int, mode: str, vocab_size: int, max_seq_len: int = 4096) -> dict:
     """Scale a Llama baseline to *match the proxy on one parametrisation*.
 
     ``mode == "body"`` matches the proxy's body parameters (embedding/head excluded);
-    ``mode == "total"`` matches its total parameters (the tied embedding is included
-    once).  The returned ``match_error`` is the honest relative miss of the integer
-    search, never rounded away.
+    ``mode == "total"`` matches its total parameters (the tied embedding included once);
+    ``mode == "flops"`` matches the proxy ledger's ``flops_per_token`` using the same
+    estimator (matmul MACs x2, RMSNorm terms, quadratic attention at ``max_seq_len``,
+    LM-head matmul, no embedding lookup).  The returned ``match_error`` is the honest
+    relative miss of the integer search, never rounded away.  Equal-FLOPs mode raises
+    instead of returning a baseline whose residual exceeds ``FLOPS_MATCH_TOLERANCE``.
     """
     if mode not in COMPARE_MODES:
         raise ValueError(f"unknown compare mode {mode!r}; choose one of {', '.join(COMPARE_MODES)}")
     ffn_mult = 2.6667
     target = max(1, int(target_params))
+    seq_len = max(1, int(max_seq_len or 4096))
     best: dict | None = None
-    for d_model in range(128, 1025, 64):
+    for d_model in range(128, 1025, 32):
         n_heads = max(1, d_model // 64)
         n_kv_heads = max(1, n_heads // 2)
+        if d_model % n_heads or n_heads % n_kv_heads:
+            continue  # invalid head geometry: never silently round it
         per_layer = _llama_layer_body_params(d_model, n_heads, n_kv_heads, ffn_mult)
-        fixed = d_model + (vocab_size * d_model if mode == "total" else 0)
-        n_layers = max(1, round((target - fixed) / max(1, per_layer)))
-        body_params = n_layers * per_layer + d_model
-        total_params = body_params + vocab_size * d_model
-        matched = body_params if mode == "body" else total_params
-        error = abs(matched - target) / target
-        if best is None or error < best["match_error"]:
-            best = {
-                "vocab_size": int(vocab_size),
-                "d_model": int(d_model),
-                "n_layers": int(n_layers),
-                "n_heads": int(n_heads),
-                "n_kv_heads": int(n_kv_heads),
-                "ffn_mult": float(ffn_mult),
-                "body_params": int(body_params),
-                "total_params": int(total_params),
-                "target_params": int(target),
-                "match_mode": mode,
-                "match_error": float(error),
-            }
-    assert best is not None
+        if mode == "flops":
+            fixed = 2 * d_model + 2 * d_model * vocab_size
+            per_layer_flops = 2 * per_layer + 4 * d_model * seq_len
+            estimate = (target - fixed) / max(1, per_layer_flops)
+            base = int(round(estimate))
+            layer_options = sorted(
+                {max(1, base - 1), max(1, base), min(MAX_BASELINE_LAYERS, base + 1)}
+            )
+        else:
+            fixed = d_model + (vocab_size * d_model if mode == "total" else 0)
+            base = int(round((target - fixed) / max(1, per_layer)))
+            layer_options = [max(1, min(MAX_BASELINE_LAYERS, base))]
+        for n_layers in layer_options:
+            if n_layers < 1 or n_layers > MAX_BASELINE_LAYERS:
+                continue
+            body_params, total_params, flops = _llama_baseline_totals(
+                d_model, n_layers, n_heads, n_kv_heads, ffn_mult, vocab_size, seq_len
+            )
+            matched = flops if mode == "flops" else (body_params if mode == "body" else total_params)
+            error = abs(matched - target) / target
+            if best is None or error < best["match_error"]:
+                best = {
+                    "vocab_size": int(vocab_size),
+                    "d_model": int(d_model),
+                    "n_layers": int(n_layers),
+                    "n_heads": int(n_heads),
+                    "n_kv_heads": int(n_kv_heads),
+                    "ffn_mult": float(ffn_mult),
+                    "body_params": int(body_params),
+                    "total_params": int(total_params),
+                    "flops_per_token": int(flops),
+                    "max_seq_len": int(seq_len),
+                    "target_params": int(target) if mode != "flops" else None,
+                    "target_flops_per_token": int(target) if mode == "flops" else None,
+                    "match_mode": mode,
+                    "match_error": float(error),
+                }
+    if best is None:
+        raise ValueError(
+            f"cannot build any valid Llama baseline for target={target:,} ({mode}); "
+            "refusing instead of silently comparing unequal models"
+        )
+    if mode == "flops" and best["match_error"] > FLOPS_MATCH_TOLERANCE:
+        raise ValueError(
+            f"cannot match {target:,} FLOPs/token with a plain Llama baseline within "
+            f"{FLOPS_MATCH_TOLERANCE:.0%}: closest d_model={best['d_model']} "
+            f"n_layers={best['n_layers']} estimates {best['flops_per_token']:,} "
+            f"({best['match_error'] * 100:.2f}% off); refusing instead of silently "
+            "comparing unequal compute"
+        )
     return best
 
 
@@ -1084,20 +1173,41 @@ def build_fidelity_report(architecture: dict, baseline_spec: dict) -> dict:
             f"Execution depth changed {depth_row['before']} → {depth_row['after']}: the proxy "
             "executes fewer residual stages than the original architecture."
         )
-    return {
+    locks = tuple(str(name) for name in (ps.get("lock") or ()))
+    if locks:
+        rows.append(
+            {
+                "key": "lock",
+                "label": "Locked proxy fields",
+                "status": "LOCKED",
+                "before": "",
+                "after": "",
+                "display": "LOCKED: " + ", ".join(locks),
+            }
+        )
+    report = {
         "event": "fidelity",
         "available": True,
         "generated_by": "wind_tunnel/bench.py",
         "rows": rows,
         "notices": notices,
         "notice": " ".join(notices) if notices else None,
+        "lock": list(locks),
+        "lock_note": None if locks else "LOCKED: none (all proxy fields auto-scaled)",
     }
+    return report
 
 
 def _write_fidelity_report(path: Path, report: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    changed = [row["key"] for row in report["rows"] if row["status"] != "PRESERVED"]
+    # The lock row is metadata, not a fidelity change: keep the console summary about
+    # preserved/changed axes only.
+    changed = [
+        row["key"]
+        for row in report["rows"]
+        if row["status"] != "PRESERVED" and row["key"] != "lock"
+    ]
     print(
         f"[wind tunnel] fidelity report: {len(report['rows'])} rows, "
         f"{len(changed)} changed ({', '.join(changed) or 'none'}) -> {path}"
@@ -1116,6 +1226,8 @@ def _run(args: argparse.Namespace) -> None:
     if not baseline_spec_path.exists():
         baseline_spec_path = Path("baseline_spec.json")
     baseline_spec = _load_json(baseline_spec_path)
+    flops_basis = baseline_spec.get("flops_basis") or DEFAULT_FLOPS_BASIS
+    baseline_max_seq_len = int(baseline_spec.get("max_seq_len") or 4096)
     architecture_path = Path(__file__).resolve().parent.parent / "architecture.json"
     architecture = _load_json(architecture_path) if architecture_path.exists() else None
     if args.fidelity_report is not None:
@@ -1180,14 +1292,36 @@ def _run(args: argparse.Namespace) -> None:
     proxy_body = _count_body_params(WeaselLMModel())
     proxy_total = _count_total_params(WeaselLMModel())
     proxy_counts = {"body": proxy_body, "total": proxy_total}
-    target_params = proxy_counts[args.compare_mode]
-    solved_spec = solve_baseline_spec(target_params, args.compare_mode, vocab_size)
-    print(
-        f"[wind tunnel] baseline target ({args.compare_mode} params)={target_params:,} -> "
-        f"d_model={solved_spec['d_model']} n_layers={solved_spec['n_layers']} "
-        f"body={solved_spec['body_params']:,} total={solved_spec['total_params']:,} "
-        f"match_error={solved_spec['match_error'] * 100:.2f}%"
-    )
+    proxy_flops = baseline_spec.get("proxy_flops_per_token")
+    if args.compare_mode == "flops":
+        if not proxy_flops:
+            raise RuntimeError(
+                "--compare-mode flops needs proxy_flops_per_token in baseline_spec.json; "
+                "re-export the bundle with this version of WeaselLM"
+            )
+        target_params = None
+        solved_spec = solve_baseline_spec(
+            int(proxy_flops), "flops", vocab_size, baseline_max_seq_len
+        )
+        print(
+            "[wind tunnel] baseline target (flops/token)="
+            f"{int(proxy_flops):,} -> d_model={solved_spec['d_model']} "
+            f"n_layers={solved_spec['n_layers']} "
+            f"flops={solved_spec['flops_per_token']:,} "
+            f"match_error={solved_spec['match_error'] * 100:.2f}%"
+        )
+        print(f"[wind tunnel] flops basis: {flops_basis}")
+    else:
+        target_params = proxy_counts[args.compare_mode]
+        solved_spec = solve_baseline_spec(
+            target_params, args.compare_mode, vocab_size, baseline_max_seq_len
+        )
+        print(
+            f"[wind tunnel] baseline target ({args.compare_mode} params)={target_params:,} -> "
+            f"d_model={solved_spec['d_model']} n_layers={solved_spec['n_layers']} "
+            f"body={solved_spec['body_params']:,} total={solved_spec['total_params']:,} "
+            f"match_error={solved_spec['match_error'] * 100:.2f}%"
+        )
 
     for seed in seeds:
         train_batches, val_batches = _build_batches(
@@ -1248,12 +1382,41 @@ def _run(args: argparse.Namespace) -> None:
     # Machine-readable summary for the studio's Wind Tunnel results panel.
     if args.log_jsonl is not None:
         proxy_flops = baseline_spec.get("proxy_flops_per_token")
-        baseline_flops = baseline_spec.get("flops_per_token")
+        baseline_flops = int(solved_spec["flops_per_token"])
+        flops_error = (
+            abs(baseline_flops - int(proxy_flops)) / int(proxy_flops)
+            if proxy_flops else None
+        )
+        flops_match = {
+            "basis": "flops",
+            "target": int(proxy_flops) if proxy_flops else None,
+            "actual": baseline_flops,
+            "kind": "estimated",
+            "error": flops_error,
+            "error_pct": (flops_error * 100.0) if flops_error is not None else None,
+        }
+        param_match = None
+        if args.compare_mode != "flops":
+            param_match = {
+                "basis": args.compare_mode,
+                "target": int(target_params),
+                "actual": int(
+                    solved_spec["body_params"]
+                    if args.compare_mode == "body"
+                    else solved_spec["total_params"]
+                ),
+                "kind": "estimated",
+                "error_pct": float(solved_spec["match_error"] * 100.0),
+            }
         summary = {
             "event": "summary",
             "mode": "synthetic" if args.synthetic else "real_corpus",
             "compare_mode": args.compare_mode,
             "compare_label": COMPARE_LABELS[args.compare_mode],
+            "match_mode": args.compare_mode,
+            "match_error": float(solved_spec["match_error"]),
+            "flops_basis": flops_basis,
+            "flops_match": flops_match,
             "equal_tokens": bool(args.equal_tokens),
             "seeds": seeds,
             "device": str(plan.device),
@@ -1286,19 +1449,10 @@ def _run(args: argparse.Namespace) -> None:
                     "body_params_kind": "exact",
                     "total_params": int(solved_spec["total_params"]),
                     "total_params_kind": "exact",
-                    "flops_per_token": int(baseline_flops) if baseline_flops else None,
-                    "flops_per_token_kind": "estimated" if baseline_flops else "unknown",
-                    "param_match": {
-                        "basis": args.compare_mode,
-                        "target": int(target_params),
-                        "actual": int(
-                            solved_spec["body_params"]
-                            if args.compare_mode == "body"
-                            else solved_spec["total_params"]
-                        ),
-                        "kind": "estimated",
-                        "error_pct": float(solved_spec["match_error"] * 100.0),
-                    },
+                    "flops_per_token": int(baseline_flops),
+                    "flops_per_token_kind": "estimated",
+                    "flops_match": flops_match,
+                    "param_match": param_match,
                     "val_loss": statistics.mean([r["val_loss"] for r in base_runs]),
                     "val_loss_kind": "exact",
                     "val_ppl": statistics.mean([r["val_ppl"] for r in base_runs]),
@@ -1323,7 +1477,15 @@ def _run(args: argparse.Namespace) -> None:
             return "n/a"
         return f"{max([(r['peak_vram_mb'] or 0.0) for r in runs]):.1f}"
 
-    print(f"\nComparison mode: {COMPARE_LABELS[args.compare_mode]} (target={target_params:,} {args.compare_mode} params)")
+    if args.compare_mode == "flops":
+        print(
+            f"\nComparison mode: {COMPARE_LABELS[args.compare_mode]} "
+            f"(target={int(baseline_spec.get('proxy_flops_per_token') or 0):,} FLOPs/token, "
+            f"match_error={solved_spec['match_error'] * 100:.2f}%)"
+        )
+        print(f"FLOPs basis: {flops_basis}")
+    else:
+        print(f"\nComparison mode: {COMPARE_LABELS[args.compare_mode]} (target={target_params:,} {args.compare_mode} params)")
     print(
         f"Execution: {plan.summary_line()} | equal_tokens={bool(args.equal_tokens)} | "
         f"autocast_verified={plan.autocast_verified}"
@@ -1346,7 +1508,7 @@ def _run(args: argparse.Namespace) -> None:
     )
     print(
         f"LlamaBaseline | {solved_spec['body_params']:,} (exact) | {solved_spec['total_params']:,} (exact) | "
-        f"{_flops_text(baseline_spec.get('flops_per_token'))} (estimated) | "
+        f"{_flops_text(solved_spec.get('flops_per_token'))} (estimated) | "
         f"{_fmt([r['val_loss'] for r in base_runs])} | "
         f"{statistics.mean([r['val_ppl'] for r in base_runs]):.2f} | "
         f"{_vram_text(base_runs)} | "

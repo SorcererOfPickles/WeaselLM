@@ -60,8 +60,12 @@ WT_STATUS_ALIASES = {"idle": WT_IDLE, "live": WT_RUNNING, "completed": WT_COMPLE
 #: validate the index against the devices that are really visible.
 WT_DEVICE_CHOICES = ("auto", "cpu", *[f"cuda:{index}" for index in range(8)])
 WT_DTYPE_CHOICES = ("fp32", "bf16", "fp16")
-WT_COMPARE_MODES = ("body", "total")
-WT_COMPARE_LABELS = {"body": "EQUAL BODY PARAMS", "total": "EQUAL TOTAL PARAMS"}
+WT_COMPARE_MODES = ("body", "total", "flops")
+WT_COMPARE_LABELS = {
+    "body": "EQUAL BODY PARAMS",
+    "total": "EQUAL TOTAL PARAMS",
+    "flops": "EQUAL FLOPs",
+}
 
 #: Result artefacts written next to the exported bundle.
 WIND_TUNNEL_LAST_RUN = "last_run.json"
@@ -79,6 +83,23 @@ def normalize_wt_status(status: str | None) -> str:
 def wind_tunnel_compare_label(mode: str | None) -> str:
     """Human label of the active comparison mode (shown in the panel and the JSON)."""
     return WT_COMPARE_LABELS.get(str(mode or "body"), WT_COMPARE_LABELS["body"])
+
+
+def wind_tunnel_compare_mode_from_label(label: str | None) -> str:
+    """Map a combo label (or raw mode name) back to a canonical compare mode.
+
+    Accepts the exact labels above case-insensitively so a caller that fires the widget
+    with ``"Equal FLOPs"`` (rather than the displayed uppercase text) still selects the
+    intended mode instead of silently falling back to ``body``.
+    """
+    text = str(label or "").strip().lower()
+    for mode, mode_label in WT_COMPARE_LABELS.items():
+        if mode_label.strip().lower() == text:
+            return mode
+    for mode in WT_COMPARE_MODES:
+        if mode == text:
+            return mode
+    return "body"
 
 
 def _now_iso() -> str:
@@ -236,17 +257,37 @@ def build_proxy_fidelity_report(blueprint: ArchBlueprint) -> dict:
             f"Execution depth changed {depth_row['before']} → {depth_row['after']}: the proxy "
             "executes fewer residual stages than the original architecture."
         )
-    return {
+    # ProxyScaleConfig.lock: pinned fields are reported explicitly (a locked run must never
+    # look like an auto-scaled one).  With no locks the report carries a note instead of a
+    # row, so the default fidelity schema is unchanged.
+    locks = tuple(str(name) for name in oc.proxy_scale.lock)
+    if locks:
+        rows.append(
+            {
+                "key": "lock",
+                "label": "Locked proxy fields",
+                "status": "LOCKED",
+                "before": "",
+                "after": "",
+                "display": "LOCKED: " + ", ".join(locks),
+            }
+        )
+    report = {
         "event": "fidelity",
         "available": True,
         "generated_by": "weasellm.ui.state",
         "rows": rows,
         "notices": notices,
         "notice": " ".join(notices) if notices else None,
+        "lock": list(locks),
+        "lock_note": (
+            None if locks else "LOCKED: none (all proxy fields auto-scaled)"
+        ),
         "signatures": {
             "topology_preserved": original_topology == proxy_topology,
         },
     }
+    return report
 
 
 def blueprint_hash(blueprint: ArchBlueprint) -> str:

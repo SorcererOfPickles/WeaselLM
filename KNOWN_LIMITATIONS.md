@@ -40,6 +40,14 @@ Four categories, used consistently everywhere in the release documents:
 | `kv_cache_effective_*` ledger fields | Informational (what a rolling cache *would* cost); the runtime still allocates the full context. |
 | Multi-`Repeat` L0 topology navigation | RC2 fixed the container payload: clicking `enc2` / `local_dec` now opens *its own* subgraph instead of always layer 1. The routing is covered by the acceptance harness (`state.dive_into` is used only for the local decoder in `e_photon`), but a physical double-click on a second Repeat has not been exercised with real OS input. |
 | Free-text numeric params (`times="2"`) | The inspector stores text params as strings; RC2 taught the execution-depth counter (`dag._count_residual_layers`) and the fidelity report (`state._execution_depth`) to parse them. Codegen already did `int()`. A future inspector pass should normalise numeric strings at entry. |
+| Equal-FLOPs comparison (`--compare-mode flops`) | The baseline is a plain Llama (no auxiliary MTP head) solved against the proxy ledger's `flops_per_token` with the same estimator (`shape_infer`). The residual is recorded as `match_error` and shown in the GUI/summary; it is never rounded away, and a run above the 5% tolerance is refused. Structural compute differences (MoD/loop gating, MTP) are therefore visible as residual, not modelled away. |
+| `ProxyScaleConfig.lock` | Locked fields keep the original model's value instead of being auto-scaled (`layer_ratio` locks to full depth, 1.0). An incompatible lock (e.g. locked `d_model` not divisible by locked `n_heads`, or a locked `n_kv_heads` that contradicts the preserved GQA ratio) raises `ProxyScaleLockError`; nothing is silently rounded. There is no inspector widget for `lock` yet, so it is currently a project-JSON edit. |
+
+**Proxy-scale negative results (small-model disclaimer).**
+
+代理规模结论：该负结果只描述训练效率在「当前代理规模」下的表现，本身不能否定完整架构（代理/完整 body 参数量见风洞结果面板）。
+
+Proxy-scale caveat: a negative result describes training efficiency at that scale and does not by itself refute the full architecture (the proxy/full parameter ratio is shown in the Wind Tunnel results panel).
 
 ## Unsupported
 

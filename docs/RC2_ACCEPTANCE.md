@@ -177,6 +177,47 @@ The legacy `scripts/run_training_acceptance.py` llama probe used `n_heads=6, n_k
 with an original 16/4 model — that silently measured 3:1. It is now `8/2`, which keeps
 4:1 exactly; its historical report numbers are therefore not comparable with a rerun.
 
+### 5.1 Equal-FLOPs comparison (follow-up)
+
+`--compare-mode flops` solves the Llama baseline against the **proxy ledger's**
+`flops_per_token` using the same estimator (`weasellm/compiler/shape_infer.py`):
+matmul MACs ×2 for Q/K/V/O, SwiGLU and the tied LM head, `2·d_model` per RMSNorm, the
+quadratic attention term `4·d_model·max_seq_len` per layer, and no FLOPs for the
+token-embedding lookup. The solver searches `d_model`/`n_layers`, then **re-measures the
+chosen candidate with the real ledger** (`measure_llama_baseline`); the reported
+`flops_per_token` is that ledger value. The residual is recorded as a relative
+`match_error` in `baseline_spec`/the run summary, printed in the console, and shown in
+the GUI as `COMPARE: flops (err X%)` together with a `flops_basis` line. A candidate
+whose residual exceeds 5% is refused (`BaselineSolverError` / exit code 2), never
+presented as an "equal FLOPs" run. The baseline is a plain Llama (no MTP head), so any
+structural compute difference stays visible in the residual.
+
+### 5.2 `ProxyScaleConfig.lock` (follow-up)
+
+`lock` pins selected proxy fields to the original model's value instead of auto-scaling
+them: `vocab_size`, `d_model`, `n_heads`, `n_kv_heads`, and `layer_ratio` (locked
+`layer_ratio` means full depth, 1.0). For example
+`lock=("n_heads", "n_kv_heads")` preserves the original head counts while the width still
+scales. `normalized_proxy_scale` keeps the lock in the normalized copy, so
+`architecture.json` records `proxy_scale.lock`, and the fidelity report adds a
+`LOCKED: n_heads, n_kv_heads` row (or `LOCKED: none (all proxy fields auto-scaled)` as a
+note when empty). An incompatible lock — locked `d_model` not divisible by locked
+`n_heads`, or a locked `n_kv_heads` that contradicts the preserved GQA ratio — raises
+`ProxyScaleLockError` with the offending values; no width or head count is rounded
+silently. Unlocked behaviour is unchanged (the existing proxy/fidelity tests pass).
+
+### 5.3 Small-model disclaimer (follow-up)
+
+The Wind Tunnel results panel now states the scale limitation explicitly, in both
+languages and in the amber warning style:
+
+> 代理规模结论：该负结果只描述训练效率在「当前代理规模」下的表现，本身不能否定完整架构（代理/完整 body 参数量 = …）。
+>
+> Proxy-scale caveat: a negative result describes training efficiency at that scale and
+> does not by itself refute the full architecture (proxy/full body params = …).
+
+The same wording is recorded in `KNOWN_LIMITATIONS.md` under *Experimental*.
+
 ## 6. Illegal architectures are rejected, never silently accepted
 
 Each case was exported through the compiler and had to raise `ValueError` naming the
@@ -268,7 +309,7 @@ check correctly rejects — the fixtures now use `in:ids`.
 ```powershell
 # tests + GUI dogfood
 $env:PYTHONPATH = "<repo>\.deps;<repo>"
-python -m pytest -q                       # 311 passed, 1 skipped
+python -m pytest -q                       # 326 passed, 1 skipped (311 + 15 follow-up tests)
 python scripts/gui_dogfood.py             # exit 0, 8/8
 
 # the five hand-built projects (builds the real GUI, ~127 s on the 4070)

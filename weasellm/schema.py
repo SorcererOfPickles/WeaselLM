@@ -81,6 +81,19 @@ DimExpr = Union[int, SymbolicDim]
 TensorShape = list[DimExpr]
 
 
+class ProxyScaleLockError(ValueError):
+    """A locked proxy field cannot be preserved consistently with the other proxy fields.
+
+    Raised instead of silently rounding/regrouping a locked value: the proxy must either
+    keep the requested field exactly or refuse with an actionable message.
+    """
+
+
+#: ``ProxyScaleConfig`` fields that ``lock`` may pin to the original model's value.
+#: ``layer_ratio`` has no original counterpart: locking it means "full depth" (1.0).
+PROXY_LOCKABLE_FIELDS = ("vocab_size", "d_model", "n_heads", "n_kv_heads", "layer_ratio")
+
+
 class ProxyScaleConfig(BaseModel):
     """Configuration for proxy wind-tunnel downscaling and analytical baseline matching."""
 
@@ -91,6 +104,25 @@ class ProxyScaleConfig(BaseModel):
     layer_ratio: float = 0.25
     aspect_ratio_tol: float = 0.35
     baseline_match: Literal["active_body_params", "total_body_params"] = "active_body_params"
+    #: Proxy fields pinned to the *original* model's value instead of being auto-scaled.
+    #: A locked field is never rounded: an incompatible combination raises
+    #: :class:`ProxyScaleLockError` from ``weasellm.compiler.proxy_scale``.
+    lock: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_lock(self) -> "ProxyScaleConfig":
+        unknown = sorted({name for name in self.lock if name not in PROXY_LOCKABLE_FIELDS})
+        if unknown:
+            raise ValueError(
+                f"proxy_scale.lock contains unknown field(s) {unknown}; lockable fields are: "
+                f"{', '.join(PROXY_LOCKABLE_FIELDS)}"
+            )
+        duplicates = sorted({name for name in self.lock if self.lock.count(name) > 1})
+        if duplicates:
+            raise ValueError(
+                f"proxy_scale.lock lists field(s) more than once: {', '.join(duplicates)}"
+            )
+        return self
 
 
 TargetProfile = Literal[

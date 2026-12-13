@@ -67,6 +67,7 @@ from weasellm.ui.state import (
     normalize_wt_status,
     split_l3_key,
     wind_tunnel_compare_label,
+    wind_tunnel_compare_mode_from_label,
 )
 from weasellm.ui.viewport import (
     CAMERA_MAX_ZOOM,
@@ -666,10 +667,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                                         callback=lambda _s, a: setattr(
                                             state,
                                             "wt_compare_mode",
-                                            next(
-                                                (mode for mode, label in WT_COMPARE_LABELS.items() if label == str(a)),
-                                                "body",
-                                            ),
+                                            wind_tunnel_compare_mode_from_label(str(a)),
                                         ),
                                     )
                                     dpg.add_checkbox(
@@ -1584,10 +1582,31 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             else "N/A"
         )
         tokens_text = f"equal ({tokens_n} each)" if equal_tokens else f"unequal (proxy {tokens_n})"
+        if compare_mode == "flops":
+            match_error = result.get("match_error")
+            if match_error is None:
+                match_error = (result.get("flops_match") or {}).get("error")
+            err_text = (
+                f"{float(match_error) * 100.0:.1f}%"
+                if isinstance(match_error, (int, float))
+                else "N/A"
+            )
+            compare_text = f"COMPARE: flops (err {err_text})"
+        else:
+            compare_text = f"COMPARE: {compare_label}"
         dpg.add_text(
-            f"COMPARE: {compare_label}  |  TOKENS: {tokens_text}",
+            f"{compare_text}  |  TOKENS: {tokens_text}",
             parent="wt_results_group", color=tokens["accent"] if result else tokens["border_l1_ctrl"],
         )
+        if compare_mode == "flops":
+            # Equal FLOPs is only honest with its residual and its estimator basis on screen.
+            basis = result.get("flops_basis") or (
+                "ledger flops_per_token (basis missing in this older run; re-export to record it)"
+            )
+            dpg.add_text(
+                f"FLOPs BASIS: {basis}",
+                parent="wt_results_group", color=tokens["text_secondary"], wrap=380,
+            )
 
         def _fmt(value, spec: str, fallback: str = "N/A") -> str:
             if value is None:
@@ -1664,12 +1683,30 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 "CANCELLED: 本次运行已被手动停止。" if not is_en() else "CANCELLED: run stopped by the user.",
                 parent="wt_results_group", color=tokens["error"], wrap=380,
             )
-        if result.get("mode") == "synthetic":
-            dpg.add_text(
-                "随机语料测试，仅用于运行正确性检查，不用于架构能力排名。"
-                if not is_en() else "Synthetic run: execution check only, not a capability ranking.",
-                parent="wt_results_group", color=tokens["error"], wrap=380,
+        if result:
+            # Small-model disclaimer (bilingual, amber): a proxy-scale negative result is
+            # about training efficiency *at that scale*; it is not evidence against the
+            # full architecture.  The proxy/full parameter ratio makes the scale gap explicit.
+            try:
+                full_body = int(state.inf_full.ledger.body_params) if state.inf_full else 0
+                proxy_body = int(state.inf_proxy.ledger.body_params) if state.inf_proxy else 0
+                ratio = f"{100.0 * proxy_body / full_body:.1f}%" if full_body > 0 else "n/a"
+            except Exception:  # noqa: BLE001 - a missing ledger must not hide the result
+                ratio = "n/a"
+            zh = (
+                "代理规模结论：该负结果只描述训练效率在「当前代理规模」下的表现，"
+                f"本身不能否定完整架构（代理/完整 body 参数量 = {ratio}）。"
             )
+            en = (
+                "Proxy-scale caveat: a negative result describes training efficiency at that "
+                "scale and does not by itself refute the full architecture "
+                f"(proxy/full body params = {ratio})."
+            )
+            if result.get("mode") == "synthetic":
+                zh = "（合成 token 仅用于执行正确性检查）" + zh
+                en = "(synthetic tokens check execution only) " + en
+            dpg.add_text(zh, parent="wt_results_group", color=tokens["accent"], wrap=380)
+            dpg.add_text(en, parent="wt_results_group", color=tokens["accent"], wrap=380)
         elif not result and status == WT_IDLE:
             dpg.add_text(
                 "运行风洞后这里会填入本次实验的实测数据。"
@@ -1697,6 +1734,12 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     "PRESERVED" if preserved else row.get("display", ""),
                     color=tokens["success"] if preserved else tokens["accent"],
                 )
+        lock_note = report.get("lock_note")
+        if lock_note:
+            dpg.add_text(
+                lock_note, parent="wt_fidelity_group",
+                color=tokens["text_secondary"], wrap=380,
+            )
         for notice in report.get("notices", []):
             dpg.add_text(f"NOTICE: {notice}", parent="wt_fidelity_group",
                          color=tokens["error"], wrap=380)

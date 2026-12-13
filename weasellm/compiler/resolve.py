@@ -58,10 +58,23 @@ def _resolve_nodes(
 
 
 def resolve_blueprint(blueprint: ArchBlueprint, proxy: bool = False) -> ResolvedBlueprint:
-    """Resolve all '$var' parameter references in a blueprint (Full or Proxy mode)."""
+    """Resolve all '$var' parameter references in a blueprint (Full or Proxy mode).
+
+    In proxy mode the effective values come from
+    :func:`weasellm.compiler.proxy_scale.normalized_proxy_scale`, so
+    ``ProxyScaleConfig.lock`` (and the ratio-preserving KV-head derivation) applies to
+    *every* caller -- including a direct ``resolve_blueprint(bp, proxy=True)`` that did
+    not go through ``build_proxy_blueprint``.
+    """
     bp = blueprint.model_copy(deep=True)
     gc = bp.global_config
-    ps = gc.proxy_scale
+    if proxy:
+        # Local import: proxy_scale imports this module at top level.
+        from weasellm.compiler.proxy_scale import normalized_proxy_scale
+
+        ps = normalized_proxy_scale(bp)
+    else:
+        ps = gc.proxy_scale
 
     var_pool: dict[str, ParamValue] = {
         "vocab_size": ps.vocab_size if proxy else gc.vocab_size,
@@ -78,6 +91,9 @@ def resolve_blueprint(blueprint: ArchBlueprint, proxy: bool = False) -> Resolved
         gc.d_model = ps.d_model
         gc.n_heads = ps.n_heads
         gc.n_kv_heads = ps.n_kv_heads
+        # Record the effective (locked + ratio-derived) proxy configuration on the
+        # resolved copy so callers cannot accidentally read the raw auto-scale values.
+        gc.proxy_scale = ps
 
     # Derived dims so blueprints never hardcode GQA widths
     _d = int(var_pool["d_model"])

@@ -10,6 +10,7 @@ from pathlib import Path
 from weasellm.compiler.codegen import generate_pytorch, render_bench_script
 from weasellm.compiler.dag import analyze_dag
 from weasellm.compiler.proxy_scale import (
+    FLOPS_BASIS,
     build_proxy_blueprint,
     normalize_proxy_scale,
     solve_analytical_baseline,
@@ -92,6 +93,12 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
     spec_payload = dict(baseline.__dict__)
     spec_payload["proxy_flops_per_token"] = int(inf_proxy.ledger.flops_per_token)
     spec_payload["proxy_body_params"] = int(inf_proxy.ledger.active_body_params)
+    spec_payload["proxy_total_params"] = int(inf_proxy.ledger.total_params)
+    # Equal-FLOPs runs solve their baseline against ``proxy_flops_per_token`` with the
+    # same ledger estimator; ``max_seq_len`` is the context length that estimator uses
+    # for the quadratic attention term, and ``flops_basis`` records the accounting.
+    spec_payload["max_seq_len"] = int(proxy_bp.global_config.max_seq_len)
+    spec_payload["flops_basis"] = FLOPS_BASIS
     # Canonical roles of the generated proxy, so tools that read the baseline spec (and
     # bench.py itself) never have to hard-code "embed"/"lm_head".
     spec_payload["semantics"] = semantics_proxy.to_public_dict()
