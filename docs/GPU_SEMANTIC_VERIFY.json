@@ -1,6 +1,6 @@
 {
   "environment": {
-    "timestamp": "2026-12-12T21:29:04-05:00",
+    "timestamp": "2026-12-12T21:36:58-05:00",
     "cuda_available": true,
     "torch": "2.14.1+cu126",
     "torch_cuda": "12.6",
@@ -23,7 +23,9 @@
         "capability": "8.9",
         "sm_count": 46,
         "total_mb": 12281.5,
-        "free_mb_at_start": 11092.0
+        "free_mb_at_start": 11092.0,
+        "bf16_native": true,
+        "bf16_emulated": true
       },
       {
         "index": 1,
@@ -31,7 +33,9 @@
         "capability": "7.0",
         "sm_count": 80,
         "total_mb": 16242.1,
-        "free_mb_at_start": 286.0
+        "free_mb_at_start": 15924.2,
+        "bf16_native": false,
+        "bf16_emulated": true
       }
     ],
     "driver_version": "581.80",
@@ -39,13 +43,13 @@
     "python": "3.12.14",
     "platform": "Windows-11-10.0.26100-SP0",
     "processor": "AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD",
-    "git_head": "e262f90d9b89734f6896cd1f87801cd6fa348b9a",
-    "git_branch": "main",
+    "git_head": "3a405429335b2510abbf1954c6a2104f585aef32",
+    "git_branch": "rc1/train-accept",
     "git_status_clean": false,
-    "command": "python.exe scripts\\gpu_semantic_verify.py",
+    "command": "python.exe scripts\\gpu_semantic_verify.py --device cuda:0 --secondary-device cuda:1",
     "pythonpath": [
-      "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts",
-      "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom",
+      "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\train-accept",
+      "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\train-accept\\scripts",
       "C:\\Users\\Zian Xu\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\python\\python312.zip"
     ]
   },
@@ -186,7 +190,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0062,
+          "forward_seconds": 0.0108,
           "status": "pass"
         },
         {
@@ -214,7 +218,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0105,
+          "forward_seconds": 0.0167,
           "status": "pass"
         },
         {
@@ -242,7 +246,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0558,
+          "forward_seconds": 0.0654,
           "status": "pass"
         },
         {
@@ -271,7 +275,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0094,
+          "forward_seconds": 0.0115,
           "status": "pass"
         },
         {
@@ -330,7 +334,7 @@
           "inert_knobs": [
             "lam_v"
           ],
-          "forward_seconds": 0.0085,
+          "forward_seconds": 0.009,
           "status": "pass"
         },
         {
@@ -358,7 +362,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0076,
+          "forward_seconds": 0.007,
           "status": "pass"
         },
         {
@@ -386,7 +390,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0247,
+          "forward_seconds": 0.025,
           "status": "pass"
         },
         {
@@ -414,7 +418,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0228,
+          "forward_seconds": 0.021,
           "status": "pass"
         },
         {
@@ -444,7 +448,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0257,
+          "forward_seconds": 0.0263,
           "status": "pass"
         },
         {
@@ -475,7 +479,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0314,
+          "forward_seconds": 0.0319,
           "status": "pass"
         },
         {
@@ -507,7 +511,7 @@
           "inert_knobs": [
             "lam_v"
           ],
-          "forward_seconds": 0.0259,
+          "forward_seconds": 0.0349,
           "status": "pass"
         },
         {
@@ -538,7 +542,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0306,
+          "forward_seconds": 0.0345,
           "status": "pass"
         },
         {
@@ -566,7 +570,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0707,
+          "forward_seconds": 0.0976,
           "status": "pass"
         },
         {
@@ -595,7 +599,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0139,
+          "forward_seconds": 0.0143,
           "status": "pass"
         },
         {
@@ -625,7 +629,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0322,
+          "forward_seconds": 0.1776,
           "status": "pass"
         },
         {
@@ -656,7 +660,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.034,
+          "forward_seconds": 0.0389,
           "status": "pass"
         },
         {
@@ -687,7 +691,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0371,
+          "forward_seconds": 0.0392,
           "status": "pass"
         }
       ],
@@ -709,8 +713,8 @@
           "fp64_last_token_delta": 0.10618417973955857,
           "fp32_prefix_max_abs_delta": 0.0,
           "fp32_last_token_delta": 0.10618409514427185,
-          "fp64_seconds": 0.057,
-          "fp32_seconds": 0.016,
+          "fp64_seconds": 0.061,
+          "fp32_seconds": 0.02,
           "budget": 1e-10,
           "status": "pass"
         },
@@ -722,7 +726,7 @@
           "fp64_last_token_delta": 0.11797638739978328,
           "fp32_prefix_max_abs_delta": 0.0,
           "fp32_last_token_delta": 0.11797642707824707,
-          "fp64_seconds": 0.044,
+          "fp64_seconds": 0.045,
           "fp32_seconds": 0.026,
           "budget": 1e-10,
           "status": "pass"
@@ -771,7 +775,7 @@
             1024,
             32000
           ],
-          "forward_seconds": 0.123
+          "forward_seconds": 0.13
         },
         {
           "mode": "fp16 autocast, fp32 weights (no backward)",
@@ -910,9 +914,134 @@
     {
       "device": "cuda:1",
       "name": "Tesla V100-SXM2-16GB",
-      "status": "skip",
-      "free_mb": 286.0,
-      "detail": "only 286 MB free; not run (another process holds the device)"
+      "status": "pass",
+      "free_mb": 15924.1875,
+      "capability": [
+        7,
+        0
+      ],
+      "bf16_native": false,
+      "fp16_supported": true,
+      "detail": "llama/causal=0.0; photon/enc+local(window=64)=0.0; photon/enc+local(window=64)+qk_norm+softcap30=0.0; llama/causal [fp16 autocast]=0.0",
+      "rows": [
+        {
+          "case": "llama/causal",
+          "preset": "llama",
+          "device": "cuda:1",
+          "targets": [
+            "llama_block.attn"
+          ],
+          "mask_variants": "preset defaults",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn"
+          ],
+          "renamed_keys": 0,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.52429461479187,
+          "budget": 1e-06,
+          "liveness": {
+            "o_proj": 0.3778853416442871
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0312,
+          "status": "pass"
+        },
+        {
+          "case": "photon/enc+local(window=64)",
+          "preset": "photon",
+          "device": "cuda:1",
+          "targets": [
+            "llama_block.attn",
+            "local_dec_block.attn"
+          ],
+          "mask_variants": "preset defaults",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn",
+            "Subgraph_LocalDecBlock.attn: Attention -> L3Module_LocalDecBlockAttn"
+          ],
+          "renamed_keys": 0,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.930758476257324,
+          "budget": 1e-06,
+          "liveness": {
+            "o_proj": 0.02392151951789856
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0392,
+          "status": "pass"
+        },
+        {
+          "case": "photon/enc+local(window=64)+qk_norm+softcap30",
+          "preset": "photon",
+          "device": "cuda:1",
+          "targets": [
+            "llama_block.attn",
+            "local_dec_block.attn"
+          ],
+          "mask_variants": "attn_softcap=30.0 + qk_norm=True",
+          "profile": "auto",
+          "dtype": "fp32",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn",
+            "Subgraph_LocalDecBlock.attn: Attention -> L3Module_LocalDecBlockAttn"
+          ],
+          "renamed_keys": 20,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.6524088382720947,
+          "budget": 1e-06,
+          "liveness": {
+            "qk_norm": 0.009844325482845306,
+            "softcap": 0.0018756948411464691
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0388,
+          "status": "pass"
+        },
+        {
+          "case": "llama/causal [fp16 autocast]",
+          "preset": "llama",
+          "device": "cuda:1",
+          "targets": [
+            "llama_block.attn"
+          ],
+          "mask_variants": "preset defaults",
+          "profile": "auto",
+          "dtype": "fp16 autocast",
+          "seq": 192,
+          "takeover": [
+            "Subgraph_LlamaBlock.attn: Attention -> L3Module_LlamaBlockAttn"
+          ],
+          "renamed_keys": 0,
+          "logits_max_abs_delta": 0.0,
+          "logits_bit_identical": true,
+          "module_max_abs_delta": 0.0,
+          "logits_scale": 3.5234375,
+          "budget": 0.001,
+          "liveness": {
+            "o_proj": 0.37890625
+          },
+          "liveness_min": 1e-06,
+          "inert_knobs": [],
+          "forward_seconds": 0.0166,
+          "status": "pass"
+        }
+      ]
     }
   ],
   "summary": {
@@ -920,7 +1049,7 @@
     "passed": 4,
     "failed": 0,
     "skipped": 0,
-    "elapsed_seconds": 9.25
+    "elapsed_seconds": 11.29
   },
   "limits": [
     "DearPyGui cannot be instantiated headlessly, so `_refresh_all` is exercised through `refresh_all_equivalent()` (all non-DPG state paths) rather than by calling the UI callback.",
