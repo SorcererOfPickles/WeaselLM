@@ -1,6 +1,6 @@
 {
   "environment": {
-    "timestamp": "2026-12-12T21:27:31-05:00",
+    "timestamp": "2026-12-12T21:29:04-05:00",
     "cuda_available": true,
     "torch": "2.14.1+cu126",
     "torch_cuda": "12.6",
@@ -39,13 +39,13 @@
     "python": "3.12.14",
     "platform": "Windows-11-10.0.26100-SP0",
     "processor": "AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD",
-    "git_head": "cbca9723e6cb05740076fefbebe4a8af560c5d3a",
-    "git_branch": "feat/gpu-verify",
+    "git_head": "e262f90d9b89734f6896cd1f87801cd6fa348b9a",
+    "git_branch": "main",
     "git_status_clean": false,
     "command": "python.exe scripts\\gpu_semantic_verify.py",
     "pythonpath": [
-      "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\gpu-verify\\scripts",
-      "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\wt\\gpu-verify",
+      "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts",
+      "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom",
       "C:\\Users\\Zian Xu\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\python\\python312.zip"
     ]
   },
@@ -186,7 +186,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0064,
+          "forward_seconds": 0.0062,
           "status": "pass"
         },
         {
@@ -214,7 +214,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0089,
+          "forward_seconds": 0.0105,
           "status": "pass"
         },
         {
@@ -242,7 +242,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0508,
+          "forward_seconds": 0.0558,
           "status": "pass"
         },
         {
@@ -271,7 +271,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0099,
+          "forward_seconds": 0.0094,
           "status": "pass"
         },
         {
@@ -300,7 +300,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0106,
+          "forward_seconds": 0.0109,
           "status": "pass"
         },
         {
@@ -358,7 +358,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0066,
+          "forward_seconds": 0.0076,
           "status": "pass"
         },
         {
@@ -414,7 +414,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0201,
+          "forward_seconds": 0.0228,
           "status": "pass"
         },
         {
@@ -444,7 +444,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0223,
+          "forward_seconds": 0.0257,
           "status": "pass"
         },
         {
@@ -475,7 +475,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0307,
+          "forward_seconds": 0.0314,
           "status": "pass"
         },
         {
@@ -507,7 +507,7 @@
           "inert_knobs": [
             "lam_v"
           ],
-          "forward_seconds": 0.0261,
+          "forward_seconds": 0.0259,
           "status": "pass"
         },
         {
@@ -538,7 +538,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0305,
+          "forward_seconds": 0.0306,
           "status": "pass"
         },
         {
@@ -566,7 +566,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0779,
+          "forward_seconds": 0.0707,
           "status": "pass"
         },
         {
@@ -595,7 +595,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0136,
+          "forward_seconds": 0.0139,
           "status": "pass"
         },
         {
@@ -625,7 +625,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0391,
+          "forward_seconds": 0.0322,
           "status": "pass"
         },
         {
@@ -656,7 +656,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.0348,
+          "forward_seconds": 0.034,
           "status": "pass"
         },
         {
@@ -687,7 +687,7 @@
           },
           "liveness_min": 1e-06,
           "inert_knobs": [],
-          "forward_seconds": 0.037,
+          "forward_seconds": 0.0371,
           "status": "pass"
         }
       ],
@@ -709,8 +709,8 @@
           "fp64_last_token_delta": 0.10618417973955857,
           "fp32_prefix_max_abs_delta": 0.0,
           "fp32_last_token_delta": 0.10618409514427185,
-          "fp64_seconds": 0.059,
-          "fp32_seconds": 0.019,
+          "fp64_seconds": 0.057,
+          "fp32_seconds": 0.016,
           "budget": 1e-10,
           "status": "pass"
         },
@@ -722,7 +722,7 @@
           "fp64_last_token_delta": 0.11797638739978328,
           "fp32_prefix_max_abs_delta": 0.0,
           "fp32_last_token_delta": 0.11797642707824707,
-          "fp64_seconds": 0.045,
+          "fp64_seconds": 0.044,
           "fp32_seconds": 0.026,
           "budget": 1e-10,
           "status": "pass"
@@ -757,7 +757,7 @@
             512,
             32000
           ],
-          "forward_seconds": 0.091
+          "forward_seconds": 0.101
         },
         {
           "mode": "fp32 (no backward)",
@@ -771,7 +771,7 @@
             1024,
             32000
           ],
-          "forward_seconds": 0.031
+          "forward_seconds": 0.123
         },
         {
           "mode": "fp16 autocast, fp32 weights (no backward)",
@@ -920,7 +920,7 @@
     "passed": 4,
     "failed": 0,
     "skipped": 0,
-    "elapsed_seconds": 8.95
+    "elapsed_seconds": 9.25
   },
   "limits": [
     "DearPyGui cannot be instantiated headlessly, so `_refresh_all` is exercised through `refresh_all_equivalent()` (all non-DPG state paths) rather than by calling the UI callback.",
