@@ -9,7 +9,7 @@ from weasellm.compiler.dag import CompiledDAG
 from weasellm.compiler.dag import CompiledDAG, _kahn_sort
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.hardware import resolve_profile
-from weasellm.registry.nodes import l3_scope_owners, resolve_l3_override_key
+from weasellm.registry.nodes import l3_migration_hint, l3_scope_owners, resolve_l3_override_key
 from weasellm.schema import ArchBlueprint, EdgeDef, NodeDef
 
 
@@ -899,9 +899,10 @@ def _l3_ambiguous_key_warnings(blueprint: ArchBlueprint) -> list[str]:
             continue
         scopes = owners.get(key, [])
         if len(scopes) > 1:
+            suggested = l3_migration_hint(key, scopes)
             warnings.append(
                 f"# WARNING: bare L3 key {key!r} ignored "
-                f"(ambiguous across {', '.join(scopes)})"
+                f"(ambiguous across {', '.join(scopes)}); {suggested}"
             )
     return warnings
 
@@ -909,6 +910,39 @@ def _l3_ambiguous_key_warnings(blueprint: ArchBlueprint) -> list[str]:
 def _is_l3_overridden(blueprint: ArchBlueprint, subgraph_id: str | None, node_id: str) -> bool:
     """True when a materialized L3 graph takes over this module node."""
     return resolve_l3_override_key(blueprint, subgraph_id, node_id) is not None
+
+
+#: Node types ``_emit_module_init`` can emit directly as an ``nn.Module``.
+#: ``MoD`` is deliberately absent: it is a *wrapper modifier* realised through
+#: ``Repeat.mod_capacity`` / ``SwiGLU.mod_capacity``, never instantiated on its own.
+CODEGEN_NODE_TYPES: frozenset[str] = frozenset(
+    {
+        "TokenEmbedding",
+        "RMSNorm",
+        "Attention",
+        "MLA",
+        "SwiGLU",
+        "MoE",
+        "Linear",
+        "Add",
+        "Repeat",
+        "Chunk",
+        "Unchunk",
+        "Split",
+        "Concat",
+        "Reshape",
+        "Permute",
+        "MathOp",
+        "Activation",
+        "Norm",
+        "RoPE",
+        "LearnableParam",
+        "SDPA_Core",
+        "Scan_Core",
+        "TensorWrangle",
+        "MTP",
+    }
+)
 
 
 def _emit_module_init(

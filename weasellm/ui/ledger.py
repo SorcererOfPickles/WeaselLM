@@ -18,6 +18,27 @@ def _measured_activation_rate(state: AppState) -> float | None:
     return getattr(state, "mod_actual_rate", None)
 
 
+def static_coverage_lines(ledger: object) -> list[str]:
+    """Human-readable list of non-exact static measurements (pure, testable).
+
+    Nothing is ever rendered as a silent ``0``: modules whose parameters or FLOPs
+    cannot be measured statically are shown as ``Unknown`` and modules measured with
+    a documented fallback are shown as ``≈`` (estimated).
+    """
+    param_stat = getattr(ledger, "param_stat", None)
+    flops_stat = getattr(ledger, "flops_stat", None)
+    lines: list[str] = []
+    if param_stat is not None and not param_stat.is_exact:
+        lines.append(f"params: {param_stat.format()} — {param_stat.detail}")
+    if flops_stat is not None and not flops_stat.is_exact:
+        lines.append(f"FLOPs/token: {flops_stat.format()} — {flops_stat.detail}")
+    for ms in getattr(ledger, "module_stats", []):
+        if ms.field == "expert_level":
+            continue  # informational only, not part of the totals
+        lines.append(f"{ms.module} [{ms.field}] {ms.stat.format()}" + (f" — {ms.stat.detail}" if ms.stat.detail else ""))
+    return lines
+
+
 def _render_amber_telemetry(parent_tag: int | str, state: AppState, show_header: bool = True) -> None:
     """Render Soyuz/BRT-inspired Scientific Telemetry Instrument Panel in amber mode."""
     assert state.inf_full is not None
@@ -353,6 +374,16 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
         dpg.add_text(f"  Baseline Match:     d={b.d_model}, L={b.n_layers}, Body={b.body_params:,}", parent=parent_tag)
 
     dpg.add_separator(parent=parent_tag)
+    coverage = static_coverage_lines(lf)
+    if coverage:
+        dpg.add_text(
+            "Static coverage (never a silent 0):" if is_en() else "静态覆盖（未知量不伪报为 0）:",
+            parent=parent_tag,
+            color=(255, 200, 100),
+        )
+        for line in coverage:
+            dpg.add_text(f"  {line}", parent=parent_tag, wrap=360, color=(255, 210, 100))
+        dpg.add_separator(parent=parent_tag)
     diags = state.inf_full.diagnostics
     diag_title = f"Lint ({len(diags)})" if is_en() else (f"静态体检 ({len(diags)})" if state.plain_mode else f"Linter Diagnostics ({len(diags)})")
     dpg.add_text(diag_title, parent=parent_tag, color=(255, 200, 100))
