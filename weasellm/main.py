@@ -20,6 +20,8 @@ from weasellm.presets import (
     build_photon_preset,
     build_yoco_preset,
 )
+from weasellm.presets.photon_mod_loop import build_photon_mod_loop_preset
+from weasellm.presets.selectively_tied import build_selectively_tied_preset
 from weasellm.schema import ArchBlueprint
 
 
@@ -109,6 +111,28 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
     )
 
 
+def _require_ui(attr: str = "run_ui_tour"):
+    """Import the GUI lazily and fail with an actionable message (not a traceback).
+
+    ``dearpygui`` is an optional extra: a user who only wants the compiler should not
+    see an ImportError, and a user who wants the studio should be told exactly how to
+    install it.
+    """
+    try:
+        from weasellm.ui import app as ui_app
+    except ModuleNotFoundError as exc:  # pragma: no cover - depends on the environment
+        missing = getattr(exc, "name", "dearpygui") or "dearpygui"
+        raise SystemExit(
+            f"WeaselLM needs the optional GUI dependency '{missing}' for this command.\n"
+            f"Install it with:\n"
+            f"    pip install -e \".[ui]\"\n"
+            f"or, if you already have a checkout:\n"
+            f"    pip install dearpygui>=2.3.1\n"
+            f"The compiler-only commands (build, export) work without it."
+        ) from None
+    return getattr(ui_app, attr)
+
+
 def main() -> None:
     import multiprocessing
     import runpy
@@ -143,13 +167,11 @@ def main() -> None:
 
     args = parser.parse_args()
     if args.ui_tour is not None:
-        from weasellm.ui.app import run_ui_tour
-
+        run_ui_tour = _require_ui()
         run_ui_tour(args.ui_tour)
         return
     if args.dogfood_tour is not None:
-        from weasellm.ui.app import run_dogfood_tour
-
+        run_dogfood_tour = _require_ui("run_dogfood_tour")
         run_dogfood_tour(args.dogfood_tour)
         return
     if args.command == "build":
@@ -159,6 +181,8 @@ def main() -> None:
             "moe": build_moe_preset,
             "photon": build_photon_preset,
             "yoco": build_yoco_preset,
+            "selectively_tied": build_selectively_tied_preset,
+            "photon_mod_loop": build_photon_mod_loop_preset,
         }
         if args.target in presets:
             bp = presets[args.target]()
@@ -171,7 +195,8 @@ def main() -> None:
     elif args.command in ("ui", None):
         from weasellm.crash_guard import install_crash_guard
         from weasellm.logging_setup import setup_logging
-        from weasellm.ui.app import launch_app
+
+        launch_app = _require_ui("launch_app")
 
         logger = setup_logging()
         install_crash_guard(logger)
