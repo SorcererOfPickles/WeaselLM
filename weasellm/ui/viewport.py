@@ -23,18 +23,30 @@ from dataclasses import dataclass
 from typing import Iterable, Mapping, Sequence
 
 #: Interactive (wheel / +/- buttons) zoom limits.
+#:
+#: ``MIN_ZOOM`` is the library-wide fallback used by :func:`clamp_zoom` / the raw
+#: :class:`Viewport`; the UI applies the stricter view-specific floors below so a
+#: drawing can never collapse into a tiny sliver while the generic maths stays
+#: backwards-compatible for callers that rely on the old range.
 MIN_ZOOM = 0.1
 MAX_ZOOM = 2.0
 ZOOM_STEP = 1.1
 CANVAS_PADDING = 24.0
 
+#: Interactive floors per view: the node editor may zoom further out than the
+#: drawlist diagrams, which are unreadable below roughly half size.
+NODE_EDITOR_MIN_ZOOM = 0.35
+DIAGRAM_MIN_ZOOM = 0.55
+
 #: Absolute-camera limits for Frame Selected / Fit All / Reset View.
 #:
 #: Those commands must produce a camera that depends only on the graph-space bounds
 #: and the viewport size.  Their clamp is deliberately wider than the interactive one
-#: so a tiny selection may be framed at 400% and a huge graph may still be shown at
-#: 15% (below that the drawing is unreadable and, historically, collapsed).
-CAMERA_MIN_ZOOM = 0.15
+#: so a tiny selection may be framed at 400%, while a huge graph is clamped to 55%
+#: instead of being shrunk to an unreadable (historically collapsing) sliver.  When
+#: the fit would need less than the floor the camera stays at the floor *and centres*
+#: the bounds, so the view is not left as a huge empty canvas.
+CAMERA_MIN_ZOOM = 0.55
 CAMERA_MAX_ZOOM = 4.0
 #: A :class:`Viewport` stores the union of both ranges so an absolute camera survives
 #: construction while the wheel keeps its conservative limits.

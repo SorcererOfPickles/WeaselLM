@@ -27,6 +27,7 @@ from weasellm.ui.canvas import (
 from weasellm.ui.diagram import (
     diagram_design_bounds,
     diagram_parent_size,
+    diagram_selection_design_bounds,
     get_last_diagram_hit_rects,
     get_last_drawlist_geometry,
     get_last_module_bounds,
@@ -40,9 +41,13 @@ from weasellm.ui.state import AppState
 from weasellm.ui.viewport import (
     CAMERA_MAX_ZOOM,
     CANVAS_PADDING,
+    DIAGRAM_MIN_ZOOM,
+    MAX_ZOOM,
+    NODE_EDITOR_MIN_ZOOM,
     ZOOM_STEP,
     Viewport,
     camera_for_bounds,
+    clamp_zoom,
 )
 from weasellm.ui.theme import (
     apply_global_theme,
@@ -650,12 +655,15 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         """Zoom around ``anchor`` so the graph point under the cursor stays fixed."""
         point = anchor if anchor is not None else _canvas_anchor()
         if _current_view_kind() == "graph":
+            # The node editor may zoom out further than a diagram, but never far
+            # enough to collapse the drawing into an unreadable sliver.
+            target = clamp_zoom(float(new_zoom), NODE_EDITOR_MIN_ZOOM, MAX_ZOOM)
             placement = get_canvas_placement() if get_canvas_origin() is not None else None
             if placement is not None:
-                viewport = placement.zoom_at_canvas_point(point, new_zoom).viewport
+                viewport = placement.zoom_at_canvas_point(point, target).viewport
             else:
                 viewport = state.viewport().zoomed_at(
-                    (point[0] - CANVAS_PADDING, point[1] - CANVAS_PADDING), new_zoom
+                    (point[0] - CANVAS_PADDING, point[1] - CANVAS_PADDING), target
                 )
             state.set_viewport(viewport)
             zoom_state["value"] = viewport.zoom
@@ -665,7 +673,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         # Drawlist views (L0 tower / L2 module) are laid out centred, so the cursor
         # anchor is preserved by scrolling the container by the same ratio.
         old_zoom = max(0.01, float(state.graph_zoom))
-        new_value = max(0.1, min(2.0, float(new_zoom)))
+        # Same floor as the absolute Fit/Frame camera: the diagram can never be
+        # wheel-zoomed below ``DIAGRAM_MIN_ZOOM`` (50 wheel-out ticks stop there).
+        new_value = clamp_zoom(float(new_zoom), DIAGRAM_MIN_ZOOM, MAX_ZOOM)
         ratio = new_value / old_zoom
         scroll_x, scroll_y = _canvas_scroll()
         zoom_state["pending_scroll"] = (
@@ -746,12 +756,12 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         return None
 
     def _recentre_diagram_scroll(*, selection: bool = False) -> None:
-        """Re-centre the diagram *scroll* - the only camera a drawlist view has.
+        """Re-centre the diagram *scroll* after a camera change / re-render.
 
-        This never touches ``graph_zoom``/``pan``: the drawing is already sized to the
-        window, so "fitting" it means scrolling the point of interest into view.
-        Repeated calls are idempotent because the scroll target is a pure function of
-        the last measured drawing box.
+        The drawlist zoom is applied by the renderer; the scroll is what brings the
+        (possibly larger-than-window) drawing into view.  This never touches
+        ``graph_zoom``/``pan``.  Repeated calls are idempotent because the target is a
+        pure function of the last measured drawing box and the selected hit rectangle.
         """
         view_w, view_h = _canvas_view_size()
         geometry = get_last_drawlist_geometry()
@@ -766,6 +776,23 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             centre_x = geometry.content_center_x
             centre_y = geometry.content_min_y + geometry.origin_y + geometry.content_height / 2.0
         _scroll_canvas_to(max(0.0, centre_x - view_w / 2.0), max(0.0, centre_y - view_h / 2.0))
+
+    def _diagram_selection_bounds():
+        """Design-space (1:1 layout-model) box of the selected L0 layer/repeat.
+
+        Like :func:`_diagram_design_bounds` this reads the blueprint/layout model
+        only: never the rendered drawlist and never the current zoom.  ``None`` means
+        "no selection (or a selection this drawing cannot locate)", which makes ``F``
+        fall back to Fit All.
+        """
+        key = state.diagram_selected
+        if not key:
+            return None
+        parent_w, parent_h = _diagram_parent_size()
+        try:
+            return diagram_selection_design_bounds(state, key, parent_w, parent_h)
+        except Exception:  # noqa: BLE001 - a broken blueprint must not break the UI
+            return None
 
     def _diagram_camera_key() -> tuple:
         """Identity of "which drawing is on screen" for the one-shot default camera."""
@@ -837,39 +864,50 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 "视图已适配全图 (Fit All)" if not is_en() else "View fitted to the whole graph (Fit All)"
             )
             return
-        # L0 overview: a drawlist that is already sized/centred by the renderer.  Fit
-        # All only re-centres the scroll; it must never change graph_zoom (an earlier
-        # revision fed the measured canvas back into the next fit, shrinking the
-        # drawing to the minimum zoom after a few presses).
-        _recentre_diagram_scroll(selection=False)
+        # L0 overview: an absolute camera from the 1:1 layout model, exactly like every
+        # other level.  ``camera_for_bounds`` reads only the design-space bounds and the
+        # viewport size - never the rendered drawlist or the current zoom - so pressing
+        # ``A`` any number of times is bit-identical and cannot shrink the drawing into
+        # the old geometric feedback loop.
         bounds = _diagram_design_bounds()
-        log_viewport_camera(
-            "fit",
-            graph_bounds=bounds,
-            view_size=(view_w, view_h),
-            before=state.viewport(),
-            after=state.viewport(),
+        if bounds is None:
+            _recentre_diagram_scroll(selection=False)
+            return
+        camera = camera_for_bounds(bounds, view_w, view_h, max_zoom=CAMERA_MAX_ZOOM)
+        _install_camera("fit", camera, graph_bounds=bounds)
+        zoom_state["pending_scroll"] = None
+        zoom_state["recentre_after_render"] = True
+        state.last_log = (
+            "视图已适配全图 (Fit All)" if not is_en() else "View fitted to the whole graph (Fit All)"
         )
-        state.last_log = "视图已居中，缩放保持不变" if not is_en() else "View re-centred (zoom unchanged)"
 
     def _frame_selected() -> None:
-        """Frame the selected nodes; on drawlist levels only re-centre the scroll."""
+        """Frame the selected nodes; drawlist diagrams frame their selected box."""
         kind = _current_view_kind()
         view_w, view_h = _canvas_view_size()
         if kind == "diagram":
-            _recentre_diagram_scroll(selection=True)
-            log_viewport_camera(
+            # F is an absolute camera over the *design-space* box of the selected
+            # layer / Repeat container (never over its rendered drawlist rectangle).
+            bounds = _diagram_selection_bounds()
+            if bounds is None:
+                _fit_all()  # nothing (locatable) selected: Fit All is the fallback
+                return
+            camera = camera_for_bounds(bounds, view_w, view_h, max_zoom=CAMERA_MAX_ZOOM)
+            _install_camera(
                 "frame",
+                camera,
                 graph_bounds=_diagram_design_bounds(),
-                view_size=(view_w, view_h),
-                before=state.viewport(),
-                after=state.viewport(),
+                selected_bounds=bounds,
             )
+            zoom_state["pending_scroll"] = None
+            # The zoomed drawing only exists after the next render: centre the selected
+            # box (not the whole drawing) once it has been rebuilt.
+            zoom_state["recentre_after_render"] = "selection"
             selected_label = state.diagram_selected
             state.last_log = (
-                f"已聚焦 {selected_label}" if (not is_en() and selected_label) else (
-                    "Framed the selection (zoom unchanged)" if is_en() else "已居中选中的图层，缩放保持不变"
-                )
+                f"已聚焦 {selected_label}"
+                if (not is_en() and selected_label)
+                else (f"Framed {selected_label}" if is_en() else "已聚焦选中的图层")
             )
             return
         if kind == "module":
@@ -1054,9 +1092,12 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                             callback=lambda s, a, w: _update_wrangle(w, "forward_code", a),
                         )
         # A camera change that only makes sense once the new drawing exists (the L0
-        # default fit / Reset View) scrolls its content into the middle right here.
-        if zoom_state.pop("recentre_after_render", False):
-            _recentre_diagram_scroll(selection=False)
+        # default fit / Reset View / Frame Selected) scrolls its content into the
+        # middle right here.  The value is True for "centre the drawing" and
+        # "selection" for "centre the selected box".
+        recentre = zoom_state.pop("recentre_after_render", False)
+        if recentre:
+            _recentre_diagram_scroll(selection=(recentre == "selection"))
         # Cursor-anchored zoom on the drawlist views is completed once the drawing
         # exists again: the deferred scroll offset keeps the point under the mouse.
         _apply_pending_scroll()

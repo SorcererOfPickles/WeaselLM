@@ -39,6 +39,8 @@ from weasellm.ui.state import AppState
 from weasellm.ui.viewport import (
     CAMERA_MAX_ZOOM,
     CAMERA_MIN_ZOOM,
+    DIAGRAM_MIN_ZOOM,
+    NODE_EDITOR_MIN_ZOOM,
     Bounds,
     CanvasPlacement,
     Viewport,
@@ -160,20 +162,39 @@ def _assert_centred(
 # 1. F repeated 100x with an unchanged selection
 # ---------------------------------------------------------------------------
 def test_frame_selected_100x_is_identical_l0_overview(ui) -> None:
-    """The reported repro: L0 overview, a selected layer, F pressed 100 times."""
+    """The reported repro: L0 overview, a selected layer, F pressed 100 times.
+
+    ``F`` must *zoom* the drawing to the selected box again (the idempotency fix had
+    reduced it to a scroll), while the absolute camera keeps it from creeping.
+    """
     state, tags = ui
     _select_l0_layer(state, tags, layer=2)
-    zoom_before = state.graph_zoom
+    fit_camera = _camera(state)
+    fit_zoom = fit_camera[0]
 
     tags["viewport_command"]("frame")
     first = _camera(state)
+    # The camera frames the *design-space* box of the selected layer only.
+    selected = diagram.diagram_selection_design_bounds(
+        state, "L0:layer:2", *diagram.diagram_parent_size()
+    )
+    assert selected is not None
+    expected = camera_for_bounds(
+        selected, *tags["zoom_state"]["view_size"], max_zoom=CAMERA_MAX_ZOOM
+    )
+    assert first == pytest.approx((expected.zoom, expected.pan_x, expected.pan_y), abs=1e-9)
+    assert first[0] > fit_zoom, (first[0], fit_zoom)  # it really zoomed in
+    assert CAMERA_MIN_ZOOM <= first[0] <= CAMERA_MAX_ZOOM
+
     for _ in range(REPEAT):
         tags["viewport_command"]("frame")
         tags["render_view"]()
         assert _camera(state) == first  # bit-identical, not merely close
-    # The drawlist camera is a scroll, so the zoom never moved (and never shrank).
-    assert state.graph_zoom == zoom_before
-    assert state.graph_zoom >= CAMERA_MIN_ZOOM
+
+    # Back to the whole drawing: A is the absolute fit camera again.
+    tags["viewport_command"]("fit")
+    assert _camera(state) == fit_camera
+    assert CAMERA_MIN_ZOOM <= state.graph_zoom <= CAMERA_MAX_ZOOM
 
 
 def test_frame_selected_100x_is_identical_l1_node_editor(ui, monkeypatch) -> None:
@@ -207,6 +228,14 @@ def test_fit_all_100x_is_identical(ui, monkeypatch, level: str) -> None:
 
     tags["viewport_command"]("fit")
     first = _camera(state)
+    if level == "overview":
+        # (a) A is the absolute fit of the 1:1 layout model, within the camera range.
+        bounds = diagram.diagram_design_bounds(state, *diagram.diagram_parent_size())
+        expected = camera_for_bounds(
+            bounds, *tags["zoom_state"]["view_size"], max_zoom=CAMERA_MAX_ZOOM
+        )
+        assert first == pytest.approx((expected.zoom, expected.pan_x, expected.pan_y), abs=1e-9)
+        assert CAMERA_MIN_ZOOM <= first[0] <= CAMERA_MAX_ZOOM
     for _ in range(REPEAT):
         tags["viewport_command"]("fit")
         tags["render_view"]()
@@ -557,18 +586,29 @@ def test_l0_overview_default_camera_is_centred_and_stable(ui) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 11. The drawlist camera is a *scroll*: F/A never touch zoom on L0 / L2
+# 11. L0 F/A are absolute cameras again; L2 stays the constant 1:1 camera
 # ---------------------------------------------------------------------------
-def test_drawlist_levels_never_change_zoom_on_frame_or_fit(ui) -> None:
+def test_drawlist_levels_apply_absolute_cameras(ui) -> None:
     state, tags = ui
     tags["refresh_all"]()
-    # L0 overview: wheel-zoom to a deliberate level, then F/A must preserve it.
+    tags["render_view"]()
+    fit_camera = _camera(state)
+
+    # L0 overview: wheel-zoom to a deliberate level, then A restores the absolute fit.
     state.set_viewport(Viewport(1.6, 0.0, 0.0))
     tags["render_view"]()
-    for command in ("frame", "fit", "frame", "fit"):
-        tags["viewport_command"](command)
+    for _ in range(5):
+        tags["viewport_command"]("fit")
         tags["render_view"]()
-        assert state.graph_zoom == pytest.approx(1.6, abs=1e-12)
+        assert _camera(state) == fit_camera
+
+    # F with no diagram selection falls back to the same Fit All camera.
+    state.diagram_selected = None
+    state.set_viewport(Viewport(1.9, 0.0, 0.0))
+    tags["render_view"]()
+    tags["viewport_command"]("frame")
+    tags["render_view"]()
+    assert _camera(state) == fit_camera
 
     # L2 module view: the diagram is drawn 1:1, so the absolute camera is 100% and
     # never accumulates either.
@@ -580,3 +620,57 @@ def test_drawlist_levels_never_change_zoom_on_frame_or_fit(ui) -> None:
         tags["viewport_command"]("frame")
         tags["viewport_command"]("fit")
         assert _camera(state) == (1.0, 0.0, 0.0)
+
+
+# ---------------------------------------------------------------------------
+# 12. The interactive floor: the diagram cannot be wheel-zoomed below 0.55
+# ---------------------------------------------------------------------------
+def test_diagram_wheel_zoom_never_goes_below_the_floor(ui) -> None:
+    state, tags = ui
+    assert tags["view_kind"]() == "diagram"
+    assert state.graph_zoom >= DIAGRAM_MIN_ZOOM
+
+    # 200 wheel-out events (the real UI path: _on_mouse_wheel -> _apply_zoom).
+    for _ in range(200):
+        tags["apply_zoom"](state.graph_zoom / 1.1, (300.0, 200.0))
+    assert state.graph_zoom == pytest.approx(DIAGRAM_MIN_ZOOM, abs=1e-12)
+
+    # A deliberately tiny request is clamped to the same hard floor, not accepted.
+    tags["apply_zoom"](0.05, (300.0, 200.0))
+    assert state.graph_zoom == pytest.approx(DIAGRAM_MIN_ZOOM, abs=1e-12)
+
+    # The node editor keeps a slightly wider (but still reasonable) floor.
+    state.dive_into("L1", BLOCK)
+    tags["refresh_all"]()
+    assert tags["view_kind"]() == "graph"
+    for _ in range(200):
+        tags["apply_zoom"](state.graph_zoom / 1.1, (300.0, 200.0))
+    assert state.graph_zoom == pytest.approx(NODE_EDITOR_MIN_ZOOM, abs=1e-12)
+    assert NODE_EDITOR_MIN_ZOOM < DIAGRAM_MIN_ZOOM
+
+
+# ---------------------------------------------------------------------------
+# 13. (d) Camera commands / wheel zooms never move the blueprint
+# ---------------------------------------------------------------------------
+def test_l0_fit_frame_and_wheel_zoom_never_mutate_graph_space(ui) -> None:
+    state, tags = ui
+    positions_before = _node_positions(state)
+    params_before = state.inf_full.ledger.total_params
+
+    for _ in range(60):
+        tags["apply_zoom"](state.graph_zoom / 1.1, (300.0, 200.0))
+    assert _camera(state)[0] == pytest.approx(DIAGRAM_MIN_ZOOM, abs=1e-12)
+    tags["viewport_command"]("fit")
+    tags["render_view"]()
+
+    _select_l0_layer(state, tags, layer=2)
+    for _ in range(20):
+        tags["viewport_command"]("frame")
+        tags["render_view"]()
+    tags["viewport_command"]("fit")
+    tags["render_view"]()
+
+    assert _node_positions(state) == positions_before
+    assert state.inf_full.ledger.total_params == params_before
+    state.recompute()
+    assert state.inf_full.ledger.total_params == params_before

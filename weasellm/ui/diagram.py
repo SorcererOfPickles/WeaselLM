@@ -25,7 +25,7 @@ from weasellm.ui.theme import (
     get_active_theme,
     get_tokens,
 )
-from weasellm.ui.viewport import Bounds
+from weasellm.ui.viewport import Bounds, Rect, bounds_from_rects
 
 #: Content bounds of the last drawn tower (zoom=1 units) so the app can Fit All it.
 _LAST_DIAGRAM_BOUNDS: Bounds | None = None
@@ -520,7 +520,10 @@ def _refit_drawlist(
     # Centre the content horizontally in the padded area; a drawing wider than the
     # canvas simply starts at the padding and the container scrollbar takes over.
     origin_x = pad + max(0.0, (canvas_w - 2 * pad - content_w) / 2.0) - _DRAW.min_x
-    origin_y = pad - _DRAW.min_y
+    # Centre vertically too when the drawing is shorter than the canvas (the L0 fit
+    # camera frames the layout model, so a width-limited fit leaves spare height;
+    # without this the drawing would hug the top edge and look off-centre).
+    origin_y = pad + max(0.0, (canvas_h - 2 * pad - content_h) / 2.0) - _DRAW.min_y
     plan = (canvas_w, canvas_h, origin_x, origin_y)
     _DRAW.plan = plan
     _DRAW.retrying = True
@@ -908,6 +911,17 @@ def diagram_parent_size(parent_tag="canvas_container", fallback: tuple[int, int]
     return _parent_extent(parent_tag, fallback)
 
 
+def _diagram_layout_width(parent_w: float = 0.0) -> float:
+    """Width of the 1:1 L0 layout model for a host width (camera-independent)."""
+    try:
+        width_in = float(parent_w)
+    except (TypeError, ValueError):
+        width_in = 0.0
+    if not math.isfinite(width_in) or width_in <= 0.0:
+        width_in = 878.0
+    return min(854.0, max(700.0, width_in - 20.0))
+
+
 def diagram_design_bounds(
     state: AppState,
     parent_w: float = 0.0,
@@ -920,22 +934,130 @@ def diagram_design_bounds(
     current zoom - so a re-render (``_refit_drawlist`` shifting ``origin_x``) cannot
     change the result of a repeated command.
     """
-    try:
-        width_in = float(parent_w)
-        height_in = float(parent_h)
-    except (TypeError, ValueError):
-        width_in = height_in = 0.0
-    if not math.isfinite(width_in) or width_in <= 0.0:
-        width_in = 878.0
-    if not math.isfinite(height_in) or height_in <= 0.0:
-        height_in = 500.0
-    layout_w = min(854.0, max(700.0, width_in - 20.0))
+    layout_w = _diagram_layout_width(parent_w)
     wb_plan = resolve_weight_bindings(state.blueprint)
     if _needs_topological_flow(state, wb_plan):
         height = topology_design_height(state, 1.0)
     else:
         height = tower_design_height(state)
     return Bounds(0.0, 0.0, max(1.0, layout_w), max(1.0, height))
+
+
+# ---------------------------------------------------------------------------
+# Design-space boxes of the selectable L0 elements (Frame Selected)
+# ---------------------------------------------------------------------------
+def _tower_design_layer_rects(state: AppState, layout_w: float) -> dict[str, Rect]:
+    """Design-space (zoom == 1) rectangles of the L0 tower layer rows.
+
+    Replays the exact stack-up of :func:`render_2d_diagram` at 1:1 - title offset,
+    input + embedding boxes, then one row per displayed layer.  These are layout-model
+    coordinates, so they are the same for every camera.
+    """
+    gc = state.blueprint.global_config
+    n_layers = max(1, gc.n_layers)
+    selected = max(1, min(n_layers, state.selected_layer))
+    rects: dict[str, Rect] = {}
+    cx = layout_w / 2.0
+    box_w = 340.0
+    box_h = 30.0
+    gap = 9.0
+    layer_h = 26.0
+    layer_gap = 7.0
+    y = 40.0 + (box_h + gap) * 2.0  # title offset + input + embedding
+    for item in _display_layers(n_layers, selected):
+        if item is None:
+            y += 24.0  # "... N layers ..." ellipsis row
+            continue
+        rects[f"L0:layer:{item}"] = Rect(cx - box_w / 2.0, y, box_w, layer_h)
+        y += layer_h + layer_gap
+    return rects
+
+
+def _topology_design_rects(state: AppState, layout_w: float) -> dict[str, Rect]:
+    """Design-space (zoom == 1) rectangles of the L0 topological-flow boxes.
+
+    Only the Repeat containers are selectable there.  The vertical cursor mirrors the
+    layout loop of :func:`_render_topological_flow` at 1:1 (node row heights, Repeat
+    container heights and the arrow gap after each stage).
+    """
+    bp = state.blueprint
+    expand_loops = bool(getattr(state, "expand_loops", False))
+    node_map = {n.id: n for n in bp.graph.nodes}
+    dag = getattr(state, "dag_full", None) or getattr(state, "dag", None)
+    if dag is not None and dag.root_order:
+        ordered = [node_map[nid] for nid in dag.root_order if nid in node_map]
+    else:
+        ordered = list(bp.graph.nodes)
+    # Inactive MTP heads are drawn as a bottom toggle chip, not in the main chain.
+    flow_nodes = [
+        n for n in ordered if not (n.type == "MTP" and float(n.params.get("weight", 0.0)) <= 0.0)
+    ]
+    cx = layout_w / 2.0
+    box_w = 340.0
+    box_h = 28.0
+    trap_h = 32.0
+    arrow_gap = 22.0
+    y = 40.0
+    seq_div = 1
+    rects: dict[str, Rect] = {}
+    for idx, node in enumerate(flow_nodes):
+        scale = _seq_width_scale(seq_div)
+        if node.type == "Chunk":
+            seq_div *= max(1, int(node.params.get("chunk_size", 4)))
+            y += trap_h
+        elif node.type == "Unchunk":
+            seq_div = max(1, seq_div // max(1, int(node.params.get("chunk_size", 4))))
+            y += trap_h
+        elif node.type == "Repeat":
+            height = float(_repeat_container_height(node, bp, expand_loops, 1.0))
+            mod_cap = float(node.params.get("mod_capacity", 1.0))
+            if expand_loops:
+                if mod_cap < 1.0:
+                    width = max(620.0, float(int(400 * 1.68)))
+                else:
+                    width = max(540.0, float(int(400 * 1.48)))
+            else:
+                width = max(208.0, float(int(400 * scale)))
+            rects[f"L0:repeat:{node.id}"] = Rect(cx - width / 2.0, y, width, height)
+            y += height
+        elif node.type == "Add":
+            y += 24.0
+        else:
+            y += box_h
+        # Outgoing wire + tensor-shape pill: every stage but the last reserves a gap;
+        # the last node also gets one when it is the explicitly drawn LM head.
+        if idx < len(flow_nodes) - 1 or node.id == "lm_head" or node.type == "Linear":
+            y += arrow_gap
+    return rects
+
+
+def diagram_selection_design_bounds(
+    state: AppState,
+    selection_key: str | None,
+    parent_w: float = 0.0,
+    parent_h: float = 0.0,
+) -> Bounds | None:
+    """Design-space box of one selected L0 box, or ``None`` when nothing matches.
+
+    ``selection_key`` is ``state.diagram_selected`` (``L0:layer:<n>`` in the stacked
+    tower or ``L0:repeat:<node id>`` in the topological flow).  The box comes from the
+    same 1:1 layout model as :func:`diagram_design_bounds`; it is never measured from
+    the rendered drawlist nor divided by the current zoom, so Frame Selected is
+    absolute and idempotent.
+    """
+    key = str(selection_key or "")
+    if not key:
+        return None
+    layout_w = _diagram_layout_width(parent_w)
+    wb_plan = resolve_weight_bindings(state.blueprint)
+    if _needs_topological_flow(state, wb_plan):
+        rects = _topology_design_rects(state, layout_w)
+    else:
+        rects = _tower_design_layer_rects(state, layout_w)
+    rect = rects.get(key)
+    if rect is None:
+        return None
+    return bounds_from_rects([rect])
 
 
 def _node_out_shapes(state: AppState) -> dict[str, str]:
