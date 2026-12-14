@@ -823,6 +823,31 @@ def has_gui_enum(node_type: str, parameter: str) -> bool:
     return bool(selectable_values(node_type, parameter))
 
 
+def closed_set_parameters() -> tuple[tuple[str, str], ...]:
+    """Every ``(node_type, parameter)`` whose accepted values are a closed set.
+
+    A closed set has an ``ANY_OTHER`` row, so a value outside the table is an error
+    rather than a pass-through.  Every one of these parameters must be described by a
+    picker mapping derived from this registry -- never by a hand-maintained table that
+    can miss a parameter added later (which is how the inspector ended up with a
+    ``None`` label mapping and an ``AttributeError`` in its combo callback).
+    """
+    return tuple(
+        (node_type, parameter)
+        for (node_type, parameter) in CAPABILITIES
+        if is_closed(node_type, parameter)
+    )
+
+
+def gui_enum_parameters() -> tuple[tuple[str, str], ...]:
+    """Every ``(node_type, parameter)`` the inspector must render as a registry picker."""
+    return tuple(
+        (node_type, parameter)
+        for (node_type, parameter) in CAPABILITIES
+        if has_gui_enum(node_type, parameter)
+    )
+
+
 def non_causal_parameters() -> tuple[tuple[str, str, str], ...]:
     """``(node_type, parameter, value)`` triples that break token causality on purpose."""
     return tuple(

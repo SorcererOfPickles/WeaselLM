@@ -18,6 +18,7 @@ from weasellm.registry.capabilities import (
     is_ineffective_parameter,
     selectable_values,
 )
+from weasellm.registry.nodes import NODE_REGISTRY
 from weasellm.ui.canvas import get_selected_node_ids
 from weasellm.ui.i18n import is_en, t
 from weasellm.ui.state import AppState
@@ -25,6 +26,45 @@ from weasellm.ui.theme import draw_inverted_header, get_active_theme, get_tokens
 
 #: Suffix appended to a selectable-but-experimental combo entry.
 _EXPERIMENTAL_BADGE = "  [EXPERIMENTAL]"
+
+
+def _combo_value(mapping: dict[str, str] | None, label: object) -> str:
+    """Resolve a combo label to the value stored on the node.
+
+    ``mapping`` is the label -> value table built by :func:`_combo_options` from the
+    capability registry.  A widget callback can still run with no table (an older
+    project carries a parameter the current table does not describe, or a rebuild
+    replaced the table under a live popup).  The old code called ``mapping.get(...)``
+    unconditionally, so a ``None`` table raised ``AttributeError: 'NoneType' object
+    has no attribute 'get'`` inside the callback and aborted the whole inspector
+    refresh.  An unmapped label now falls back to its raw text.
+    """
+    text = str(label)
+    if not mapping:
+        return text
+    return mapping.get(text, text)
+
+
+def _is_legacy_parameter(node_type: str, parameter: str) -> bool:
+    """True for a string field the current node spec and capability registry do not know.
+
+    Old projects carry parameters that a later release removed or renamed.  Nothing in
+    the current registry describes them, so the inspector cannot offer a valid value
+    set; showing them read-only keeps the value visible (and saved) without pretending
+    an edit would change the model.
+    """
+    spec = NODE_REGISTRY.get(node_type)
+    if spec is not None and parameter in spec.default_params:
+        return False
+    return not capabilities_for(node_type, parameter)
+
+
+_LEGACY_PARAMETER_NOTE = (
+    "{parameter}：旧工程遗留字段，当前注册表已不再认识它（可能已被移除或改名），"
+    "代码生成器不会读取；这里只读展示，避免把无效果的修改存回工程。 / legacy field "
+    "unknown to the current registry (removed or renamed); codegen never reads it, so "
+    "it is displayed read-only."
+)
 
 
 def _combo_options(node_type: str, parameter: str) -> tuple[list[str], dict[str, str]]:
@@ -293,6 +333,12 @@ def render_inspector_panel(
                 # Enum-like argument: the capability registry decides the options, so an
                 # unimplemented value can no longer be selected and silently degraded.
                 labels, mapping = _combo_options(sel_node.type, k)
+                # ``_combo_options`` is registry-derived and always returns a dict, but a
+                # stale/renamed parameter must never be able to hand this block a ``None``
+                # table: both the default-selection scan and the callback would raise
+                # ``AttributeError: 'NoneType' object has no attribute 'get'``.
+                labels = list(labels or [])
+                mapping = dict(mapping or {})
                 current = str(v)
                 default_label = next(
                     (label for label, value in mapping.items() if value == current), current
@@ -304,7 +350,7 @@ def render_inspector_panel(
                     user_data=k,
                     parent=parent_tag,
                     callback=lambda s, a, key, mapping=mapping: _set_node_param(
-                        key, mapping.get(str(a), str(a))
+                        key, _combo_value(mapping, a)
                     ),
                 )
                 tooltip_lines, summary = _option_notes(sel_node.type, k)
@@ -318,6 +364,23 @@ def render_inspector_panel(
                         wrap=340,
                         color=(210, 150, 120),
                     )
+            elif isinstance(v, str) and _is_legacy_parameter(sel_node.type, k):
+                # A field the current node spec and the capability registry no longer
+                # know: removed or renamed by a newer release.  Read-only, because an
+                # editor would store a value codegen never reads.
+                dpg.add_input_text(
+                    label=k,
+                    default_value=str(v),
+                    readonly=True,
+                    user_data=k,
+                    parent=parent_tag,
+                )
+                dpg.add_text(
+                    _LEGACY_PARAMETER_NOTE.format(parameter=k),
+                    parent=parent_tag,
+                    wrap=340,
+                    color=(210, 150, 120),
+                )
             elif isinstance(v, str):
                 dpg.add_input_text(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, str(a)))
 

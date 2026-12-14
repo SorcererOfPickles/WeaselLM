@@ -1146,7 +1146,6 @@ def render_node_canvas(
 
     # Right-click context menu on the canvas container (node_editor itself rejects mvClickedHandler)
     ctx_tag = "canvas_context_menu"
-    _safe_delete(ctx_tag)
     is_l3 = graph_key.startswith("L3:")
     # One allow-list for every level, supplied by app.py (`_node_types_for_level`), so the
     # right-click menu can no longer offer nodes that this level cannot create -- including
@@ -1170,27 +1169,16 @@ def render_node_canvas(
         if on_add_node is not None:
             on_add_node(node_type, _ctx_anchor())
 
-    # The context-menu window is rebuilt on every render pass.  If a previous instance
-    # survived (level switch, a rebuild that happened while the menu was open, DPG id
-    # recycling), ``add_window`` raises ``Alias already exists`` and, because it happens
-    # inside ``contextlib``'s ``__enter__``, the exception escapes as
-    # "Error: [1009] No container to pop" and takes the whole UI down.  Delete the stale
-    # item first, and never let a menu rebuild be fatal.
-    if dpg.does_item_exist(ctx_tag):
-        try:
-            dpg.delete_item(ctx_tag)
-        except Exception:  # noqa: BLE001 - a stale menu must never break the canvas
-            pass
-    try:
-        ctx_menu = dpg.window(
-            tag=ctx_tag, popup=True, show=False, no_title_bar=True,
-            no_resize=True, autosize=False, width=260,
-        )
-    except Exception as exc:  # noqa: BLE001 - degraded but alive beats a crash
-        _log_ctx_menu_failure(exc)
-        return
-
-    with ctx_menu:
+    # The popup is rebuilt on every render pass.  ``dpg.window`` is a context manager,
+    # so nothing is created by the call itself: ``add_window`` runs inside ``__enter__``
+    # and its wrapper pops the container stack in a ``finally``.  If the tag is still
+    # taken (an old popup survived a level switch, DPG id reuse, a crashed frame), that
+    # ``add_window`` raises "Alias already exists" and the ``finally`` pops a container
+    # that was never pushed: the ``[1009] No container to pop`` escapes ``__enter__``,
+    # *after* which every later ``add_*`` call has lost its parent.  Freeing the tag
+    # before entering the block is therefore mandatory; a tag that cannot be freed
+    # aborts only the menu (which the caller catches), never the canvas.
+    def _populate_ctx_menu() -> None:
         if on_add_node is not None:
             with dpg.menu(label="添加节点" if plain_mode else "Add Node"):
                 if not addable:
@@ -1262,6 +1250,35 @@ def render_node_canvas(
                 label="重做" if plain_mode else "Redo",
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_redo()),
             )
+
+    def _build_ctx_menu() -> None:
+        """(Re)create the right-click popup with a plain ``with dpg.window(...)`` block.
+
+        A tag that survived the previous frame is deleted first; if it cannot be freed,
+        this raises *before* entering the context manager, so the broken pop in
+        ``dpg.window`` ("[1009] No container to pop") can never run and unbalance the
+        container stack of the node editor.
+        """
+        if dpg.does_item_exist(ctx_tag):
+            try:
+                dpg.delete_item(ctx_tag)
+            except Exception:  # noqa: BLE001 - a stale menu must never break the canvas
+                pass
+        if dpg.does_item_exist(ctx_tag):
+            raise RuntimeError(
+                f"stale context-menu tag {ctx_tag!r} could not be deleted; "
+                "skipping the menu instead of corrupting the container stack"
+            )
+        with dpg.window(
+            tag=ctx_tag, popup=True, show=False, no_title_bar=True,
+            no_resize=True, autosize=False, width=260,
+        ):
+            _populate_ctx_menu()
+
+    try:
+        _build_ctx_menu()
+    except Exception as exc:  # noqa: BLE001 - degraded but alive beats a crash
+        _log_ctx_menu_failure(exc)
 
     try:
         from weasellm.ui.theme import get_compact_panel_theme
