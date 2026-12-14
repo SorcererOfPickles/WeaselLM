@@ -1272,6 +1272,16 @@ def render_node_canvas(
         dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right, callback=lambda: _open_ctx())
 
 
+def get_canvas_editor_id() -> int | str | None:
+    """Tag of the live node editor, or ``None`` when the canvas is a drawlist view.
+
+    Exposed for ``app._mouse_over_canvas``: a child window's ``is_item_hovered`` state
+    does not become true when a *child* (the node editor, a node, a drawlist) is under
+    the cursor, so the hover guard must inspect the widgets that actually receive input.
+    """
+    return _LIVE_EDITOR_ID
+
+
 def hit_test_node(window_pos: tuple[float, float]) -> str | None:
     """Node id under a window-space point, using the live node rectangles."""
     x, y = float(window_pos[0]), float(window_pos[1])
@@ -1354,6 +1364,7 @@ __all__ = [
     "get_canvas_size",
     "get_canvas_placement",
     "get_canvas_origin",
+    "get_canvas_editor_id",
     "get_canvas_content_bounds",
     "get_canvas_selection_bounds",
     "graph_layout_positions",

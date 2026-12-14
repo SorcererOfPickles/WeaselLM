@@ -24,6 +24,7 @@ from weasellm.ui.canvas import (
     cursor_graph_position,
     edges_near_point,
     get_canvas_content_bounds,
+    get_canvas_editor_id,
     get_canvas_origin,
     get_canvas_placement,
     get_canvas_selection_bounds,
@@ -45,6 +46,7 @@ from weasellm.ui.diagram import (
     diagram_selection_design_bounds,
     get_last_diagram_hit_rects,
     get_last_drawlist_geometry,
+    get_last_drawlist_tag,
     get_last_module_bounds,
     render_2d_diagram,
     render_module_internals,
@@ -906,48 +908,129 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             return None
         return browser.window_tag
 
+    def _item_rect(tag) -> tuple[float, float, float, float] | None:
+        """Absolute viewport rect ``(x1, y1, x2, y2)`` of an item, or ``None``."""
+        try:
+            item_state = dpg.get_item_state(tag)
+            rmin = item_state.get("rect_min") or item_state.get("pos")
+            rsize = item_state.get("rect_size")
+        except Exception:  # noqa: BLE001 - stale tag / layout not ready
+            return None
+        if not rmin or not rsize:
+            return None
+        try:
+            x, y = float(rmin[0]), float(rmin[1])
+            w, h = float(rsize[0]), float(rsize[1])
+        except (TypeError, ValueError, IndexError):
+            return None
+        if w <= 0.0 or h <= 0.0:
+            return None
+        return x, y, x + w, y + h
+
+    def _point_in_rect(pos, rect: tuple[float, float, float, float] | None) -> bool:
+        if rect is None or not pos:
+            return False
+        x, y = float(pos[0]), float(pos[1])
+        return rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]
+
+    def _overlay_under_mouse(pos) -> bool:
+        """A popup/floating window that must keep the wheel and clicks for itself."""
+        overlays = ["log_window", "canvas_context_menu", "diagram_context_menu", "tab_search_popup"]
+        browser_tag = _browser_window_tag()
+        if browser_tag is not None:
+            overlays.append(browser_tag)
+        for overlay in overlays:
+            try:
+                if not dpg.does_item_exist(overlay):
+                    continue
+                if not dpg.get_item_configuration(overlay).get("show"):
+                    continue
+            except Exception:  # noqa: BLE001 - a torn-down popup is not hovered
+                continue
+            # A window's own "hovered" flag is false while a child widget is under the
+            # cursor (the file browser is all children), so the rectangle is checked too.
+            if _point_in_rect(pos, _item_rect(overlay)):
+                return True
+            try:
+                if dpg.is_item_hovered(overlay):
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+        return False
+
+    def _canvas_hover_tags() -> list[int | str]:
+        """The widgets that actually receive input inside the canvas container.
+
+        ``is_item_hovered("canvas_container")`` is false whenever the cursor is over a
+        *child* of the container: the node editor, a node inside it, or the L0/L2
+        drawlist.  The parent's hover state alone therefore looked like "the pointer is
+        not on the canvas" and blocked wheel zoom and double-click dive.
+        """
+        tags: list[int | str] = ["canvas_container"]
+        for getter in (get_canvas_editor_id, get_last_drawlist_tag):
+            try:
+                tag = getter()
+            except Exception:  # noqa: BLE001 - no live canvas yet
+                tag = None
+            if tag is not None:
+                tags.append(tag)
+        tags.append("l3_editor_wrap")
+        return tags
+
+    def _canvas_widget_rect() -> tuple[float, float, float, float] | None:
+        """Rect of the live node editor / drawlist (the container has no rect in DPG)."""
+        for tag in _canvas_hover_tags():
+            if tag == "canvas_container":
+                continue
+            rect = _item_rect(tag)
+            if rect is not None:
+                return rect
+        return None
+
     def _mouse_over_canvas() -> bool:
         """True when the cursor is genuinely over the graph canvas.
 
-        A floating window (the system log) sits on top of the canvas, so the geometry test
-        alone claimed "over the canvas" and scrolling inside the log also zoomed the graph.
-        DearPyGui knows which item is hovered, and that answer already accounts for window
-        stacking, so it is tried first; the geometry test stays as a fallback.
+        Floats (the system log, menus, the file browser) are checked first because they
+        can sit on top of the canvas; then the canvas *children* are asked, since a
+        child window does not report itself hovered while a child is under the cursor.
+        The older geometry test remains as a fallback for builds without a hover API.
         """
         pos = dpg.get_mouse_pos(local=False)
         if not pos:
             return False
+        x, y = float(pos[0]), float(pos[1])
         try:
-            overlays = ["log_window"]
-            browser_tag = _browser_window_tag()
-            if browser_tag is not None:
-                overlays.append(browser_tag)
-            for overlay in overlays:
-                if dpg.does_item_exist(overlay) and dpg.get_item_configuration(overlay).get("show"):
-                    if dpg.is_item_hovered(overlay):
-                        return False
-            if dpg.does_item_exist("canvas_container") and dpg.is_item_hovered("canvas_container"):
+            if _overlay_under_mouse(pos):
+                return False
+            # The right-hand panels are never the canvas, even when a zoomed drawlist
+            # is logically wider than its clipped container.
+            right_w = 420.0
+            try:
+                measured = float(dpg.get_item_rect_size("right_panel")[0])
+                if measured > 200.0:
+                    right_w = measured
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                client_w = float(dpg.get_viewport_client_width())
+            except Exception:  # noqa: BLE001
+                client_w = 0.0
+            if y < 96.0 or x < 0.0 or (client_w > 0.0 and x > client_w - right_w - 4.0):
+                return False
+
+            for tag in _canvas_hover_tags():
+                if not dpg.does_item_exist(tag):
+                    continue
+                if dpg.is_item_hovered(tag):
+                    return True
+            # Nothing reports hover, but inside the canvas widget is still the canvas
+            # (some DPG builds only flag the parent or the drawlist, not both).
+            if _point_in_rect(pos, _canvas_widget_rect()):
                 return True
             if dpg.does_item_exist("canvas_container"):
-                # Hover API available and says "not the canvas": respect it.
                 return False
         except Exception:  # noqa: BLE001 - older DPG builds: fall back to geometry
             pass
-        x, y = float(pos[0]), float(pos[1])
-        right_w = 420.0
-        try:
-            measured = float(dpg.get_item_rect_size("right_panel")[0])
-            if measured > 200.0:
-                right_w = measured
-        except Exception:
-            pass
-        try:
-            client_w = float(dpg.get_viewport_client_width())
-        except Exception:
-            return False
-        # Above this line live the menu bar, brand bar and the graph toolbar.
-        if y < 96.0 or x < 0.0 or x > client_w - right_w - 4.0:
-            return False
         origin = _canvas_rect_min()
         if origin is not None:
             w, h = _canvas_view_size()
@@ -3599,6 +3682,12 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["apply_zoom"] = _apply_zoom  # type: ignore[assignment]
     tags["pan_by"] = _pan_by  # type: ignore[assignment]
     tags["view_kind"] = _current_view_kind  # type: ignore[assignment]
+    # Input plumbing is exposed so tests can fire the *registered* handlers with a
+    # real viewport instead of re-implementing the guard in the test.
+    tags["mouse_over_canvas"] = _mouse_over_canvas  # type: ignore[assignment]
+    tags["on_mouse_wheel"] = _on_mouse_wheel  # type: ignore[assignment]
+    tags["on_mouse_click"] = _on_mouse_click  # type: ignore[assignment]
+    tags["on_middle_drag"] = _on_middle_drag  # type: ignore[assignment]
     # Project I/O entry points (the same callbacks the File menu uses).
     tags["open_loom"] = _open_loom  # type: ignore[assignment]
     tags["save_loom_as"] = _save_loom_as  # type: ignore[assignment]

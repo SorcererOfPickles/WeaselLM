@@ -34,6 +34,10 @@ _LAST_DIAGRAM_BOUNDS: Bounds | None = None
 _LAST_MODULE_BOUNDS: Bounds | None = None
 #: Canvas/origin/content box of the most recent diagram draw (inspection + tests).
 _LAST_DRAWLIST_GEOMETRY: "DrawListGeometry | None" = None
+#: Tag of the drawlist that is actually on screen (the last pass of a refit rebuild).
+_LAST_DRAWLIST_TAG: int | str | None = None
+#: The click callback bound to the on-screen drawlist (used by tests / input guards).
+_LAST_CLICK_CALLBACK: Callable[..., None] | None = None
 
 #: Padding kept around a drawlist's measured content box (px).
 DRAWLIST_PADDING = 12.0
@@ -77,6 +81,32 @@ def _embedding_node_id(blueprint) -> str:
 def _unique_tag(prefix: str) -> str:
     """A fresh, globally unique tag (duplicate/stale ids are a real DearPyGui crash)."""
     return f"{prefix}_{next(_TAG_SEQ)}"
+
+
+def _new_drawlist_tag(prefix: str) -> str:
+    """Allocate a drawlist tag and remember it as the one that is on screen."""
+    global _LAST_DRAWLIST_TAG
+    tag = _unique_tag(prefix)
+    _LAST_DRAWLIST_TAG = tag
+    return tag
+
+
+def get_last_drawlist_tag() -> int | str | None:
+    """Tag of the drawlist currently on screen, or ``None`` before the first draw.
+
+    ``app._mouse_over_canvas`` needs it because the hosting child window does not
+    report "hovered" while the cursor is over its drawlist child.
+    """
+    return _LAST_DRAWLIST_TAG
+
+
+def get_last_diagram_click_handler() -> Callable[..., None] | None:
+    """The click callback bound to the on-screen drawlist (``None`` before the first draw).
+
+    Tests route a click through *the same handler DearPyGui invokes* instead of calling
+    :func:`handle_diagram_click` directly, so a broken handler binding is caught.
+    """
+    return _LAST_CLICK_CALLBACK
 
 
 def _item_alive(tag) -> bool:
@@ -312,7 +342,9 @@ def _bind_diagram_click(drawlist_tag, prefix: str) -> None:
             return
         handle_diagram_click(float(mpos[0]) - float(rmin[0]), float(mpos[1]) - float(rmin[1]))
 
-    _safe_bind_click(drawlist_tag, _on_click, prefix=prefix)
+    if _safe_bind_click(drawlist_tag, _on_click, prefix=prefix) is not None:
+        global _LAST_CLICK_CALLBACK
+        _LAST_CLICK_CALLBACK = _on_click
 
 
 def _container_size(parent_tag) -> tuple[float, float]:
@@ -1186,7 +1218,7 @@ def _render_topological_flow(
     # diagram is re-rendered once with a larger canvas and a shifted origin.
     canvas_w, canvas_h, origin_x, origin_y = _drawlist_plan(layout_w, layout_h)
     _DRAW.reset((origin_x, origin_y))
-    drawlist_tag = _unique_tag("l0_topology_drawlist")
+    drawlist_tag = _new_drawlist_tag("l0_topology_drawlist")
 
     with dpg.drawlist(tag=drawlist_tag, width=canvas_w, height=canvas_h, parent=parent_tag):
         # The backdrop is canvas, not content: it is neither shifted nor measured.
@@ -1782,7 +1814,7 @@ def render_2d_diagram(
 
     canvas_w, canvas_h, origin_x, origin_y = _drawlist_plan(layout_w, layout_h)
     _DRAW.reset((origin_x, origin_y))
-    drawlist_tag = _unique_tag("l0_tower_drawlist")
+    drawlist_tag = _new_drawlist_tag("l0_tower_drawlist")
 
     with dpg.drawlist(tag=drawlist_tag, width=canvas_w, height=canvas_h, parent=parent_tag):
         # The backdrop is canvas, not content: it is neither shifted nor measured.
@@ -2150,7 +2182,7 @@ def render_module_internals(
         parent_w, _ = _parent_extent(parent_tag)
         layout_w = min(854, max(600, parent_w - 16))
         layout_h = 145
-        drawlist_tag = _unique_tag("l2_attn_drawlist")
+        drawlist_tag = _new_drawlist_tag("l2_attn_drawlist")
 
         def _draw_attn_flow() -> None:
             global _LAST_MODULE_BOUNDS
@@ -2390,7 +2422,7 @@ def render_module_internals(
         parent_w, _ = _parent_extent(parent_tag)
         layout_w = min(854, max(600, parent_w - 16))
         layout_h = 190
-        drawlist_tag = _unique_tag("l2_ffn_drawlist")
+        drawlist_tag = _new_drawlist_tag("l2_ffn_drawlist")
 
         def _draw_ffn_flow() -> None:
             global _LAST_MODULE_BOUNDS
@@ -2516,7 +2548,7 @@ def render_module_internals(
         parent_w, _ = _parent_extent(parent_tag)
         layout_w = min(854, max(600, parent_w - 16))
         layout_h = 165
-        drawlist_tag = _unique_tag("l2_moe_drawlist")
+        drawlist_tag = _new_drawlist_tag("l2_moe_drawlist")
 
         def _draw_moe_flow() -> None:
             global _LAST_MODULE_BOUNDS
