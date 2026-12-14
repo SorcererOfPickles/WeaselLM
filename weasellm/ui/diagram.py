@@ -17,7 +17,14 @@ from typing import Callable, Iterable
 import dearpygui.dearpygui as dpg
 
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
-from weasellm.registry.capabilities import hidden_values, selectable_values
+from weasellm.registry.capabilities import (
+    ATTN_MODE_LABELS_ZH,
+    MASK_TYPE_LABELS_ZH,
+    MECHANISM_LABELS_ZH,
+    ROPE_MODE_LABELS_ZH,
+    hidden_values,
+    selectable_values,
+)
 from weasellm.registry.nodes import derive_model_semantics
 from weasellm.schema import GlobalConfig, NodeDef, SymbolicDim, TensorShape
 from weasellm.ui.i18n import is_en, t
@@ -618,20 +625,15 @@ _SAGE_FILL = (32, 38, 24, 255)
 _CONTAINER_FILL = (18, 21, 14, 255)
 _PILL_FILL = (20, 23, 15, 240)
 
-_ATTN_MODE_TO_ZH = {"self": "自注意力", "cross": "交叉注意力"}
+#: Labels are presentation strings from the registry module; the callbacks below still
+#: write the bare values (``_*_FROM_ZH`` maps a label back to a registry value).
+_ATTN_MODE_TO_ZH = ATTN_MODE_LABELS_ZH
 _ATTN_MODE_FROM_ZH = {v: k for k, v in _ATTN_MODE_TO_ZH.items()}
 
-_MASK_TYPE_TO_ZH = {
-    "causal": "全局因果",
-    "sliding_window": "局部滑窗",
-    "bidirectional": "双向注意力（非因果）",
-}
+_MASK_TYPE_TO_ZH = MASK_TYPE_LABELS_ZH
 _MASK_TYPE_FROM_ZH = {v: k for k, v in _MASK_TYPE_TO_ZH.items()}
 
-_MECHANISM_TO_ZH = {
-    "sdpa": "标准 Softmax",
-    "linear": "线性注意力（ELU+1 分块扫描）",
-}
+_MECHANISM_TO_ZH = MECHANISM_LABELS_ZH
 _MECHANISM_FROM_ZH = {v: k for k, v in _MECHANISM_TO_ZH.items()}
 
 
@@ -659,7 +661,12 @@ def _mask_type_hidden_note() -> str:
         f"{row.value} 不可选（{row.status.value}）：{row.reason}" for row in rows
     )
 
-_ROPE_MODE_TO_ZH = {"standard": "标准旋转编码", "none": "关闭位置编码"}
+# The L2 editor has historically displayed ``self`` as the token ``standard``; keep that
+# presentation key while the stored value stays the registry's ``self``/``none``.
+_ROPE_MODE_TO_ZH = {
+    "standard": ROPE_MODE_LABELS_ZH["self"],
+    "none": ROPE_MODE_LABELS_ZH["none"],
+}
 _ROPE_MODE_FROM_ZH = {v: k for k, v in _ROPE_MODE_TO_ZH.items()}
 
 

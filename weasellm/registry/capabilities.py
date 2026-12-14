@@ -48,6 +48,7 @@ Two things are not a single-value question and are therefore checked separately:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Iterable, Mapping
@@ -80,6 +81,59 @@ DEFAULT_MOD_ROUTING_MODE = "causal_threshold"
 
 #: MoD routing modes that use only the current token (safe on an LM training path).
 CAUSAL_MOD_ROUTING_MODES = frozenset({"causal_threshold"})
+
+#: Suffix appended to a selectable-but-experimental picker entry.  This is **display
+#: decoration only**: the value stored on a node parameter is always the bare registry
+#: value returned by :func:`selectable_values` (e.g. ``ffn_only``), never this label.
+EXPERIMENTAL_BADGE = "  [EXPERIMENTAL]"
+
+#: Human-facing labels the L2 plain-language editor uses for the attention controls.
+#: They are presentation strings, not parameter values: the GUI writes the registry value
+#: back.  They live here so the migration that recovers old blueprints and the editor
+#: share one table instead of drifting apart.
+ATTN_MODE_LABELS_ZH = {"self": "自注意力", "cross": "交叉注意力"}
+MASK_TYPE_LABELS_ZH = {
+    "causal": "全局因果",
+    "sliding_window": "局部滑窗",
+    "bidirectional": "双向注意力（非因果）",
+}
+MECHANISM_LABELS_ZH = {
+    "sdpa": "标准 Softmax",
+    "linear": "线性注意力（ELU+1 分块扫描）",
+}
+ROPE_MODE_LABELS_ZH = {"self": "标准旋转编码", "none": "关闭位置编码"}
+
+#: Labels that may still appear in old ``.loom`` files (the Chinese display labels above,
+#: plus the old RoPE display token ``standard``).  The first matching registry value wins;
+#: a label is never turned into a value unless that value is actually accepted for the
+#: parameter being migrated.
+_GUI_LABEL_ALIASES: dict[str, str] = {
+    label: value
+    for labels in (
+        ATTN_MODE_LABELS_ZH,
+        MASK_TYPE_LABELS_ZH,
+        MECHANISM_LABELS_ZH,
+        ROPE_MODE_LABELS_ZH,
+    )
+    for value, label in labels.items()
+}
+_GUI_LABEL_ALIASES["standard"] = "self"
+_GUI_LABEL_ALIASES_FOLDED: dict[str, str] = {
+    label.casefold(): value for label, value in _GUI_LABEL_ALIASES.items()
+}
+
+# Display decorations are stripped one unit at a time so a meaningful parenthetical inside
+# a legacy label (e.g. "线性注意力（ELU+1 分块扫描）") is not mistaken for a badge before
+# that full label has had a chance to resolve through the alias table.
+_DISPLAY_BRACKETS = r"(?:\[[^\[\]]*\]|\([^()]*\)|（[^（）]*）|【[^【】]*】)"
+_DISPLAY_WORDS = r"(?:EXPERIMENTAL|EXPERIMENT|BETA|PREVIEW|实验性|实验|预览|测试版|推荐|已弃用|弃用)"
+_DECORATION_UNIT = rf"(?:{_DISPLAY_BRACKETS}|{_DISPLAY_WORDS})"
+_TRAILING_DECORATION_RE = re.compile(
+    rf"(?:\s*[:\-–—]?\s*){_DECORATION_UNIT}\s*$", re.IGNORECASE
+)
+_LEADING_DECORATION_RE = re.compile(
+    rf"^\s*{_DECORATION_UNIT}(?:\s*[:\-–—]?\s*)", re.IGNORECASE
+)
 
 
 class CapabilityStatus(str, Enum):
@@ -837,6 +891,106 @@ def closed_set_parameters() -> tuple[tuple[str, str], ...]:
         for (node_type, parameter) in CAPABILITIES
         if is_closed(node_type, parameter)
     )
+
+
+def _display_label_candidates(label: object) -> list[str]:
+    """The label, then the label with one display decoration stripped at a time."""
+    current = str(label).strip()
+    if not current:
+        return []
+    out = [current]
+    seen = {current}
+    for _ in range(12):
+        nxt = _TRAILING_DECORATION_RE.sub("", current, count=1).strip()
+        if nxt == current:
+            nxt = _LEADING_DECORATION_RE.sub("", current, count=1).strip()
+        if not nxt or nxt == current or nxt in seen:
+            break
+        out.append(nxt)
+        seen.add(nxt)
+        current = nxt
+    return out
+
+
+def strip_display_decoration(label: object) -> str:
+    """Return ``label`` with its outermost display decorations removed.
+
+    Used only when no value table/registry context is available: the result is a cleaned
+    label, not a value looked up or constructed by the caller.  Callers that do have a
+    closed set should use :func:`canonical_value_from_label` so the returned value is one
+    of the registry's strings.
+    """
+    candidates = _display_label_candidates(label)
+    return candidates[-1] if candidates else str(label).strip()
+
+
+def canonical_value_from_label(label: object, values: Iterable[str]) -> str | None:
+    """Resolve a possibly decorated GUI label to one of ``values`` (or ``None``).
+
+    ``values`` is the closed set of registry values (normally:
+    :func:`selectable_values` for a picker, or every explicit value for migration).  The
+    result is always one of those strings - a parameter value is **never** assembled by
+    concatenating or slicing a label.  The label may be:
+
+    * a bare registry value (the normal case);
+    * a value plus the ``[EXPERIMENTAL]`` badge (regardless of spacing);
+    * a value plus any Chinese display suffix / parenthetical, e.g. ``ffn_only（实验性）``;
+    * an old Chinese display label from the L2 editor (``全局因果``, ``线性注意力…``, ...);
+    * that old label plus a badge.
+
+    Unknown labels resolve to ``None`` so callers can keep their old fallback behaviour.
+    """
+    explicit = tuple(dict.fromkeys(str(value) for value in values if value is not None))
+    if not explicit:
+        return None
+    folded_values: dict[str, str] = {}
+    for value in explicit:
+        folded_values.setdefault(value.casefold(), value)
+    longest_first = sorted(explicit, key=len, reverse=True)
+
+    for candidate in _display_label_candidates(label):
+        if candidate in explicit:
+            return candidate
+        folded = folded_values.get(candidate.casefold())
+        if folded is not None:
+            return folded
+        alias = _GUI_LABEL_ALIASES.get(candidate)
+        if alias is None:
+            alias = _GUI_LABEL_ALIASES_FOLDED.get(candidate.casefold())
+        if alias is not None and alias in explicit:
+            return alias
+        # Catch a suffix the GUI appended in another language: the label still starts
+        # (or ends) with an exact accepted value and the remainder is decoration only
+        # (no ASCII word characters, so "linear_attn" can never collapse to "linear").
+        for value in longest_first:
+            if candidate.startswith(value):
+                rest = candidate[len(value):]
+            elif candidate.endswith(value):
+                rest = candidate[: -len(value)]
+            else:
+                continue
+            if rest and not any(ch.isascii() and (ch.isalnum() or ch == "_") for ch in rest):
+                return value
+    return None
+
+
+def resolve_display_label(node_type: str, parameter: str, label: object) -> str | None:
+    """Resolve a display label for one closed parameter to an explicit registry value.
+
+    Every explicit row is considered (including ``NOT_IMPLEMENTED``/``UNEXPOSED``) so a
+    decorated legacy value is first recovered verbatim and can then be handled by the
+    dedicated migration rules (e.g. the ``linear_attn`` alias).
+    """
+    explicit = tuple(
+        row.value for row in capabilities_for(node_type, parameter) if row.value != ANY_OTHER
+    )
+    return canonical_value_from_label(label, explicit)
+
+
+def gui_label(node_type: str, parameter: str, value: str) -> str:
+    """The display label for ``value``; the badge is presentation-only."""
+    experimental = {row.value for row in experimental_values(node_type, parameter)}
+    return f"{value}{EXPERIMENTAL_BADGE}" if value in experimental else value
 
 
 def gui_enum_parameters() -> tuple[tuple[str, str], ...]:

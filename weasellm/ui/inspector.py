@@ -9,14 +9,18 @@ import dearpygui.dearpygui as dpg
 from weasellm.hardware import PROFILE_SPECS, detect_hardware_profile, resolve_profile
 from weasellm.registry.capabilities import (
     DEFAULT_MOD_ROUTING_MODE,
+    EXPERIMENTAL_BADGE,
     CapabilityStatus,
     capabilities_for,
+    canonical_value_from_label,
     experimental_values,
+    gui_label,
     has_gui_enum,
     hidden_values,
     ineffective_parameter_reason,
     is_ineffective_parameter,
     selectable_values,
+    strip_display_decoration,
 )
 from weasellm.registry.nodes import NODE_REGISTRY
 from weasellm.ui.canvas import get_selected_node_ids
@@ -24,12 +28,20 @@ from weasellm.ui.i18n import is_en, t
 from weasellm.ui.state import AppState
 from weasellm.ui.theme import draw_inverted_header, get_active_theme, get_tokens
 
-#: Suffix appended to a selectable-but-experimental combo entry.
-_EXPERIMENTAL_BADGE = "  [EXPERIMENTAL]"
+#: Suffix appended to a selectable-but-experimental combo entry.  Presentation only: see
+#: :data:`weasellm.registry.capabilities.EXPERIMENTAL_BADGE`.  Kept under this name for
+#: callers/tests that imported the private constant before it moved to the registry.
+_EXPERIMENTAL_BADGE = EXPERIMENTAL_BADGE
 
 
-def _combo_value(mapping: dict[str, str] | None, label: object) -> str:
-    """Resolve a combo label to the value stored on the node.
+def _combo_value(
+    mapping: dict[str, str] | None,
+    label: object,
+    *,
+    node_type: str | None = None,
+    parameter: str | None = None,
+) -> str:
+    """Resolve a combo label to the bare registry value stored on the node.
 
     ``mapping`` is the label -> value table built by :func:`_combo_options` from the
     capability registry.  A widget callback can still run with no table (an older
@@ -37,12 +49,32 @@ def _combo_value(mapping: dict[str, str] | None, label: object) -> str:
     replaced the table under a live popup).  The old code called ``mapping.get(...)``
     unconditionally, so a ``None`` table raised ``AttributeError: 'NoneType' object
     has no attribute 'get'`` inside the callback and aborted the whole inspector
-    refresh.  An unmapped label now falls back to its raw text.
+    refresh.
+
+    A direct table lookup is not sufficient either: a widget may hand back a label whose
+    decoration differs from the table key (DearPyGui/GUI versions vary the badge spacing
+    or append a Chinese suffix), and an old project may store one of those labels.  Those
+    labels are resolved back to one of the table's values (or the registry's
+    :func:`selectable_values`) by :func:`canonical_value_from_label`; the badge is never
+    written into a parameter.  Unknown labels still fall back to their raw text so a
+    hand-written or legacy parameter is not destroyed.
     """
     text = str(label)
-    if not mapping:
-        return text
-    return mapping.get(text, text)
+    if mapping and text in mapping:
+        return mapping[text]
+    values: tuple[str, ...] = tuple(dict.fromkeys(mapping.values())) if mapping else ()
+    if node_type is not None and parameter is not None:
+        values = tuple(dict.fromkeys((*values, *selectable_values(node_type, parameter))))
+    resolved = canonical_value_from_label(text, values) if values else None
+    if resolved is not None:
+        return resolved
+    if mapping:
+        stripped = text.strip()
+        if stripped in mapping:
+            return mapping[stripped]
+    # No table and no registry context: still never write an obvious display badge into a
+    # parameter.  Unknown plain text (e.g. a removed legacy field) is preserved verbatim.
+    return strip_display_decoration(text)
 
 
 def _is_legacy_parameter(node_type: str, parameter: str) -> bool:
@@ -74,11 +106,10 @@ def _combo_options(node_type: str, parameter: str) -> tuple[list[str], dict[str,
     no enum of its own.  ``NOT_IMPLEMENTED`` / ``UNEXPOSED`` values are not offered, and
     an ``EXPERIMENTAL`` value stays selectable with a visible badge.
     """
-    experimental = {row.value for row in experimental_values(node_type, parameter)}
     labels: list[str] = []
     mapping: dict[str, str] = {}
     for value in selectable_values(node_type, parameter):
-        label = f"{value}{_EXPERIMENTAL_BADGE}" if value in experimental else value
+        label = gui_label(node_type, parameter, value)
         labels.append(label)
         mapping[label] = value
     return labels, mapping
@@ -339,7 +370,11 @@ def render_inspector_panel(
                 # ``AttributeError: 'NoneType' object has no attribute 'get'``.
                 labels = list(labels or [])
                 mapping = dict(mapping or {})
-                current = str(v)
+                # A legacy project may still carry a decorated display label; display it
+                # under the picker's current label while the callback writes the bare value.
+                current = _combo_value(
+                    mapping, v, node_type=sel_node.type, parameter=k
+                )
                 default_label = next(
                     (label for label, value in mapping.items() if value == current), current
                 )
@@ -350,7 +385,10 @@ def render_inspector_panel(
                     user_data=k,
                     parent=parent_tag,
                     callback=lambda s, a, key, mapping=mapping: _set_node_param(
-                        key, _combo_value(mapping, a)
+                        key,
+                        _combo_value(
+                            mapping, a, node_type=sel_node.type, parameter=key
+                        ),
                     ),
                 )
                 tooltip_lines, summary = _option_notes(sel_node.type, k)

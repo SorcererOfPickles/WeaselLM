@@ -18,9 +18,15 @@ The last section loads a real RC1-era ``.loom`` project (legacy ``routing_mode``
 
 from __future__ import annotations
 
+import importlib.util
+import sys
+
 import dearpygui.dearpygui as dpg
 import pytest
 
+from weasellm.compiler.migration import migrate_legacy_blueprint
+from weasellm.main import export_blueprint
+from weasellm.presets.llama import build_llama_preset
 from weasellm.registry.capabilities import (
     CapabilityStatus,
     capabilities_for,
@@ -28,6 +34,7 @@ from weasellm.registry.capabilities import (
     gui_enum_parameters,
     has_gui_enum,
     selectable_values,
+    validate_params,
 )
 from weasellm.registry.nodes import NODE_REGISTRY
 from weasellm.schema import ArchBlueprint, GraphDef, NodeDef
@@ -352,3 +359,278 @@ def test_removed_from_codegen_parameters_are_read_only(tmp_path, dpg_context) ->
     # Changing a real parameter next to the legacy fields still works (no None.get).
     _fire_combo(_widgets()["routing_mode"][0], "causal_threshold", "routing_mode")
     assert repeat.params["routing_mode"] == "causal_threshold"
+
+
+# ---------------------------------------------------------------------------
+# 5. the [EXPERIMENTAL] badge is display-only, never a parameter value
+# ---------------------------------------------------------------------------
+def test_display_decorations_resolve_to_bare_registry_values(dpg_context) -> None:
+    """The label is presentation; every decorated form resolves to one registry value."""
+    labels, mapping = inspector_module._combo_options("Repeat", "mod_scope")
+    assert "ffn_only  [EXPERIMENTAL]" in labels  # the current badge is visible
+    assert mapping["ffn_only  [EXPERIMENTAL]"] == "ffn_only"
+
+    # Old/other GUI label forms: single-space badge, Chinese suffix, Chinese label.
+    for decorated in (
+        "ffn_only",
+        "ffn_only [EXPERIMENTAL]",
+        "ffn_only  [EXPERIMENTAL]",
+        "ffn_only（实验性）",
+        "ffn_only 实验性",
+        "ffn_only [实验性]",
+        "[EXPERIMENTAL] ffn_only",
+        "EXPERIMENTAL: ffn_only",
+    ):
+        assert inspector_module._combo_value(mapping, decorated) == "ffn_only", decorated
+
+    # A table built by an older GUI version has a differently-spaced label key.
+    assert (
+        inspector_module._combo_value(
+            {"ffn_only  [EXPERIMENTAL]": "ffn_only"},
+            "ffn_only [EXPERIMENTAL]",
+        )
+        == "ffn_only"
+    )
+    # Bare labels and unknown old values still fall back exactly as before.
+    assert inspector_module._combo_value(None, "linear") == "linear"
+    assert inspector_module._combo_value(None, "ffn_only [EXPERIMENTAL]") == "ffn_only"
+    assert inspector_module._combo_value({"causal": "causal"}, "linear_attn") == "linear_attn"
+
+    # The real Repeat widget callback: the node always receives the bare value.
+    state, node = _single_node_state("Repeat")
+    _render_inspector(state, node.id)
+    combo = _widgets()["mod_scope"][0]
+    assert _widgets()["mod_scope"][1] == COMBO
+    for decorated in ("ffn_only [EXPERIMENTAL]", "ffn_only（实验性）", "ffn_only 实验性"):
+        _fire_combo(combo, decorated, "mod_scope")
+        assert node.params["mod_scope"] == "ffn_only"
+        assert not [issue for issue in validate_params("Repeat", node.params) if issue.status is CapabilityStatus.NOT_IMPLEMENTED]
+
+    # A legacy Chinese label from the L2 editor resolves through the same registry.
+    state, node = _single_node_state("Attention")
+    _render_inspector(state, node.id)
+    _fire_combo(
+        _widgets()["mask_type"][0],
+        "双向注意力（非因果） [EXPERIMENTAL]",
+        "mask_type",
+    )
+    assert node.params["mask_type"] == "bidirectional"
+    _fire_combo(_widgets()["mask_type"][0], "全局因果", "mask_type")
+    assert node.params["mask_type"] == "causal"
+    _fire_combo(
+        _widgets()["mechanism"][0],
+        "线性注意力（ELU+1 分块扫描）",
+        "mechanism",
+    )
+    assert node.params["mechanism"] == "linear"
+
+
+def test_every_selectable_closed_set_value_is_bare_and_validates_through_the_widget(
+    dpg_context,
+) -> None:
+    """Every node type x every allowed closed-set value goes through the real callback."""
+    checked: set[tuple[str, str]] = set()
+    changes = 0
+    for node_type, parameter in closed_set_parameters():
+        allowed = selectable_values(node_type, parameter)
+        if not allowed:
+            continue
+        for value in allowed:
+            state, node = _single_node_state(node_type)
+            # Some registry parameters are accepted even though a fresh NodeSpec does not
+            # materialise them (e.g. SDPA_Core.rope_mode); make it visible to the editor.
+            if parameter not in node.params:
+                node.params[parameter] = value
+            _render_inspector(state, node.id)
+            combo_tag, combo_type, config = _widgets()[parameter]
+            assert combo_type == COMBO, (node_type, parameter)
+            assert config.get("callback") is not None
+            _labels, mapping = inspector_module._combo_options(node_type, parameter)
+            label = next(label for label, bare in mapping.items() if bare == value)
+            _fire_combo(combo_tag, label, parameter)
+            assert node.params[parameter] == value, (node_type, parameter, value)
+            # A decorated stored value would be rejected by the capability registry.
+            issues = validate_params(node_type, node.params, node_id=node.id)
+            assert not [
+                issue for issue in issues if issue.status is CapabilityStatus.NOT_IMPLEMENTED
+            ], (node_type, parameter, value, [issue.message for issue in issues])
+            checked.add((node_type, parameter))
+            changes += 1
+
+    expected = {
+        (node_type, parameter)
+        for node_type, parameter in closed_set_parameters()
+        if selectable_values(node_type, parameter)
+    }
+    assert checked == expected
+    assert changes >= 30, f"only {changes} closed-set values were exercised"
+    assert ("Repeat", "mod_scope") in checked
+    assert ("SwiGLU", "routing_mode") in checked
+
+
+# ---------------------------------------------------------------------------
+# 6. old blueprints that stored a decorated value are recovered (not rejected)
+# ---------------------------------------------------------------------------
+def test_decorated_blueprint_migrates_with_a_warning_and_exports(tmp_path) -> None:
+    blueprint = build_llama_preset()
+    for field, value in {
+        "d_model": 64,
+        "n_heads": 4,
+        "n_kv_heads": 2,
+        "n_layers": 2,
+        "vocab_size": 128,
+        "max_seq_len": 32,
+    }.items():
+        if hasattr(blueprint.global_config, field):
+            setattr(blueprint.global_config, field, value)
+
+    repeat = next(node for node in blueprint.graph.nodes if node.type == "Repeat")
+    repeat.params["mod_capacity"] = 0.5
+    repeat.params["mod_scope"] = "ffn_only [EXPERIMENTAL]"  # the reported broken value
+    repeat.params["routing_mode"] = "causal_threshold（实验性）"
+
+    block = blueprint.subgraphs["llama_block"]
+    ffn = next(node for node in block.nodes if node.type == "SwiGLU")
+    ffn.params["routing_mode"] = "causal_threshold  [EXPERIMENTAL]"
+    attn = next(node for node in block.nodes if node.type == "Attention")
+    attn.params["mask_type"] = "全局因果"                  # old Chinese display label
+    attn.params["mechanism"] = "标准 Softmax"              # old Chinese display label
+    attn.params["attn_mode"] = "自注意力"                  # old Chinese display label
+
+    path = tmp_path / "decorated_project.loom"
+    path.write_text(blueprint.model_dump_json(indent=2, by_alias=True), encoding="utf-8")
+
+    # Direct migration: every rewrite is a warning and names the decoration.
+    migrated, diagnostics = migrate_legacy_blueprint(blueprint)
+    assert diagnostics and all(d.level == "warn" for d in diagnostics)
+    assert any(
+        "mod_scope" in d.message and "ffn_only [EXPERIMENTAL]" in d.message
+        for d in diagnostics
+    )
+    assert any("display-only" in d.message for d in diagnostics)
+    migrated_repeat = next(
+        node for node in migrated.graph.nodes if node.type == "Repeat"
+    )
+    assert migrated_repeat.params["mod_scope"] == "ffn_only"
+    assert migrated_repeat.params["routing_mode"] == "causal_threshold"
+    migrated_ffn = next(
+        node for node in migrated.subgraphs["llama_block"].nodes if node.type == "SwiGLU"
+    )
+    assert migrated_ffn.params["routing_mode"] == "causal_threshold"
+    migrated_attn = next(
+        node for node in migrated.subgraphs["llama_block"].nodes if node.type == "Attention"
+    )
+    assert migrated_attn.params["mask_type"] == "causal"
+    assert migrated_attn.params["mechanism"] == "sdpa"
+    assert migrated_attn.params["attn_mode"] == "self"
+
+    # Loading through the studio runs the migration and surfaces the warning in the log.
+    state = AppState()
+    state.load_loom(path)
+    loaded_repeat = next(
+        node for node in state.blueprint.graph.nodes if node.type == "Repeat"
+    )
+    assert loaded_repeat.params["mod_scope"] == "ffn_only"
+    assert loaded_repeat.params["routing_mode"] == "causal_threshold"
+    assert "ffn_only [EXPERIMENTAL]" in state.last_log
+    assert "display-only" in state.last_log
+    assert "migrated" in state.last_log
+    assert state.inf_full is not None
+    assert not [d for d in state.inf_full.diagnostics if d.level == "error"]
+
+    # Validation now passes and the recovered project exports a causal MoD model.
+    out = tmp_path / "recovered_export"
+    export_blueprint(state.blueprint, out)
+    source = (out / "full_model" / "model.py").read_text(encoding="utf-8")
+    assert "MoDWrapper(" in source
+    assert "routing_mode='causal_threshold'" in source
+    assert "routing_mode='legacy'" not in source
+    assert "[EXPERIMENTAL]" not in source
+
+
+# ---------------------------------------------------------------------------
+# 7. FFN-only MoD from a blank project, built through the inspector, exports causal
+# ---------------------------------------------------------------------------
+def _fire_widget(widget, value, parameter: str) -> None:
+    callback = dpg.get_item_configuration(widget).get("callback")
+    assert callback is not None, f"widget {parameter!r} has no callback"
+    callback(widget, value, parameter)
+
+
+def test_ffn_only_mod_built_from_blank_through_inspector_exports_causal(
+    tmp_path, dpg_context
+) -> None:
+    state = AppState()
+    state.reset_blank()
+    gc = state.blueprint.global_config
+    for field, value in {
+        "d_model": 64,
+        "n_heads": 4,
+        "n_kv_heads": 2,
+        "n_layers": 2,
+        "vocab_size": 128,
+        "max_seq_len": 32,
+    }.items():
+        if hasattr(gc, field):
+            setattr(gc, field, value)
+
+    state.active_graph = "root"
+    embed = state.add_node("TokenEmbedding")
+    repeat = state.add_node("Repeat")
+    norm = state.add_node("RMSNorm")
+    head = state.add_node("Linear")
+    assert state.add_edge("in:ids", f"{embed}:ids") is not None
+    assert state.add_edge(f"{embed}:out", f"{repeat}:x") is not None
+    assert state.add_edge(f"{repeat}:out", f"{norm}:x") is not None
+    assert state.add_edge(f"{norm}:out", f"{head}:x") is not None
+    assert state.add_edge(f"{head}:out", "out:logits") is not None
+
+    node = next(n for n in state.blueprint.graph.nodes if n.id == repeat)
+    assert node.params["mod_capacity"] == 1.0
+    assert node.params["mod_scope"] == "block"
+    assert node.params["routing_mode"] == "causal_threshold"
+
+    _render_inspector(state, repeat)
+    widgets = _widgets()
+    # mod_capacity: the real float editor.
+    _fire_widget(widgets["mod_capacity"][0], 0.5, "mod_capacity")
+    assert node.params["mod_capacity"] == 0.5
+    # mod_scope: the real combo's decorated experimental label must store ffn_only.
+    _labels, mapping = inspector_module._combo_options("Repeat", "mod_scope")
+    ffn_label = next(label for label, value in mapping.items() if value == "ffn_only")
+    assert "EXPERIMENTAL" in ffn_label
+    _fire_combo(widgets["mod_scope"][0], ffn_label, "mod_scope")
+    assert node.params["mod_scope"] == "ffn_only"
+    # routing_mode: the real combo.
+    _fire_combo(widgets["routing_mode"][0], "causal_threshold", "routing_mode")
+    assert node.params["routing_mode"] == "causal_threshold"
+    assert node.params["mod_capacity"] == 0.5
+
+    # The node validates and the whole model has no capability errors.
+    assert NODE_REGISTRY["Repeat"].validate_config(node.id, node.params, None) == []
+    state.recompute()
+    assert state.inf_full is not None
+    assert not [d for d in state.inf_full.diagnostics if d.level == "error"]
+
+    out = tmp_path / "ffn_only_mod"
+    export_blueprint(state.blueprint, out)
+    source = (out / "full_model" / "model.py").read_text(encoding="utf-8")
+    wrapper_lines = [
+        line
+        for line in source.splitlines()
+        if "MoDWrapper(" in line and not line.strip().startswith("class ")
+    ]
+    assert wrapper_lines, "the FFN-only MoD export emitted no MoDWrapper"
+    assert all("routing_mode='causal_threshold'" in line for line in wrapper_lines), wrapper_lines
+    assert "routing_mode='legacy'" not in source
+
+    # Load the emitted model: every real wrapper received the causal routing mode.
+    model_path = out / "full_model" / "model.py"
+    spec = importlib.util.spec_from_file_location("ffn_only_mod_from_blank", model_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    wrappers = [m for m in module.WeaselLMModel().modules() if type(m).__name__ == "MoDWrapper"]
+    assert wrappers, "the FFN-only MoD model has no MoDWrapper"
+    assert all(wrapper.routing_mode == "causal_threshold" for wrapper in wrappers)

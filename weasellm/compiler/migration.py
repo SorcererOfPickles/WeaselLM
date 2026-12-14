@@ -1,6 +1,14 @@
 """Explicit migrations for legacy operator parameters.
 
-Two migrations live here:
+Three migrations live here:
+
+* display-label recovery.  Some GUI revisions stored the combo's display label instead of
+  its value (``mod_scope='ffn_only [EXPERIMENTAL]'``, Chinese suffixes/labels from the L2
+  editor).  A label is presentation, never a parameter value.  Every closed-set parameter
+  is checked: when the decoration resolves to a real registry value the stored value is
+  replaced by that bare value, with a ``warn`` diagnostic.  Unknown strings are left alone
+  for the normal capability error.  The badge is display-only; the registry remains the
+  only source of values.
 
 * the legacy linear-mask alias.  Before the linear attention mechanism existed the value
   was a dangling option: it fell through to a **non-causal full attention**, i.e. it
@@ -23,7 +31,7 @@ Two migrations live here:
   ``legacy`` value is never rewritten: it gets a warning naming the leak, and the export
   and Wind Tunnel refuse it (it stays available for labelled inference experiments).
 
-Both migrations are applied on a **copy** by the GUI on load (so the in-memory project is
+All migrations are applied on a **copy** by the GUI on load (so the in-memory project is
 upgraded and re-saving persists it) and by the exporter (so the *proxy* - which is
 generated from the same blueprint - sees the same values).  They are deliberately **not**
 applied inside ``resolve_blueprint``: analysis of a raw legacy blueprint must show the
@@ -36,6 +44,8 @@ from weasellm.registry.capabilities import (
     CAUSAL_MOD_ROUTING_MODES,
     DEFAULT_MOD_ROUTING_MODE,
     LEGACY_LINEAR_MASK,
+    parameter_names,
+    resolve_display_label,
 )
 from weasellm.schema import ArchBlueprint, LintDiagnostic
 
@@ -64,6 +74,37 @@ def migrate_legacy_blueprint(
     for scope, graph in _iter_graphs(migrated):
         where = f" in graph {scope!r}" if scope is not None else ""
         for node in graph.nodes:
+            # First recover values that are actually display labels: a GUI badge such as
+            # ``ffn_only [EXPERIMENTAL]``, a Chinese suffix or an old Chinese label must
+            # never be a stored parameter value.  This runs before the dedicated rules
+            # below so a decorated ``mask_type`` carrying the legacy linear-mask alias
+            # is recovered to that alias and then goes through the linear-attention
+            # migration.
+            for parameter in parameter_names(node.type):
+                if parameter not in node.params:
+                    continue
+                raw = node.params[parameter]
+                if not isinstance(raw, str):
+                    continue
+                canonical = resolve_display_label(node.type, parameter, raw)
+                if canonical is None or canonical == raw:
+                    continue
+                node.params[parameter] = canonical
+                diagnostics.append(
+                    LintDiagnostic(
+                        node_id=node.id,
+                        subgraph_id=scope,
+                        level="warn",
+                        message=(
+                            f"{node.type} node '{node.id}'{where}: {parameter}={raw!r} "
+                            "stored a GUI display label (a badge/suffix such as "
+                            "'[EXPERIMENTAL]' or an old Chinese label) instead of the bare "
+                            f"registry value. The badge is display-only; migrated to "
+                            f"{parameter}={canonical!r}. Save the project to persist the "
+                            "migration."
+                        ),
+                    )
+                )
             if node.type in ("Attention", "SDPA_Core"):
                 if str(node.params.get("mask_type", "")) != LEGACY_LINEAR_MASK:
                     continue
