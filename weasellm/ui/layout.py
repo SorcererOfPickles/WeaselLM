@@ -24,10 +24,14 @@ Modes:
     Top-to-bottom layered flow (wraps long chains into snake columns).
 ``semantic``
     Topology/type driven semantic layout.  A graph with matched Chunk/Unchunk
-    pairs (multi-level sequence compression) and/or lateral skip edges gets a
-    symmetric U-shape layout: compression stages run down the left arm, expansion
-    stages climb the right arm, and the cross-layer residual skips bridge the two
-    arms.  Unrecognised structures fall back to the generic layered layout.
+    pairs (multi-level sequence compression) and/or lateral skip edges is split
+    into four semantic lanes: encoder (compression arm, top -> bottom),
+    bottleneck (deepest merge/U-turn), decoder (expansion arm, bottom -> top) and
+    head (fixed terminal chain at the far right).  Matched Chunk/Unchunk pairs
+    mirror each other, Adds hug their merge point, skip edges run on the outer
+    side and same-rank nodes sharing a lane are barycentre-ordered.  Unrecognised
+    structures (or graphs where the four lanes cannot be identified) fall back to
+    the generic layered layout.
 ``compact``
     The layered horizontal layout with tighter gaps (the forward extension slot;
     it is a fully working dense variant rather than a placeholder).
@@ -36,6 +40,7 @@ Modes:
 from __future__ import annotations
 
 import heapq
+import math
 from dataclasses import dataclass
 from typing import Iterable, Mapping, Sequence
 
@@ -47,6 +52,7 @@ from weasellm.ui.viewport import (
     REPEAT_NODE_H,
     REPEAT_NODE_W,
     ROUTING_CHANNEL_W,
+    estimate_node_size,
 )
 
 #: Space between columns/rows of the layered layout (graph units).
@@ -70,6 +76,14 @@ LAYOUT_MAX_SPAN = 2200.0
 #: Horizontal distance between the two arms of a semantic U-shape.
 SEMANTIC_ARM_GAP = 180.0
 
+#: Semantic lane order (left -> right): compression arm, deepest fusion (the
+#: U-turn), expansion arm, terminal head chain.  The encoder and decoder lanes are
+#: placed symmetrically around the bottleneck lane's centre line.
+SEMANTIC_LANES = ("encoder", "bottleneck", "decoder", "head")
+#: Node types that may belong to the fixed terminal output chain (RMSNorm ->
+#: Linear -> output).  The head lane is inferred from the graph sink backwards.
+HEAD_NODE_TYPES = frozenset({"RMSNorm", "Norm", "Linear", "Activation"})
+
 ORIENTATIONS = ("horizontal", "vertical")
 LAYOUT_MODES = ("horizontal", "vertical", "semantic", "compact")
 
@@ -86,7 +100,14 @@ class LayoutResult:
     mode: str = "horizontal"
     strategy: str = "layered"
     crossings: int = 0
+    #: Visual crossing count: real port-to-port segment intersections of the
+    #: laid-out rectangles (see :func:`segment_crossings`).
+    segment_crossings: int = 0
     features: tuple[str, ...] = ()
+    #: Semantic lane order when the lane strategy ran (``SEMANTIC_LANES``).
+    lanes: tuple[tuple[str, ...], ...] = ()
+    #: Deterministic ``(node_id, lane_name)`` pairs for the lane strategy.
+    lane_of: tuple[tuple[str, str], ...] = ()
 
 
 def node_footprint(node, measured: Sequence[float] | None = None) -> tuple[float, float]:
@@ -229,6 +250,403 @@ def edge_crossings(layers: Sequence[Sequence[str]], edges: Iterable) -> int:
         if src in rank and dst in rank and src != dst:
             pairs.append((src, dst))
     return _crossings(ordered, pairs, rank)
+
+
+def _reachable(starts: Sequence[str], adjacency: Mapping[str, list[str]]) -> set[str]:
+    """Nodes reachable from ``starts`` without including the starts themselves."""
+    seen: set[str] = set()
+    stack = list(starts)
+    while stack:
+        node = stack.pop()
+        for nxt in adjacency.get(node, []):
+            if nxt not in seen and nxt not in starts:
+                seen.add(nxt)
+                stack.append(nxt)
+    return seen
+
+
+def _ancestors(node: str, preds: Mapping[str, list[str]]) -> set[str]:
+    seen: set[str] = set()
+    stack = list(preds.get(node, []))
+    while stack:
+        cur = stack.pop()
+        if cur in seen or cur == node:
+            continue
+        seen.add(cur)
+        stack.extend(preds.get(cur, []))
+    return seen
+
+
+def _compression_levels(
+    node_types: Mapping[str, str],
+    preds: Mapping[str, list[str]],
+    rank: Mapping[str, int],
+) -> tuple[dict[str, int], dict[str, int]]:
+    """Compression depth before/after each node (Chunk +1, Unchunk -1)."""
+    before: dict[str, int] = {}
+    after: dict[str, int] = {}
+    for nid in sorted(node_types, key=lambda item: (rank.get(item, 0), item)):
+        base = max((after.get(p, 0) for p in preds.get(nid, [])), default=0)
+        ntype = node_types[nid]
+        delta = 1 if ntype == "Chunk" else (-1 if ntype == "Unchunk" else 0)
+        before[nid] = base
+        after[nid] = max(0, base + delta)
+    return before, after
+
+
+def _matched_chunk_unchunk(
+    node_types: Mapping[str, str],
+    preds: Mapping[str, list[str]],
+    rank: Mapping[str, int],
+    level_before: Mapping[str, int],
+    level_after: Mapping[str, int],
+) -> tuple[tuple[str, str], ...]:
+    """Pair every Unchunk with the Chunk of the same hierarchy level it mirrors.
+
+    Matching is purely structural: an Unchunk's *input* compression level must
+    equal a Chunk's *output* level, the Chunk must be an ancestor, and the
+    closest (highest-rank) unused candidate wins.  Node ids are never consulted.
+    """
+    chunks_by_level: dict[int, list[str]] = {}
+    for nid in sorted(node_types):
+        if node_types[nid] == "Chunk":
+            chunks_by_level.setdefault(level_after.get(nid, 0), []).append(nid)
+    unchunks = sorted(
+        (nid for nid, ntype in node_types.items() if ntype == "Unchunk"),
+        key=lambda nid: (rank.get(nid, 0), nid),
+    )
+    used: set[str] = set()
+    pairs: list[tuple[str, str]] = []
+    for unchunk in unchunks:
+        candidates = chunks_by_level.get(level_before.get(unchunk, 0), [])
+        ancestors = _ancestors(unchunk, preds)
+        viable = [
+            chunk
+            for chunk in candidates
+            if chunk not in used
+            and chunk in ancestors
+            and rank.get(chunk, -1) < rank.get(unchunk, -1)
+        ]
+        if not viable:
+            viable = [
+                chunk
+                for chunk in candidates
+                if chunk not in used and chunk in ancestors
+            ]
+        if not viable:
+            continue
+        chosen = max(viable, key=lambda chunk: (rank.get(chunk, 0), chunk))
+        used.add(chosen)
+        pairs.append((chosen, unchunk))
+    return tuple(pairs)
+
+
+def _head_chain(
+    node_types: Mapping[str, str],
+    preds: Mapping[str, list[str]],
+    succs: Mapping[str, list[str]],
+    rank: Mapping[str, int],
+) -> tuple[str, ...]:
+    """Fixed terminal chain ending at the graph sink(s): RMSNorm -> Linear -> out."""
+    sinks = sorted(
+        (nid for nid in node_types if not succs.get(nid)),
+        key=lambda nid: (rank.get(nid, 0), nid),
+    )
+    head: set[str] = set()
+    for sink in sinks:
+        if node_types.get(sink) not in HEAD_NODE_TYPES:
+            continue
+        head.add(sink)
+        cur = sink
+        while True:
+            candidates = [
+                pred
+                for pred in preds.get(cur, [])
+                if node_types.get(pred) in HEAD_NODE_TYPES
+                and len(succs.get(pred, [])) == 1
+                and pred not in head
+            ]
+            if len(candidates) != 1:
+                break
+            cur = candidates[0]
+            head.add(cur)
+    return tuple(
+        sorted(head, key=lambda nid: (rank.get(nid, 0), nid))
+    )
+
+
+def _nearest_free_row(target: float, occupied: Sequence[float]) -> float:
+    """Closest integer row to ``target`` that keeps a full row gap from every peer."""
+    best: tuple[float, float] | None = None
+    base = int(math.floor(target))
+    for delta in range(-64, 65):
+        candidate = float(base + delta)
+        if any(abs(candidate - other) < 1.0 - 1e-9 for other in occupied):
+            continue
+        score = (abs(candidate - target), abs(candidate))
+        if best is None or score < best:
+            best = score
+            best_row = candidate
+    if best is None:
+        return float(target)
+    return best_row
+
+
+def _semantic_lane_plan(
+    node_ids: Sequence[str],
+    node_types: Mapping[str, str],
+    preds: Mapping[str, list[str]],
+    succs: Mapping[str, list[str]],
+    rank: Mapping[str, int],
+    level_before: Mapping[str, int],
+    level_after: Mapping[str, int],
+    pairs: Sequence[tuple[str, str]],
+) -> tuple[dict[str, list[str]], dict[str, float]] | None:
+    """Split a PHOTON-like DAG into the four semantic lanes and assign rows.
+
+    Returns ``(lanes, rows)`` where a *row* is the flow-stage coordinate along the
+    U (encoder rows grow downwards, decoder/head rows climb back up) or ``None``
+    when the four lanes cannot all be identified (caller falls back to layered).
+    """
+    unchunks = [nid for nid, ntype in node_types.items() if ntype == "Unchunk"]
+    expansion = _reachable(unchunks, succs) | set(unchunks)
+    head = set(_head_chain(node_types, preds, succs, rank))
+
+    bottlenecks: set[str] = set()
+    for nid in sorted(node_types):
+        if node_types[nid] != "Add" or nid in head:
+            continue
+        pred_list = preds.get(nid, [])
+        side_preds = [p for p in pred_list if p not in expansion]
+        arm_preds = [p for p in pred_list if p in expansion]
+        if not side_preds or not arm_preds:
+            continue
+        deep = level_after.get(nid, 0) >= 1 or any(
+            node_types.get(p) == "Unchunk" for p in pred_list
+        )
+        if deep:
+            bottlenecks.add(nid)
+
+    decoder = expansion - head - bottlenecks
+    encoder = set(node_ids) - expansion - head - bottlenecks
+    lanes = {
+        "encoder": sorted(encoder, key=lambda nid: (rank.get(nid, 0), nid)),
+        "bottleneck": sorted(bottlenecks, key=lambda nid: (rank.get(nid, 0), nid)),
+        "decoder": sorted(decoder, key=lambda nid: (rank.get(nid, 0), nid)),
+        "head": sorted(head, key=lambda nid: (rank.get(nid, 0), nid)),
+    }
+    if any(not lanes[name] for name in SEMANTIC_LANES):
+        return None
+
+    rows: dict[str, float] = {}
+    # 1. Encoder arm: flow order top -> bottom.
+    for index, nid in enumerate(lanes["encoder"]):
+        rows[nid] = float(index)
+
+    # 2. Matched Unchunks mirror the row of their Chunk (compression/expansion
+    #    arm symmetry).  Compression and expansion run in opposite directions.
+    anchors: list[tuple[int, str, float]] = []
+    for chunk, unchunk in pairs:
+        if unchunk in decoder and chunk in rows:
+            rows[unchunk] = rows[chunk]
+            anchors.append((rank.get(unchunk, 0), unchunk, rows[unchunk]))
+    anchors.sort(key=lambda item: (item[0], item[1]))
+    if not anchors:
+        return None
+
+    for nid in lanes["decoder"]:
+        if nid in rows:
+            continue
+        node_rank = rank.get(nid, 0)
+        before = [a for a in anchors if a[0] <= node_rank]
+        after = [a for a in anchors if a[0] >= node_rank]
+        if before and after:
+            b_rank, _b_node, b_row = max(before, key=lambda a: (a[0], a[1]))
+            a_rank, _a_node, a_row = min(after, key=lambda a: (a[0], a[1]))
+            if a_rank == b_rank:
+                value = b_row - 0.5
+            else:
+                t = (node_rank - b_rank) / float(a_rank - b_rank)
+                value = b_row + (a_row - b_row) * t
+        elif before:
+            b_rank, _b_node, b_row = max(before, key=lambda a: (a[0], a[1]))
+            value = b_row - float(node_rank - b_rank)
+        else:
+            a_rank, _a_node, a_row = min(after, key=lambda a: (a[0], a[1]))
+            value = a_row + float(a_rank - node_rank)
+        rows[nid] = value
+
+    # 3. Head chain: fixed linear tail at the end of the flow, one row per node.
+    placed_non_head = [nid for nid in rows if nid not in head]
+    if not placed_non_head:
+        return None
+    tip = max(placed_non_head, key=lambda nid: (rank.get(nid, 0), nid))
+    tip_row = rows[tip]
+    for index, nid in enumerate(lanes["head"]):
+        rows[nid] = tip_row - float(index + 1)
+
+    # 4. Add nodes hug their merge point: place each Add at the closest free row
+    #    to the barycentre of the rows of its inputs/output (never on a far layer).
+    for lane_name in SEMANTIC_LANES:
+        add_nodes = [nid for nid in lanes[lane_name] if node_types.get(nid) == "Add"]
+        if not add_nodes:
+            continue
+        occupied = [
+            rows[nid]
+            for nid in lanes[lane_name]
+            if nid not in add_nodes and nid in rows
+        ]
+        for nid in sorted(add_nodes, key=lambda item: (rank.get(item, 0), item)):
+            neighbours = [
+                rows[p]
+                for p in preds.get(nid, []) + succs.get(nid, [])
+                if p in rows and p != nid
+            ]
+            if neighbours:
+                target = sum(neighbours) / len(neighbours)
+                rows[nid] = _nearest_free_row(target, occupied)
+            occupied.append(rows[nid])
+
+    # 5. Within a rank layer, nodes that share a lane are ordered by the
+    #    barycentre (median) of their neighbours' rows (crossing minimisation).
+    #    Matched Chunk/Unchunk anchors are protected so symmetry is never broken.
+    protected = {nid for pair in pairs for nid in pair}
+    for lane_name in SEMANTIC_LANES:
+        by_rank: dict[int, list[str]] = {}
+        for nid in lanes[lane_name]:
+            by_rank.setdefault(rank.get(nid, 0), []).append(nid)
+        for group in by_rank.values():
+            if len(group) < 2 or any(nid in protected for nid in group):
+                continue
+
+            def _barycentre(nid: str) -> tuple[float, str]:
+                values = sorted(
+                    rows[p]
+                    for p in preds.get(nid, []) + succs.get(nid, [])
+                    if p in rows and p not in group
+                )
+                if not values:
+                    return (float("inf"), nid)
+                return (values[len(values) // 2], nid)
+
+            ordered_group = sorted(group, key=_barycentre)
+            slots = sorted(rows[nid] for nid in group)
+            for nid, slot in zip(ordered_group, slots):
+                rows[nid] = slot
+
+    # 6. Guarantee a full row before packing (parallel branches may collide).
+    for lane_name in SEMANTIC_LANES:
+        ordered = sorted(
+            lanes[lane_name], key=lambda nid: (rows[nid], rank.get(nid, 0), nid)
+        )
+        previous: float | None = None
+        for nid in ordered:
+            if previous is not None and rows[nid] - previous < 1.0 - 1e-9:
+                rows[nid] = previous + 1.0
+            previous = rows[nid]
+        lanes[lane_name] = sorted(
+            ordered, key=lambda nid: (rows[nid], rank.get(nid, 0), nid)
+        )
+
+    return lanes, rows
+
+
+def _semantic_lane_pack(
+    lanes: Mapping[str, Sequence[str]],
+    rows: Mapping[str, float],
+    footprints: Mapping[str, tuple[float, float]],
+    *,
+    gap_x: float = LAYOUT_GAP_X,
+    gap_y: float = LAYOUT_GAP_Y,
+) -> tuple[dict[str, tuple[float, float]], int, float, float]:
+    """Pack the four lanes as symmetric columns (encoder/bottleneck/decoder/head)."""
+    all_nodes = [nid for lane in lanes.values() for nid in lane]
+    col_w = max((footprints[nid][0] for nid in all_nodes), default=1.0)
+    row_h = max((footprints[nid][1] for nid in all_nodes), default=1.0)
+    pitch_x = col_w + gap_x
+    pitch_y = row_h + gap_y
+    min_row = min(rows[nid] for nid in all_nodes)
+    max_row = max(rows[nid] for nid in all_nodes)
+    positions: dict[str, tuple[float, float]] = {}
+    for lane_index, lane_name in enumerate(SEMANTIC_LANES):
+        x_col = LAYOUT_MARGIN_X + lane_index * pitch_x
+        for nid in lanes[lane_name]:
+            w, h = footprints[nid]
+            x = x_col + (col_w - w) / 2.0
+            y = LAYOUT_MARGIN_Y + (rows[nid] - min_row) * pitch_y + (row_h - h) / 2.0
+            positions[nid] = (x, y)
+    width = LAYOUT_MARGIN_X + (len(SEMANTIC_LANES) - 1) * pitch_x + col_w
+    height = LAYOUT_MARGIN_Y + (max_row - min_row) * pitch_y + row_h
+    return positions, 1, width, height
+
+
+def _segments_intersect(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    p3: tuple[float, float],
+    p4: tuple[float, float],
+) -> bool:
+    """Proper (non-touching) segment intersection; shared endpoints never count."""
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    d1 = cross(p3, p4, p1)
+    d2 = cross(p3, p4, p2)
+    d3 = cross(p1, p2, p3)
+    d4 = cross(p1, p2, p4)
+    return (
+        ((d1 > 0.0 and d2 < 0.0) or (d1 < 0.0 and d2 > 0.0))
+        and ((d3 > 0.0 and d4 < 0.0) or (d3 < 0.0 and d4 > 0.0))
+    )
+
+
+def segment_crossings(
+    positions: Mapping[str, Sequence[float]],
+    sizes: Mapping[str, Sequence[float]],
+    edges: Iterable,
+) -> int:
+    """Count real segment intersections for a laid-out graph.
+
+    Ports are approximated at the node rect's right-centre (output) and
+    left-centre (input), matching the canvas edge geometry.  Edges sharing an
+    endpoint (or reversed duplicates) are skipped.  This is the *visual*
+    crossing metric used by the layout evidence, in contrast to the abstract
+    layered-ordering metric returned by :func:`edge_crossings`.
+    """
+    rects: dict[str, tuple[float, float, float, float]] = {}
+    for nid, pos in positions.items():
+        size = sizes.get(nid)
+        if size is None:
+            continue
+        try:
+            rects[str(nid)] = (
+                float(pos[0]),
+                float(pos[1]),
+                float(size[0]),
+                float(size[1]),
+            )
+        except (TypeError, ValueError, IndexError):
+            continue
+    segments: list[tuple[str, str, tuple[float, float], tuple[float, float]]] = []
+    for edge in edges:
+        src, dst = _edge_endpoints(edge)
+        if src == dst or src not in rects or dst not in rects:
+            continue
+        sx, sy, sw, sh = rects[src]
+        dx, dy, dw, dh = rects[dst]
+        start = (sx + sw, sy + sh / 2.0)
+        end = (dx, dy + dh / 2.0)
+        segments.append((src, dst, start, end))
+    count = 0
+    for i in range(len(segments)):
+        s1, t1, a1, a2 = segments[i]
+        for j in range(i + 1, len(segments)):
+            s2, t2, b1, b2 = segments[j]
+            if s1 == s2 or t1 == t2 or (s1 == t2 and t1 == s2):
+                continue
+            if _segments_intersect(a1, a2, b1, b2):
+                count += 1
+    return count
 
 
 def _order_layers(
@@ -389,12 +807,7 @@ def _semantic_features(
         features.append("chunk_unchunk")
 
     # Compression depth along dependency paths: Chunk +1, Unchunk -1.
-    level: dict[str, int] = {}
-    for nid in sorted(node_types, key=lambda item: (rank.get(item, 0), item)):
-        base = max((level.get(p, 0) for p in preds.get(nid, [])), default=0)
-        ntype = node_types[nid]
-        delta = 1 if ntype == "Chunk" else (-1 if ntype == "Unchunk" else 0)
-        level[nid] = max(0, base + delta)
+    _before, level = _compression_levels(node_types, preds, rank)
     if max(level.values(), default=0) >= 2:
         features.append("multi_level_compression")
     if any(abs(rank.get(dst, 0) - rank.get(src, 0)) > 1 for src, dst in edge_pairs):
@@ -525,11 +938,47 @@ def layered_layout(
     ordered_layers = [order[r] for r in sorted(order)]
 
     features: tuple[str, ...] = ()
+    lanes_meta: tuple[tuple[str, ...], ...] = ()
+    lane_of: tuple[tuple[str, str], ...] = ()
     if effective == "semantic":
         features = _semantic_features(node_types, edge_pairs, rank, preds, succs)
         if _semantic_detected(features):
-            strategy = "semantic-u"
-            positions, lines_count, width, height = _semantic_u_pack(ordered_layers, footprints)
+            level_before, level_after = _compression_levels(node_types, preds, rank)
+            pairs = _matched_chunk_unchunk(
+                node_types, preds, rank, level_before, level_after
+            )
+            plan = _semantic_lane_plan(
+                node_ids,
+                node_types,
+                preds,
+                succs,
+                rank,
+                level_before,
+                level_after,
+                pairs,
+            )
+            if plan is not None:
+                lane_map, rows = plan
+                strategy = "semantic-u"
+                positions, lines_count, width, height = _semantic_lane_pack(
+                    lane_map, rows, footprints
+                )
+                features = features + ("semantic_lanes",)
+                lanes_meta = tuple(
+                    tuple(lane_map[name]) for name in SEMANTIC_LANES
+                )
+                lane_of = tuple(
+                    (nid, name)
+                    for name in SEMANTIC_LANES
+                    for nid in lane_map[name]
+                )
+            else:
+                # The four semantic lanes could not all be identified: keep the
+                # generic layered snake fallback instead of guessing.
+                strategy = "layered"
+                positions, lines_count, width, height = _snake_pack(
+                    ordered_layers, footprints, orientation="horizontal"
+                )
         else:
             strategy = "layered"
             positions, lines_count, width, height = _snake_pack(
@@ -549,6 +998,18 @@ def layered_layout(
         positions, lines_count, width, height = _snake_pack(
             ordered_layers, footprints, orientation=effective
         )
+    draw_sizes: dict[str, tuple[float, float]] = {}
+    for node in node_list:
+        nid = str(node.id)
+        measured = sizes.get(nid)
+        if measured is not None:
+            try:
+                draw_sizes[nid] = (float(measured[0]), float(measured[1]))
+                continue
+            except (TypeError, ValueError, IndexError):
+                pass
+        draw_sizes[nid] = estimate_node_size(node)
+    visual_crossings = segment_crossings(positions, draw_sizes, edge_pairs)
     return LayoutResult(
         positions=positions,
         layers=tuple(tuple(layer) for layer in ordered_layers),
@@ -558,7 +1019,10 @@ def layered_layout(
         mode=effective,
         strategy=strategy,
         crossings=crossings,
+        segment_crossings=visual_crossings,
         features=features,
+        lanes=lanes_meta,
+        lane_of=lane_of,
     )
 
 
@@ -598,9 +1062,11 @@ __all__ = [
     "LAYOUT_MODES",
     "ORIENTATIONS",
     "SEMANTIC_ARM_GAP",
+    "SEMANTIC_LANES",
     "LayoutResult",
     "classify_edges",
     "edge_crossings",
     "layered_layout",
     "node_footprint",
+    "segment_crossings",
 ]
