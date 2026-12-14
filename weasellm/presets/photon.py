@@ -10,6 +10,7 @@ from weasellm.schema import (
     GlobalConfig,
     GraphDef,
     NodeDef,
+    SCHEMA_VERSION,
 )
 
 
@@ -175,6 +176,7 @@ def build_photon_preset() -> ArchBlueprint:
     )
 
     return ArchBlueprint(
+        schema_version=SCHEMA_VERSION,
         meta=ArchMeta(
             name="PHOTON Hierarchical",
             description="2-level PHOTON (L=2) with Context Converter + bounded local causal decoder (window=64).",

@@ -43,12 +43,17 @@ def export_blueprint(
     out_dir: Path,
     make_zip: bool = False,
     allow_legacy_mod: bool = False,
+    *,
+    migration_log: list[str] | None = None,
 ) -> None:
     """Compile a blueprint and write full_model + wind_tunnel artifacts to out_dir.
 
     ``allow_legacy_mod=True`` is the explicit **inference-only** opt-in for the leaky
     Mixture-of-Depths ``routing_mode='legacy'`` router (every wrapper is labelled in the
     generated source); the default refuses it on this training export path.
+
+    ``migration_log`` (optional) collects the human-readable migration/warning messages so
+    callers that do not show stdout (the studio's log panel) can surface them too.
     """
     # Legacy operator parameters are migrated *on a copy* first and every rewrite is
     # reported: an old project carrying the deprecated linear-mask alias (or an old MoD
@@ -57,6 +62,8 @@ def export_blueprint(
     export_bp, migrations = migrate_legacy_blueprint(blueprint)
     for diagnostic in migrations:
         print(f"[weasellm] WARNING: {diagnostic.message}")
+        if migration_log is not None:
+            migration_log.append(diagnostic.message)
     # Full model
     res_full = resolve_blueprint(export_bp, proxy=False)
     dag_full = analyze_dag(res_full.blueprint)

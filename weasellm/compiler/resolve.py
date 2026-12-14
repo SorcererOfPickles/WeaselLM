@@ -67,6 +67,12 @@ def resolve_blueprint(blueprint: ArchBlueprint, proxy: bool = False) -> Resolved
     not go through ``build_proxy_blueprint``.
     """
     bp = blueprint.model_copy(deep=True)
+    # Strip GUI display decorations (e.g. ``ffn_only [EXPERIMENTAL]``) from every
+    # closed-set parameter *before* resolving/validating: a decorated value must never be
+    # mistaken for an unimplemented one, even when it was set directly in memory.
+    from weasellm.compiler.migration import canonicalize_legacy_blueprint
+
+    bp, diagnostics = canonicalize_legacy_blueprint(bp)
     gc = bp.global_config
     if proxy:
         # Local import: proxy_scale imports this module at top level.
@@ -101,8 +107,6 @@ def resolve_blueprint(blueprint: ArchBlueprint, proxy: bool = False) -> Resolved
     _kvh = max(1, int(var_pool["n_kv_heads"]))
     var_pool["head_dim"] = _d // _h
     var_pool["kv_dim"] = _kvh * (_d // _h)
-
-    diagnostics: list[LintDiagnostic] = []
 
     for sg_id, sg in bp.subgraphs.items():
         _resolve_nodes(

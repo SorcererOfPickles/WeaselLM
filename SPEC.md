@@ -153,7 +153,10 @@ class ArchMeta(BaseModel):
     description: str = ""
 
 class ArchBlueprint(BaseModel):
-    schema_version: Literal["0.4.0"] = "0.4.0"
+    # Tolerant on read: missing, older semantic versions, legacy ints and unknown future
+    # strings are accepted and coerced to SCHEMA_VERSION ("0.4.0"), with a warn migration;
+    # saving always writes the current version.
+    schema_version: str | int | None = "0.4.0"
     meta: ArchMeta
     global_config: GlobalConfig
     subgraphs: dict[str, SubgraphDef] = Field(default_factory=dict)

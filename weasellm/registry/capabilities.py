@@ -29,9 +29,10 @@ Status meanings
 ``UNEXPOSED``      Implemented and accepted (documented in ``SPEC.md``) but deliberately
                    not offered by the GUI; it can only be set by editing the project JSON.
 ``INEFFECTIVE``    Accepted but never read by codegen: the value has no effect on the
-                   computation.  Documented (and usually warned about) instead of being
-                   quietly ignored.  The inspector renders it **read-only** with the
-                   reason, and old projects that carry it still load and run unchanged.
+                   computation.  Kept silently accepted for reading compatibility (no
+                   compiler warning, no inspector note); the inspector renders it
+                   **read-only**, and old projects that carry it still load and run
+                   unchanged.  It stays documented in the audit report.
 
 ``ANY_OTHER`` stands for "any value not explicitly listed for this parameter"; it is how
 an open-ended parameter (a free-text string) is closed into a total function.
@@ -182,8 +183,6 @@ class Capability:
     #: True when the implementation deliberately breaks token causality (BPTT-style
     #: prefix encoders are fine; an autoregressive LM is not - the compiler warns).
     non_causal: bool = False
-    #: False disables the compile-time diagnostic for an ``INEFFECTIVE`` row.
-    emit_warning: bool = True
 
     @property
     def selectable(self) -> bool:
@@ -220,7 +219,6 @@ def _row(
     *,
     caveat: str = "",
     non_causal: bool = False,
-    emit_warning: bool = True,
 ) -> Capability:
     if status is EXPERIMENTAL and not caveat:
         raise ValueError(f"{node_type}.{parameter}={value!r}: EXPERIMENTAL requires a caveat")
@@ -234,7 +232,6 @@ def _row(
         reason=reason,
         caveat=caveat,
         non_causal=non_causal,
-        emit_warning=emit_warning,
     )
 
 
@@ -720,7 +717,6 @@ _TABLE: tuple[Capability, ...] = (
         INEFFECTIVE,
         "Codegen never reads param_scope: parameter sharing is controlled by "
         "share_weights / inner_layers / the weight_binding block.",
-        emit_warning=False,  # every preset has a Repeat; this would be pure noise
     ),
     _row(
         "SwiGLU",
@@ -795,11 +791,22 @@ def parameter_names(node_type: str) -> tuple[str, ...]:
 
 
 def lookup(node_type: str, parameter: str, value: Any) -> Capability | None:
-    """The row that governs ``value`` (falling back to the ``ANY_OTHER`` row)."""
+    """The row that governs ``value`` (falling back to the ``ANY_OTHER`` row).
+
+    A GUI display label (``'ffn_only [EXPERIMENTAL]'``) is presentation, not a value:
+    it is resolved to the bare registry value before the lookup, so validation can never
+    report a decorated-but-valid value as ``NOT_IMPLEMENTED``.  This is the last line of
+    defence behind the blueprint-level canonicalization in
+    :func:`weasellm.compiler.migration.canonicalize_legacy_blueprint`.
+    """
     rows = capabilities_for(node_type, parameter)
     if not rows:
         return None
     key = value if isinstance(value, str) else str(value)
+    if isinstance(value, str):
+        canonical = resolve_display_label(node_type, parameter, value)
+        if canonical is not None:
+            key = canonical
     for row in rows:
         if row.value == key:
             return row
@@ -1111,10 +1118,12 @@ def validate_params(
 ) -> list[ParamDiagnostic]:
     """Capability findings for one node's parameters.
 
-    ``NOT_IMPLEMENTED`` -> ``error`` (the compile must fail), ``EXPERIMENTAL`` and
-    ``INEFFECTIVE`` -> ``warn`` (documented, not silent), ``SUPPORTED`` / ``UNEXPOSED``
-    -> no diagnostic.  Cross-parameter combination errors (e.g. a linear mechanism under
-    a mask it does not implement) are appended as ``error`` diagnostics too.
+    ``NOT_IMPLEMENTED`` -> ``error`` (the compile must fail), ``EXPERIMENTAL`` -> ``warn``
+    (documented, not silent), ``SUPPORTED`` / ``UNEXPOSED`` / ``INEFFECTIVE`` -> no
+    diagnostic.  ``INEFFECTIVE`` legacy fields are accepted silently and shown read-only;
+    they must not add warning noise to the diagnostics panel.  Cross-parameter combination
+    errors (e.g. a linear mechanism under a mask it does not implement) are appended as
+    ``error`` diagnostics too.
     """
     diagnostics: list[ParamDiagnostic] = []
     label = _node_label(node_type, node_id, subgraph_id)
@@ -1125,9 +1134,7 @@ def validate_params(
         row = lookup(node_type, parameter, value)
         if row is None:  # pragma: no cover - lookup only returns None for open params
             continue
-        if row.status is SUPPORTED or row.status is UNEXPOSED:
-            continue
-        if row.status is INEFFECTIVE and not row.emit_warning:
+        if row.status in (SUPPORTED, UNEXPOSED, INEFFECTIVE):
             continue
         level = "error" if row.status is NOT_IMPLEMENTED else "warn"
         diagnostics.append(
@@ -1518,7 +1525,7 @@ STATUS_LEGEND: dict[CapabilityStatus, str] = {
     EXPERIMENTAL: "implemented and selectable, but the semantics/numerics may change",
     NOT_IMPLEMENTED: "no implementation; rejected by the compiler, the runtime and the GUI",
     UNEXPOSED: "implemented and accepted, deliberately not offered by the GUI",
-    INEFFECTIVE: "accepted but never read by codegen (documented, not silently ignored)",
+    INEFFECTIVE: "accepted silently but never read by codegen (legacy compatibility; no warning)",
 }
 
 
@@ -1580,15 +1587,16 @@ def render_audit_markdown() -> str:
             "| `NOT_IMPLEMENTED` | **rejected** (`LintDiagnostic` error, export raises) | "
             "**`ValueError`** from `__init__` | **not selectable**, reason shown |",
             "| `UNEXPOSED` | accepted | accepted | not offered (project-JSON only) |",
-            "| `INEFFECTIVE` | accepted + warning | accepted (no effect) | **read-only**, reason shown |",
+            "| `INEFFECTIVE` | accepted silently (no warning) | accepted (no effect) | **read-only**, no note |",
             "",
             "## Reading compatibility (`INEFFECTIVE` parameters)",
             "",
             "`INEFFECTIVE` parameters are kept for **reading compatibility**: an older",
             "project JSON or `.loom` may carry them, and it must still load, export and run",
-            "unchanged.  They are therefore *accepted* by the compiler and by the exported",
-            "`model.py`, but the editor renders them **read-only** with the reason below so",
-            "a user cannot spend time tuning a value that codegen never reads.",
+            "unchanged.  They are therefore *accepted silently* by the compiler (no warning",
+            "in the diagnostics panel) and by the exported `model.py`, and the editor renders",
+            "them **read-only** with no explanatory note, so old projects are not noisy while",
+            "a user still cannot edit a value that codegen never reads.",
             "",
             "### `Chunk.pad_to_multiple`",
             "",

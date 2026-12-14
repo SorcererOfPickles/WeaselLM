@@ -3,10 +3,11 @@
 Covers the three contract changes:
 
 1. ``INEFFECTIVE`` parameters (``Chunk.pad_to_multiple``, ``Unchunk.source_chunk``,
-   ``Repeat.param_scope``) are **read-only** in the inspector with an explanation, while
-   old blueprints that carry them still load / export / run unchanged.  ``source_chunk``
-   is proven advisory: a deliberately wrong value does not change the emitted
-   ``orig_len`` binding, which comes from the structural Chunk/Unchunk pairing.
+   ``Repeat.param_scope``) are **read-only** in the inspector with **no explanatory
+   warning text** and no compiler/lint warning, while old blueprints that carry them
+   still load / export / run unchanged.  ``source_chunk`` is proven advisory: a
+   deliberately wrong value does not change the emitted ``orig_len`` binding, which
+   comes from the structural Chunk/Unchunk pairing.
 2. A deliberately non-causal operator is allowed in design/export, but the Wind Tunnel
    refuses it by default; an explicit opt-in runs it, labels every result ``NON-CAUSAL``
    (``last_run.json`` + panel) and withholds the autoregressive PPL.
@@ -38,6 +39,7 @@ from weasellm.presets.llama import build_llama_preset
 from weasellm.registry.capabilities import (
     ineffective_parameter_reason,
     is_ineffective_parameter,
+    validate_params,
 )
 from weasellm.schema import (
     ArchBlueprint,
@@ -195,20 +197,22 @@ _BINDING_RE = re.compile(r"v_(\w+)_out = self\.\1\([^,]+, orig_len=_orig_len_(\w
 # ---------------------------------------------------------------------------
 # 1. INEFFECTIVE parameters: read-only in the GUI, still loadable and runnable
 # ---------------------------------------------------------------------------
-def test_ineffective_registry_rows_are_read_only_and_explained() -> None:
+def test_ineffective_registry_rows_are_read_only_and_silent() -> None:
     for node_type, parameter in (
         ("Chunk", "pad_to_multiple"),
         ("Unchunk", "source_chunk"),
         ("Repeat", "param_scope"),
     ):
         assert is_ineffective_parameter(node_type, parameter)
-        reason = ineffective_parameter_reason(node_type, parameter)
-        assert reason, (node_type, parameter)
-        note = inspector_module._ineffective_param_note(node_type, parameter)
-        assert note is not None and "INEFFECTIVE" in note and reason in note
-    # An effective parameter is not rendered read-only.
-    assert inspector_module._ineffective_param_note("Attention", "mask_type") is None
+        # The reason stays available for the audit report, but the compiler emits no
+        # warning for it (the diagnostics panel must stay quiet on legacy fields).
+        assert ineffective_parameter_reason(node_type, parameter), (node_type, parameter)
+        assert validate_params(
+            node_type, {parameter: "anything at all"}, node_id="legacy"
+        ) == [], (node_type, parameter)
+    # An effective parameter is not rendered read-only and has no INEFFECTIVE note helper.
     assert not is_ineffective_parameter("Attention", "mask_type")
+    assert not hasattr(inspector_module, "_ineffective_param_note")
 
 
 @pytest.fixture()
@@ -289,10 +293,10 @@ def test_inspector_renders_ineffective_parameters_read_only(
         assert _cfg(widget).get("readonly") is True, (
             f"{node_type}.{parameter} must be read-only in the inspector"
         )
-        # The explanatory note is rendered right under the widget.
-        assert any("INEFFECTIVE" in t for t in _texts("inspector_container")), (
-            "the read-only parameter must carry its explanation"
-        )
+        # No explanatory warning note is rendered any more (the bilingual
+        # "kept for old projects only" text was the reported noise).
+        texts = _texts("inspector_container")
+        assert not any("INEFFECTIVE" in t or "旧工程兼容" in t for t in texts), texts
 
 
 def test_wrong_source_chunk_does_not_change_the_orig_len_binding(tmp_path: Path) -> None:
@@ -305,14 +309,13 @@ def test_wrong_source_chunk_does_not_change_the_orig_len_binding(tmp_path: Path)
     assert node_params["unchunk_1"]["source_chunk"] == "chunk_1"  # wrong on purpose
     assert node_params["unchunk_2"]["source_chunk"] == "chunk_2"  # wrong on purpose
 
-    # Accepted but documented: the INEFFECTIVE rows are warnings, not errors.
-    warnings = [
+    # Accepted silently: the INEFFECTIVE rows are neither errors nor warnings.
+    noise = [
         d.message
         for d in inferred.diagnostics
-        if d.level == "warn" and "accepted but has no effect" in d.message
+        if "source_chunk" in d.message or "pad_to_multiple" in d.message
     ]
-    assert any("source_chunk" in w for w in warnings), warnings
-    assert any("pad_to_multiple" in w for w in warnings), warnings
+    assert noise == [], noise
 
     # ... and the model actually runs at a length where the two captured lengths differ.
     module = _load_module(art.model_py, tmp_path, "wrong_source_chunk")

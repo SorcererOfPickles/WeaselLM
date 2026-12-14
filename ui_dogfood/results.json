@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-14T21:33:30.465118+00:00",
-  "git_sha": "71b334cc54d5363eccac61da416e67718ff06e81",
-  "duration_s": 28.6,
+  "generated_at": "2026-12-14T22:08:26.568939+00:00",
+  "git_sha": "85d6b2bc5952e96eef64cde0dd7aea31ee0d1a5f",
+  "duration_s": 27.7,
   "viewport": "1680x1000",
   "workflows": [
     {
@@ -253,7 +253,7 @@
         {
           "label": "blank -> new block -> Repeat -> connect exports successfully",
           "ok": true,
-          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.6 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.4 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
         },
         {
           "label": "Repeat deleted",
@@ -529,12 +529,12 @@
         {
           "label": "head-override L3 conversion is offered (not silently disabled)",
           "ok": true,
-          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x0000020121D625C0>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
+          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x00000258A2B4EF20>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
         },
         {
           "label": "head-override L3 export verifies (no reshape crash)",
           "ok": true,
-          "evidence": "last_dry_run_ok=True; log='已导出到 C:\\\\Users\\\\Zian Xu\\\\weasellm_exports\\n导出完成 (0.0 s)\\n校验通过 (2.4 s)\\nDRY-RUN OK: logits shape=(2, 16, 32000)'"
+          "evidence": "last_dry_run_ok=True; log='已导出到 C:\\\\Users\\\\Zian Xu\\\\weasellm_exports\\n导出完成 (0.0 s)\\n校验通过 (2.2 s)\\nDRY-RUN OK: logits shape=(2, 16, 32000)'"
         },
         {
           "label": "K/V projections use literal widths that match SDPA_Core",
@@ -584,7 +584,7 @@
         {
           "label": "convert button is enabled",
           "ok": true,
-          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x0000020121D62700>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
+          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x00000258A2B4F1A0>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
         },
         {
           "label": "L3 graph is custom after conversion",
@@ -609,7 +609,7 @@
         {
           "label": "export after the L3 edit succeeded",
           "ok": true,
-          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.4 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.3 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
         },
         {
           "label": "emitted model code changed",
@@ -779,7 +779,7 @@
         {
           "label": "ledger MoD TARGET reflects the new capacity",
           "ok": true,
-          "evidence": "ledger line='  TARGET RATE = 25% (capacity)  |  ACTUAL RATE = N/A (not measured)'; ledger texts=['  [WARN] attn: window=64 but KV cache still allocated at full context length (no rolling cache)', \"  [WARN] Chunk node 'chunk1': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a multiple of chunk_size; the flag is never read, so False does not disable padding.\", \"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\", \"  [WARN] Chunk node 'chunk2': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a multiple of chunk_size; the flag is never read, so False does not disable padding.\", \"  [WARN] Unchunk node 'unchunk2': source_chunk='chun"
+          "evidence": "ledger line='  TARGET RATE = 25% (capacity)  |  ACTUAL RATE = N/A (not measured)'; ledger texts=['  FLOPs/token: ≈220,766,720 — 2 module(s) are estimates', '  llama_block.ffn [flops] ≈16,779,264 — MoD target capacity 25.0%: the FLOPs are the target, not the measured activation rate (reported per layer by the Wind Tunnel; actual compute = dense x measured rate)', '  llama_block.ffn [flops] ≈4,194,816 — MoD target capacity 25.0%: the FLOPs are the target, not the measured activation rate (reported per layer by the Wind Tunnel; actual compute = dense x measured rate)', '静态体检 (2)', '  [WARN] attn: window=64 but KV cache still allocated at full context length (no rolling cache)', \"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\"]"
         },
         {
           "label": "ledger still reports ACTUAL as unmeasured",
@@ -789,7 +789,7 @@
         {
           "label": "MoD export verified",
           "ok": true,
-          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.5 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.4 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
         },
         {
           "label": "emitted code contains the MoD wrapper",
@@ -910,22 +910,22 @@
         {
           "label": "project file written",
           "ok": true,
-          "evidence": "project_path=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project\\dogfood_project.loom"
+          "evidence": "project_path=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project\\dogfood_project.loom"
         },
         {
           "label": "saved file is a .loom",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project\\dogfood_project.loom"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project\\dogfood_project.loom"
         },
         {
           "label": "the first save wrote a project package folder",
           "ok": true,
-          "evidence": "package=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project"
+          "evidence": "package=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project"
         },
         {
           "label": "the package folder became the export target",
           "ok": true,
-          "evidence": "export_dir=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project package=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project"
+          "evidence": "export_dir=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project package=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project"
         },
         {
           "label": "project is clean after save",
@@ -969,7 +969,7 @@
         }
       ],
       "notes": [
-        "Save uses the shared FileBrowserDialog: navigate -> name -> accept() wrote the project package C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project\\dogfood_project.loom (the .loom beside full_model/ and wind_tunnel/); no direct save_to_path shortcut."
+        "Save uses the shared FileBrowserDialog: navigate -> name -> accept() wrote the project package C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project\\dogfood_project.loom (the .loom beside full_model/ and wind_tunnel/); no direct save_to_path shortcut."
       ],
       "error": null
     },
@@ -1023,7 +1023,7 @@
         {
           "label": "static analysis results are rendered in the ledger",
           "ok": true,
-          "evidence": "rendered=6 diagnostics=6; texts=[\"  [WARN] Chunk node 'chunk1': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a multiple of chunk_size; the flag is never read, so False does not disable padding.\", \"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\", \"  [WARN] Chunk node 'chunk2': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a multiple of chunk_size; the flag is never read, so False does not disable padding.\", \"  [WARN] Unchunk node 'unchunk2': source_chunk='chunk2' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: Advisory only: the compiler binds each Unchunk"
+          "evidence": "rendered=2 diagnostics=2; texts=['  llama_block.ffn [flops] ≈25,168,896 — MoD target capacity 37.5%: the FLOPs are the target, not the measured activation rate (reported per layer by the Wind Tunnel; actual compute = dense x measured rate)', '  llama_block.ffn [flops] ≈6,292,224 — MoD target capacity 37.5%: the FLOPs are the target, not the measured activation rate (reported per layer by the Wind Tunnel; actual compute = dense x measured rate)', '静态体检 (2)', '  [WARN] attn: window=64 but KV cache still allocated at full context length (no rolling cache)', \"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\"]"
         },
         {
           "label": "no error-level diagnostics on the exported architecture",
@@ -1053,7 +1053,7 @@
         {
           "label": "wind-tunnel log exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project\\wind_tunnel\\bench_log.jsonl"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project\\wind_tunnel\\bench_log.jsonl"
         },
         {
           "label": "metrics were emitted",
@@ -1098,27 +1098,27 @@
         {
           "label": "last_run.json persists the per-layer Mixture-of-Depths activation",
           "ok": true,
-          "evidence": "last_run=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project\\wind_tunnel\\last_run.json"
+          "evidence": "last_run=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project\\wind_tunnel\\last_run.json"
         },
         {
           "label": "ledger ACTUAL cell shows the measured rate",
           "ok": true,
-          "evidence": "expected ACTUAL RATE = 49%; ledger tail=[\"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\", \"  [WARN] Chunk node 'chunk2': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a multiple of chunk_size; the flag is never read, so False does not disable padding.\", \"  [WARN] Unchunk node 'unchunk2': source_chunk='chunk2' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: Advisory only: the compiler binds each Unchunk to the Chunk it unwinds, structurally from the DAG (LIFO under nesting), never from this name.\", \"  [WARN] Unchunk node 'unchunk1': source_chunk='chunk1' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: Advisory only: the com"
+          "evidence": "expected ACTUAL RATE = 49%; ledger tail=['  llama_block.ffn [flops] ≈6,292,224 — MoD target capacity 37.5%: the FLOPs are the target, not the measured activation rate (reported per layer by the Wind Tunnel; actual compute = dense x measured rate)', '静态体检 (2)', '  [WARN] attn: window=64 but KV cache still allocated at full context length (no rolling cache)', \"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\"]"
         },
         {
           "label": "ledger no longer reports ACTUAL as N/A",
           "ok": true,
-          "evidence": "ledger tail=[\"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\", \"  [WARN] Chunk node 'chunk2': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a multiple of chunk_size; the flag is never read, so False does not disable padding.\", \"  [WARN] Unchunk node 'unchunk2': source_chunk='chunk2' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: Advisory only: the compiler binds each Unchunk to the Chunk it unwinds, structurally from the DAG (LIFO under nesting), never from this name.\", \"  [WARN] Unchunk node 'unchunk1': source_chunk='chunk1' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: Advisory only: the compiler binds each Unchunk to "
+          "evidence": "ledger tail=['  llama_block.ffn [flops] ≈6,292,224 — MoD target capacity 37.5%: the FLOPs are the target, not the measured activation rate (reported per layer by the Wind Tunnel; actual compute = dense x measured rate)', '静态体检 (2)', '  [WARN] attn: window=64 but KV cache still allocated at full context length (no rolling cache)', \"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\"]"
         },
         {
           "label": "ledger lists per-layer MoD activation (target vs measured)",
           "ok": true,
-          "evidence": "ledger tail=['  llama_block.ffn [flops] ≈6,292,224 — MoD target capacity 37.5%: the FLOPs are the target, not the measured activation rate (reported per layer by the Wind Tunnel; actual compute = dense x measured rate)', '静态体检 (6)', '  [WARN] attn: window=64 but KV cache still allocated at full context length (no rolling cache)', \"  [WARN] Chunk node 'chunk1': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a multiple of chunk_size; the flag is never read, so False does not disable padding.\", \"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\", \"  [WARN] Chunk node 'chunk2': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a mu"
+          "evidence": "ledger tail=['  注意：目标容量不等于实际计算比例；causal_threshold 下各层激活率差异很大（评审实测 3.125%-98.4375%，均值 49.02%）。实际 MoD FLOPs = dense × 实测激活率。', '静态覆盖（未知量不伪报为 0）:', '  FLOPs/token: ≈231,253,760 — 2 module(s) are estimates', '  llama_block.ffn [flops] ≈25,168,896 — MoD target capacity 37.5%: the FLOPs are the target, not the measured activation rate (reported per layer by the Wind Tunnel; actual compute = dense x measured rate)', '  llama_block.ffn [flops] ≈6,292,224 — MoD target capacity 37.5%: the FLOPs are the target, not the measured activation rate (reported per layer by the Wind Tunnel; actual compute = dense x measured rate)', '静态体检 (2)', '  [WARN] attn: window=64 but KV cache still allocated at full context length (no rolling cache)', \"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\"]"
         },
         {
           "label": "ledger states that target capacity is not the compute ratio",
           "ok": true,
-          "evidence": "ledger tail=['  llama_block.ffn [flops] ≈6,292,224 — MoD target capacity 37.5%: the FLOPs are the target, not the measured activation rate (reported per layer by the Wind Tunnel; actual compute = dense x measured rate)', '静态体检 (6)', '  [WARN] attn: window=64 but KV cache still allocated at full context length (no rolling cache)', \"  [WARN] Chunk node 'chunk1': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a multiple of chunk_size; the flag is never read, so False does not disable padding.\", \"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\", \"  [WARN] Chunk node 'chunk2': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a mu"
+          "evidence": "ledger tail=['  注意：目标容量不等于实际计算比例；causal_threshold 下各层激活率差异很大（评审实测 3.125%-98.4375%，均值 49.02%）。实际 MoD FLOPs = dense × 实测激活率。', '静态覆盖（未知量不伪报为 0）:', '  FLOPs/token: ≈231,253,760 — 2 module(s) are estimates', '  llama_block.ffn [flops] ≈25,168,896 — MoD target capacity 37.5%: the FLOPs are the target, not the measured activation rate (reported per layer by the Wind Tunnel; actual compute = dense x measured rate)', '  llama_block.ffn [flops] ≈6,292,224 — MoD target capacity 37.5%: the FLOPs are the target, not the measured activation rate (reported per layer by the Wind Tunnel; actual compute = dense x measured rate)', '静态体检 (2)', '  [WARN] attn: window=64 but KV cache still allocated at full context length (no rolling cache)', \"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\"]"
         },
         {
           "label": "non-synthetic run really used the local corpus",
@@ -1128,52 +1128,52 @@
         {
           "label": "export action verified the model",
           "ok": true,
-          "evidence": "已导出到 C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project\n导出完成 (0.0 s)\n校验通过 (2.4 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "已导出到 C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project\n导出完成 (0.0 s)\n校验通过 (2.4 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
         },
         {
           "label": "export target is the saved project package",
           "ok": true,
-          "evidence": "export_dir=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project project_path=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project\\dogfood_project.loom"
+          "evidence": "export_dir=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project project_path=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project\\dogfood_project.loom"
         },
         {
           "label": "the package folder holds the .loom next to the export bundle",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project\\dogfood_project.loom missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project\\dogfood_project.loom missing"
         },
         {
           "label": "bundle contains full_model/model.py",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project\\full_model\\model.py missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project\\full_model\\model.py missing"
         },
         {
           "label": "bundle contains full_model/config.json",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project\\full_model\\config.json missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project\\full_model\\config.json missing"
         },
         {
           "label": "bundle contains wind_tunnel/bench.py",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project\\wind_tunnel\\bench.py missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project\\wind_tunnel\\bench.py missing"
         },
         {
           "label": "bundle contains wind_tunnel/model_proxy.py",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project\\wind_tunnel\\model_proxy.py missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project\\wind_tunnel\\model_proxy.py missing"
         },
         {
           "label": "bundle contains wind_tunnel/baseline_spec.json",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project\\wind_tunnel\\baseline_spec.json missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project\\wind_tunnel\\baseline_spec.json missing"
         },
         {
           "label": "bundle contains architecture.json",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_jikq_joe\\dogfood_project\\architecture.json missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_n4d8uz9f\\dogfood_project\\architecture.json missing"
         },
         {
           "label": "exported bench.py --dry-run passes",
           "ok": true,
-          "evidence": "rc=0 out='[wind tunnel] requested device=auto dtype=fp32\\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\\n[wind tunnel] compare mode=body equal_tokens=True\\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.4494\\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n'"
+          "evidence": "rc=0 out='[wind tunnel] requested device=auto dtype=fp32\\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\\n[wind tunnel] compare mode=body equal_tokens=True\\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.4274\\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n'"
         }
       ],
       "notes": [
@@ -1190,6 +1190,6 @@
     "manifest": null,
     "loom": null
   },
-  "bench_dry_run": "[wind tunnel] requested device=auto dtype=fp32\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\n[wind tunnel] compare mode=body equal_tokens=True\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.4494\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a",
+  "bench_dry_run": "[wind tunnel] requested device=auto dtype=fp32\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\n[wind tunnel] compare mode=body equal_tokens=True\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.4274\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a",
   "failed": []
 }

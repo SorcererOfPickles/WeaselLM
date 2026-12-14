@@ -7,6 +7,7 @@ from weasellm.schema import (
     GlobalConfig,
     GraphDef,
     NodeDef,
+    SCHEMA_VERSION,
     SubgraphDef,
 )
 
@@ -147,6 +148,7 @@ def build_llama_preset() -> ArchBlueprint:
     )
 
     return ArchBlueprint(
+        schema_version=SCHEMA_VERSION,
         meta=ArchMeta(
             name="Llama-Style Baseline",
             description="Pre-norm Transformer with RMSNorm, RoPE, GQA, and SwiGLU.",

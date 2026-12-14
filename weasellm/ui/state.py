@@ -44,6 +44,7 @@ from weasellm.schema import (
     NodeType,
     ParamValue,
     ProxyScaleLockError,
+    SCHEMA_VERSION,
     SubgraphDef,
 )
 from weasellm.ui.history import UndoRedoStack
@@ -1131,6 +1132,7 @@ class AppState:
 
         self.history.push(self.blueprint)
         self.blueprint = ArchBlueprint(
+            schema_version=SCHEMA_VERSION,
             meta=ArchMeta(name="Blank Model", description="Custom architecture from scratch."),
             graph=GraphDef(nodes=[], edges=[]),
         )
@@ -1430,13 +1432,22 @@ class AppState:
         """
         self.document_epoch += 1
         self.history.push(self.blueprint)
-        raw = ArchBlueprint.model_validate_json(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        payload = json.loads(text)
+        raw = ArchBlueprint.model_validate_json(text)
         # Legacy operator parameters are migrated on load, with a visible message.  The
         # in-memory project is upgraded (a later save persists the migration); the file
         # on disk is never rewritten behind the user's back.
-        from weasellm.compiler.migration import migrate_legacy_blueprint
+        from weasellm.compiler.migration import (
+            migrate_legacy_blueprint,
+            missing_schema_version_diagnostic,
+        )
 
         self.blueprint, migrations = migrate_legacy_blueprint(raw)
+        if isinstance(payload, dict) and "schema_version" not in payload:
+            # Older files omitted the field entirely; the schema defaults it to the
+            # current version, and the loader reports that as a migration.
+            migrations.insert(0, missing_schema_version_diagnostic())
         self.project_path = path
         self.export_dir = project_package_dir(path)
         self.dirty = False
@@ -1601,12 +1612,17 @@ class AppState:
         from weasellm.main import export_blueprint
 
         start = time.perf_counter()
-        export_blueprint(self.blueprint, out_dir)
+        migration_notes: list[str] = []
+        export_blueprint(self.blueprint, out_dir, migration_log=migration_notes)
         export_s = time.perf_counter() - start
         target = Path(out_dir).resolve()
         self.last_export_ok = True
         self.last_dry_run_ok = False  # a fast export verifies nothing by default
         lines = [f"已导出到 {target}", f"导出完成 ({export_s:.1f} s)"]
+        if migration_notes:
+            # Surface the migration/warning text in the studio log, not only on stdout.
+            lines.append("迁移 / migrated:")
+            lines.extend(migration_notes)
         if verify:
             lines.append(self._verify_export(target))
         self.last_log = "\n".join(lines)
@@ -1655,7 +1671,9 @@ class AppState:
         """Export + verify (kept for callers/tests that explicitly want the dry-run)."""
         return self.export_code_subprocess(out_dir, verify=True)
 
-    def unsupported_operator_configuration(self) -> str | None:
+    def unsupported_operator_configuration(
+        self, blueprint: ArchBlueprint | None = None
+    ) -> str | None:
         """Reason an operator parameter value cannot be exported, or ``None``.
 
         Same table the compiler uses (``weasellm.registry.capabilities``), so the GUI's
@@ -1663,11 +1681,19 @@ class AppState:
         on the parameter, the value, the supported set and the reason.  Both the full
         model and the Wind-Tunnel proxy are generated from this blueprint, so a value
         refused here is refused in both export paths.
+
+        Display decorations are canonicalized first (``'ffn_only [EXPERIMENTAL]'`` ->
+        ``'ffn_only'``), so a value set directly on a live in-memory blueprint is checked
+        exactly like one recovered from a project file.
         """
-        graphs: list[tuple[str | None, list]] = [(None, self.blueprint.graph.nodes)]
-        graphs.extend((sg_id, sg.nodes) for sg_id, sg in self.blueprint.subgraphs.items())
+        from weasellm.compiler.migration import canonicalize_legacy_blueprint
+
+        source = self.blueprint if blueprint is None else blueprint
+        source, _ = canonicalize_legacy_blueprint(source)
+        graphs: list[tuple[str | None, list]] = [(None, source.graph.nodes)]
+        graphs.extend((sg_id, sg.nodes) for sg_id, sg in source.subgraphs.items())
         graphs.extend(
-            (f"L3:{l3_id}", sg.nodes) for l3_id, sg in self.blueprint.l3_graphs.items()
+            (f"L3:{l3_id}", sg.nodes) for l3_id, sg in source.l3_graphs.items()
         )
         problems: list[str] = []
         for scope, nodes in graphs:
@@ -1690,15 +1716,18 @@ class AppState:
             + "\n".join(problems)
         )
 
-    def non_causal_findings(self) -> list[dict[str, str]]:
+    def non_causal_findings(self, blueprint: ArchBlueprint | None = None) -> list[dict[str, str]]:
         """Deliberately non-causal operator selections in the current blueprint."""
         from weasellm.compiler.codegen import non_causal_findings
+        from weasellm.compiler.migration import canonicalize_legacy_blueprint
 
-        return non_causal_findings(self.blueprint)
+        source = self.blueprint if blueprint is None else blueprint
+        source, _ = canonicalize_legacy_blueprint(source)
+        return non_causal_findings(source)
 
-    def non_causal_configuration(self) -> str | None:
+    def non_causal_configuration(self, blueprint: ArchBlueprint | None = None) -> str | None:
         """Reason the project is not an autoregressive LM, or ``None`` if it is causal."""
-        findings = self.non_causal_findings()
+        findings = self.non_causal_findings(blueprint)
         if not findings:
             return None
         lines = [
@@ -1735,14 +1764,19 @@ class AppState:
         so here (instead of spawning a subprocess that dies) keeps the two paths in
         agreement.
         """
-        unsupported = self.unsupported_operator_configuration()
+        # A GUI display label set directly in memory must be canonicalized before every
+        # check below (and before the export that follows), never treated as unknown.
+        from weasellm.compiler.migration import canonicalize_legacy_blueprint
+
+        blueprint, _ = canonicalize_legacy_blueprint(self.blueprint)
+        unsupported = self.unsupported_operator_configuration(blueprint)
         if unsupported:
             return unsupported
         # A leaky Mixture-of-Depths router is a *training* defect, not a design choice:
         # the Wind Tunnel trains, so 'legacy' is refused here unconditionally (no opt-in).
         from weasellm.compiler.codegen import mod_causality_findings
 
-        leaky = mod_causality_findings(self.blueprint)
+        leaky = mod_causality_findings(blueprint)
         if leaky:
             lines = [
                 f"  - {item['type']} `{item['node']}` @{item['scope']}: "
@@ -1758,17 +1792,17 @@ class AppState:
             )
         # Non-causal operators are allowed in design/export, but the Wind Tunnel is an
         # autoregressive comparison: refuse unless the experiment was explicitly opted in.
-        non_causal = self.non_causal_configuration()
+        non_causal = self.non_causal_configuration(blueprint)
         if non_causal and not self.wt_allow_non_causal:
             return non_causal
         try:
-            normalized_proxy_scale(self.blueprint)
+            normalized_proxy_scale(blueprint)
         except (ProxyGQARatioError, ProxyScaleLockError) as exc:
             return f"无法运行风洞：{exc}"
-        if not self.blueprint.l3_graphs:
+        if not blueprint.l3_graphs:
             return None
-        d_model = int(self.blueprint.global_config.d_model)
-        for key, graph in self.blueprint.l3_graphs.items():
+        d_model = int(blueprint.global_config.d_model)
+        for key, graph in blueprint.l3_graphs.items():
             for node in graph.nodes:
                 for param in ("in_dim", "out_dim", "dim"):
                     value = node.params.get(param)

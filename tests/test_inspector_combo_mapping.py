@@ -19,12 +19,16 @@ The last section loads a real RC1-era ``.loom`` project (legacy ``routing_mode``
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 
 import dearpygui.dearpygui as dpg
 import pytest
 
+from weasellm.compiler.dag import analyze_dag
 from weasellm.compiler.migration import migrate_legacy_blueprint
+from weasellm.compiler.resolve import resolve_blueprint
+from weasellm.compiler.shape_infer import infer_shapes_and_ledger
 from weasellm.main import export_blueprint
 from weasellm.presets.llama import build_llama_preset
 from weasellm.registry.capabilities import (
@@ -634,3 +638,149 @@ def test_ffn_only_mod_built_from_blank_through_inspector_exports_causal(
     wrappers = [m for m in module.WeaselLMModel().modules() if type(m).__name__ == "MoDWrapper"]
     assert wrappers, "the FFN-only MoD model has no MoDWrapper"
     assert all(wrapper.routing_mode == "causal_threshold" for wrapper in wrappers)
+
+
+# ---------------------------------------------------------------------------
+# 8. Decorated values set directly in memory (no reload) must never reach
+#    validation / export decorated
+# ---------------------------------------------------------------------------
+def _small_llama_state() -> tuple[AppState, NodeDef]:
+    """A live AppState with a small FFN-only MoD blueprint (no file involved)."""
+    state = AppState()
+    state.blueprint = build_llama_preset()
+    gc = state.blueprint.global_config
+    for field, value in {
+        "d_model": 64,
+        "n_heads": 4,
+        "n_kv_heads": 2,
+        "n_layers": 2,
+        "vocab_size": 128,
+        "max_seq_len": 32,
+    }.items():
+        if hasattr(gc, field):
+            setattr(gc, field, value)
+    repeat = next(n for n in state.blueprint.graph.nodes if n.type == "Repeat")
+    repeat.params["mod_capacity"] = 0.5
+    repeat.params["mod_scope"] = "ffn_only"
+    repeat.params["routing_mode"] = "causal_threshold"
+    state.recompute()
+    return state, repeat
+
+
+def _wrapper_lines(source: str) -> list[str]:
+    return [
+        line.strip()
+        for line in source.splitlines()
+        if "MoDWrapper(" in line and not line.strip().startswith("class ")
+    ]
+
+
+def _assert_canonical_paths(state: AppState, repeat_id: str, value: str) -> None:
+    """resolve (full + proxy) and shape inference all see the bare value."""
+    resolved_full = resolve_blueprint(state.blueprint, proxy=False)
+    repeat = next(n for n in resolved_full.blueprint.graph.nodes if n.id == repeat_id)
+    assert repeat.params["mod_scope"] == value, repeat.params
+    resolved_proxy = resolve_blueprint(state.blueprint, proxy=True)
+    repeat = next(n for n in resolved_proxy.blueprint.graph.nodes if n.id == repeat_id)
+    assert repeat.params["mod_scope"] == value, repeat.params
+    # Bypass resolve_blueprint: decorate a resolved copy again and call shape inference
+    # directly, so the inference path itself must canonicalize before validating.
+    patched = resolved_full.blueprint.model_copy(deep=True)
+    patched_repeat = next(n for n in patched.graph.nodes if n.id == repeat_id)
+    patched_repeat.params["mod_scope"] = "ffn_only [EXPERIMENTAL]"
+    raw_inferred = infer_shapes_and_ledger(patched, analyze_dag(patched))
+    assert not [
+        d for d in raw_inferred.diagnostics if d.level == "error"
+    ], [d.message for d in raw_inferred.diagnostics if d.level == "error"]
+    assert not any(
+        "mod_scope" in d.message and "not implemented" in d.message.lower()
+        for d in raw_inferred.diagnostics
+    )
+    assert any(
+        "mod_scope" in d.message and "migrated" in d.message
+        for d in raw_inferred.diagnostics
+        if d.level == "warn"
+    ), [d.message for d in raw_inferred.diagnostics]
+
+
+def test_in_memory_decorated_mod_scope_exports_canonical(tmp_path, capsys) -> None:
+    state, repeat = _small_llama_state()
+    # The exact value from the stale-build export failure, set on the live object.
+    repeat.params["mod_scope"] = "ffn_only [EXPERIMENTAL]"  # no reload, no migration call
+
+    _assert_canonical_paths(state, repeat.id, "ffn_only")
+
+    # The WinTunnel blocker canonicalizes too (decorated value is not "not implemented").
+    wt_state = AppState()
+    wt_state.blueprint = build_llama_preset()
+    wt_repeat = next(n for n in wt_state.blueprint.graph.nodes if n.type == "Repeat")
+    wt_repeat.params["mod_capacity"] = 0.5
+    wt_repeat.params["mod_scope"] = "ffn_only [EXPERIMENTAL]"
+    wt_repeat.params["routing_mode"] = "causal_threshold"
+    wt_state.recompute()
+    assert wt_state.wind_tunnel_blocker() is None
+
+    out = tmp_path / "in_memory_decorated"
+    state.export_code_subprocess(out)
+    printed = capsys.readouterr().out
+    # A visible migration warning names the old decorated value and the bare value.
+    assert "mod_scope='ffn_only [EXPERIMENTAL]'" in printed and "migrated" in printed
+    assert "mod_scope='ffn_only [EXPERIMENTAL]'" in state.last_log
+    assert "migrated" in state.last_log
+
+    architecture = (out / "architecture.json").read_text(encoding="utf-8")
+    assert '"mod_scope": "ffn_only"' in architecture
+    assert "[EXPERIMENTAL]" not in architecture
+    source = (out / "full_model" / "model.py").read_text(encoding="utf-8")
+    wrapper_lines = _wrapper_lines(source)
+    assert wrapper_lines, "the FFN-only MoD export emitted no MoDWrapper"
+    assert all("routing_mode='causal_threshold'" in line for line in wrapper_lines)
+
+
+def test_in_memory_linear_attn_alias_is_migrated_before_export(tmp_path, capsys) -> None:
+    state, _repeat = _small_llama_state()
+    attn = next(
+        n for n in state.blueprint.subgraphs["llama_block"].nodes if n.type == "Attention"
+    )
+    attn.params["mask_type"] = "linear_attn"  # in-memory legacy alias, no reload
+
+    out = tmp_path / "in_memory_alias"
+    state.export_code_subprocess(out)
+    printed = capsys.readouterr().out
+    assert "mask_type='linear_attn'" in printed and "migrated" in printed
+    assert "mask_type='linear_attn'" in state.last_log
+    assert "migrated" in state.last_log
+    source = (out / "full_model" / "model.py").read_text(encoding="utf-8")
+    assert "mechanism='linear'" in source
+    assert "mask_type='causal'" in source
+    architecture = json.loads((out / "architecture.json").read_text(encoding="utf-8"))
+    block = architecture["subgraphs"]["llama_block"]["nodes"]
+    migrated = next(n for n in block if n["type"] == "Attention")
+    assert migrated["params"]["mechanism"] == "linear"
+    assert migrated["params"]["mask_type"] == "causal"
+
+
+def test_in_memory_decorated_routing_mode_exports_canonical(tmp_path, capsys) -> None:
+    state, repeat = _small_llama_state()
+    repeat.params["routing_mode"] = "causal_threshold  [EXPERIMENTAL]"  # no reload
+
+    resolved = resolve_blueprint(state.blueprint, proxy=False)
+    got = next(n for n in resolved.blueprint.graph.nodes if n.id == repeat.id)
+    assert got.params["routing_mode"] == "causal_threshold"
+    inferred = infer_shapes_and_ledger(resolved.blueprint, analyze_dag(resolved.blueprint))
+    assert not [d for d in inferred.diagnostics if d.level == "error"]
+
+    out = tmp_path / "in_memory_routing"
+    state.export_code_subprocess(out)
+    printed = capsys.readouterr().out
+    assert "routing_mode='causal_threshold  [EXPERIMENTAL]'" in printed
+    assert "migrated" in printed
+    assert "migrated" in state.last_log
+    source = (out / "full_model" / "model.py").read_text(encoding="utf-8")
+    wrapper_lines = _wrapper_lines(source)
+    assert wrapper_lines
+    assert all("routing_mode='causal_threshold'" in line for line in wrapper_lines)
+    assert "[EXPERIMENTAL]" not in source
+    architecture = (out / "architecture.json").read_text(encoding="utf-8")
+    assert '"routing_mode": "causal_threshold"' in architecture
+    assert "[EXPERIMENTAL]" not in architecture

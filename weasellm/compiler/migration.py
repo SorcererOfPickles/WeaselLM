@@ -31,11 +31,20 @@ Three migrations live here:
   ``legacy`` value is never rewritten: it gets a warning naming the leak, and the export
   and Wind Tunnel refuse it (it stays available for labelled inference experiments).
 
-All migrations are applied on a **copy** by the GUI on load (so the in-memory project is
-upgraded and re-saving persists it) and by the exporter (so the *proxy* - which is
-generated from the same blueprint - sees the same values).  They are deliberately **not**
-applied inside ``resolve_blueprint``: analysis of a raw legacy blueprint must show the
-loud error, not silently analyse something else.
+Display-label recovery is split out in :func:`canonicalize_legacy_display_labels` and runs
+at **every** analysis / validation / export entry point (``resolve_blueprint``,
+``infer_shapes_and_ledger``, ``assert_exportable``, ``generate_pytorch``,
+``wind_tunnel_blocker`` and the GUI's export path).  That is deliberate defence in depth:
+a decorated value set on a live in-memory blueprint can never reach a capability lookup
+that would report it as ``NOT_IMPLEMENTED``.  The same helper also records the
+``schema_version`` migration diagnostic.
+
+The semantic migrations (the legacy linear-mask alias and the MoD default) are applied on
+a **copy** by the GUI on load (so the in-memory project is upgraded and re-saving persists
+it) and by the exporter (so the *proxy* - which is generated from the same blueprint - sees
+the same values).  They are deliberately **not** applied inside ``resolve_blueprint``:
+analysis of a raw legacy blueprint must show the loud error, not silently analyse
+something else.
 """
 
 from __future__ import annotations
@@ -47,7 +56,7 @@ from weasellm.registry.capabilities import (
     parameter_names,
     resolve_display_label,
 )
-from weasellm.schema import ArchBlueprint, LintDiagnostic
+from weasellm.schema import SCHEMA_VERSION, ArchBlueprint, LintDiagnostic
 
 
 def _iter_graphs(blueprint: ArchBlueprint):
@@ -65,18 +74,45 @@ def _mod_capacity_active(params: dict) -> bool:
         return False
 
 
-def migrate_legacy_blueprint(
-    blueprint: ArchBlueprint,
-) -> tuple[ArchBlueprint, list[LintDiagnostic]]:
-    """Return a migrated **copy** and one ``warn`` diagnostic per rewritten node."""
-    migrated = blueprint.model_copy(deep=True)
-    diagnostics: list[LintDiagnostic] = []
-    for scope, graph in _iter_graphs(migrated):
+def _schema_version_warning(old_label: str, new: str) -> LintDiagnostic:
+    return LintDiagnostic(
+        level="warn",
+        message=(
+            f"schema_version {old_label} is not the current version {new!r}; "
+            f"migrated to schema_version={new!r}. All parameters were kept; save the "
+            "project to persist the migration (saving always writes the current "
+            "schema_version)."
+        ),
+    )
+
+
+def missing_schema_version_diagnostic() -> LintDiagnostic:
+    """Warning for a project file that carried no ``schema_version`` field at all."""
+    return _schema_version_warning("<missing>", SCHEMA_VERSION)
+
+
+def _emit_schema_version_migration(
+    blueprint: ArchBlueprint, diagnostics: list[LintDiagnostic]
+) -> None:
+    """Report a coerced legacy/unknown ``schema_version`` once, naming old and new."""
+    migration = getattr(blueprint, "_schema_version_migration", None)
+    if migration is None:
+        return
+    old, new = migration
+    # Consume the marker: one migration warning per load/export, not once per analysis.
+    blueprint._schema_version_migration = None
+    diagnostics.append(_schema_version_warning(old, new))
+
+
+def _canonicalize_display_labels(
+    blueprint: ArchBlueprint, diagnostics: list[LintDiagnostic]
+) -> None:
+    for scope, graph in _iter_graphs(blueprint):
         where = f" in graph {scope!r}" if scope is not None else ""
         for node in graph.nodes:
             # First recover values that are actually display labels: a GUI badge such as
             # ``ffn_only [EXPERIMENTAL]``, a Chinese suffix or an old Chinese label must
-            # never be a stored parameter value.  This runs before the dedicated rules
+            # never be a stored parameter value.  This runs before any dedicated rule
             # below so a decorated ``mask_type`` carrying the legacy linear-mask alias
             # is recovered to that alias and then goes through the linear-attention
             # migration.
@@ -105,6 +141,33 @@ def migrate_legacy_blueprint(
                         ),
                     )
                 )
+
+
+def canonicalize_legacy_blueprint(blueprint: ArchBlueprint) -> tuple[ArchBlueprint, list[LintDiagnostic]]:
+    """Return a copy with display decorations stripped and a schema migration recorded.
+
+    This is the shallow (value-preserving) migration only: no parameter is reinterpreted
+    semantically.  The result is safe to analyse/validate, because every closed-set value
+    is now the bare registry value.
+    """
+    canonical = blueprint.model_copy(deep=True)
+    diagnostics: list[LintDiagnostic] = []
+    _emit_schema_version_migration(canonical, diagnostics)
+    _canonicalize_display_labels(canonical, diagnostics)
+    return canonical, diagnostics
+
+
+def migrate_legacy_blueprint(
+    blueprint: ArchBlueprint,
+) -> tuple[ArchBlueprint, list[LintDiagnostic]]:
+    """Return a migrated **copy** and one ``warn`` diagnostic per rewritten node."""
+    migrated = blueprint.model_copy(deep=True)
+    diagnostics: list[LintDiagnostic] = []
+    _emit_schema_version_migration(migrated, diagnostics)
+    _canonicalize_display_labels(migrated, diagnostics)
+    for scope, graph in _iter_graphs(migrated):
+        where = f" in graph {scope!r}" if scope is not None else ""
+        for node in graph.nodes:
             if node.type in ("Attention", "SDPA_Core"):
                 if str(node.params.get("mask_type", "")) != LEGACY_LINEAR_MASK:
                     continue

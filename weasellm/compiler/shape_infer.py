@@ -298,7 +298,8 @@ def _emit_capability_diagnostics(
 
     * ``NOT_IMPLEMENTED`` -> ``error`` (the export is refused: no silent substitution);
     * ``EXPERIMENTAL``    -> ``warn`` (selectable, but its caveat is surfaced);
-    * ``INEFFECTIVE``     -> ``warn`` (accepted, documented as having no effect).
+    * ``INEFFECTIVE``     -> no diagnostic (accepted silently for legacy compatibility;
+      documented in the audit report and shown read-only in the inspector).
 
     Coverage is by *graph*, not by the inference traversal, so a node type the
     shape/ledger path handles inline (Chunk, Unchunk, Repeat, Norm, MathOp, ...) and an
@@ -1360,8 +1361,16 @@ def _mod_causality_diagnostics(blueprint: ArchBlueprint) -> list[LintDiagnostic]
 
 def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> InferenceResult:
     """Infer symbolic tensor shapes along topological order and compute split ledger."""
+    # Defence in depth: a GUI display label stored on a live in-memory blueprint
+    # (``mod_scope='ffn_only [EXPERIMENTAL]'``) is presentation, never a value.  Strip it
+    # here too so the shape/ledger path and the capability validator never see it as an
+    # unknown (NOT_IMPLEMENTED) value, even when the caller skipped load/export.
+    from weasellm.compiler.migration import canonicalize_legacy_blueprint
+
+    blueprint, migration_diagnostics = canonicalize_legacy_blueprint(blueprint)
     edge_shapes: dict[str, TensorShape] = {}
     diagnostics: list[LintDiagnostic] = list(dag.diagnostics)
+    diagnostics.extend(migration_diagnostics)
     ledger = LedgerSummary()
     ledger.physical_depth = int(dag.total_residual_layers)
     ledger.execution_depth = int(dag.execution_residual_layers)

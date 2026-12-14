@@ -699,7 +699,9 @@ def test_validate_params_levels() -> None:
     issues = validate_params("Attention", {"mask_type": "bidirectional"}, node_id="a")
     assert [(i.level, i.status) for i in issues] == [("warn", lookup("Attention", "mask_type", "bidirectional").status)]
     assert validate_params("Attention", {"mask_type": "causal"}, node_id="a") == []
-    assert validate_params("Chunk", {"pad_to_multiple": True}, node_id="c")[0].status is INEFFECTIVE
+    # INEFFECTIVE legacy fields are accepted silently: no warning in the diagnostics panel.
+    assert validate_params("Chunk", {"pad_to_multiple": True}, node_id="c") == []
+    assert validate_params("Unchunk", {"source_chunk": "stale"}, node_id="u") == []
     assert validate_params("Repeat", {"param_scope": "per_layer"}, node_id="r") == []
     assert validate_params("Unchunk", {"method": "repeat"}, node_id="u") == []
     # Unexposed values are implemented; they are not diagnostics.

@@ -5,7 +5,14 @@ from __future__ import annotations
 import math
 from typing import Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 SCHEMA_VERSION = "0.4.0"
 
@@ -197,14 +204,48 @@ class ArchMeta(BaseModel):
 
 
 class ArchBlueprint(BaseModel):
-    """Root architecture.json blueprint (v0.4.0)."""
+    """Root architecture.json blueprint (v0.4.0).
 
-    schema_version: Literal["0.4.0"] = "0.4.0"
+    ``schema_version`` is deliberately **tolerant on read**: old project files may carry
+    an older semantic version string, a legacy integer (e.g. ``1``) or no field at all,
+    and forward-compatible files may carry a newer unknown version.  Every input is
+    coerced to the current :data:`SCHEMA_VERSION`; the original value is remembered in a
+    private attribute so :func:`weasellm.compiler.migration.migrate_legacy_blueprint` can
+    emit a ``warn`` diagnostic naming old vs new.  Saving always writes the current
+    version (the coerced field value), never the legacy one.
+    """
+
+    schema_version: str | int | None = SCHEMA_VERSION
     meta: ArchMeta
     global_config: GlobalConfig = Field(default_factory=GlobalConfig)
     subgraphs: dict[str, SubgraphDef] = Field(default_factory=dict)
     l3_graphs: dict[str, SubgraphDef] = Field(default_factory=dict)
     graph: GraphDef
+
+    #: ``(old_version_label, new_version)`` while the document has not been migrated yet.
+    _schema_version_migration: tuple[str, str] | None = PrivateAttr(default=None)
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def _coerce_schema_version(cls, _value: object) -> str:
+        """Accept any legacy/unknown value and always store the current schema version."""
+        return SCHEMA_VERSION
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _record_schema_version_migration(cls, value, handler):
+        raw: object = None
+        present = False
+        if isinstance(value, dict):
+            present = "schema_version" in value
+            raw = value.get("schema_version")
+        elif isinstance(value, ArchBlueprint):
+            present = True
+            raw = value.schema_version
+        model = handler(value)
+        if present and (raw is None or str(raw) != SCHEMA_VERSION):
+            model._schema_version_migration = ("null" if raw is None else repr(raw), SCHEMA_VERSION)
+        return model
 
 
 class LintDiagnostic(BaseModel):

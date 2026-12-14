@@ -17,7 +17,6 @@ from weasellm.registry.capabilities import (
     gui_label,
     has_gui_enum,
     hidden_values,
-    ineffective_parameter_reason,
     is_ineffective_parameter,
     selectable_values,
     strip_display_decoration,
@@ -140,23 +139,6 @@ def _option_notes(node_type: str, parameter: str) -> tuple[list[str], str]:
     else:
         summary = ""
     return tooltip, summary
-
-
-def _ineffective_param_note(node_type: str, parameter: str) -> str | None:
-    """Explanation for an ``INEFFECTIVE`` parameter, or ``None`` when it is read.
-
-    The value is kept for reading compatibility (older projects carry it) but codegen
-    never reads it, so the widget must be read-only: an editable control would invite a
-    user to tune a value that cannot change the model.
-    """
-    reason = ineffective_parameter_reason(node_type, parameter)
-    if reason is None:
-        return None
-    return (
-        f"{parameter}：旧工程兼容字段（INEFFECTIVE），代码生成器不会读取它，"
-        "修改不会改变模型。 / kept for old projects only (INEFFECTIVE): codegen never "
-        f"reads it, so editing it does not change the model. Reason: {reason}"
-    )
 
 
 def _find_selected_node(state: AppState):
@@ -304,22 +286,16 @@ def render_inspector_panel(
         for k, v in list(sel_node.params.items()):
             if isinstance(v, (list, dict)) or k in ("init_code", "forward_code", "label"):
                 continue
-            ineffective_note = _ineffective_param_note(sel_node.type, k)
-            if ineffective_note is not None:
-                # Read-only on purpose: accepted (older projects) but never read by
-                # codegen, so an editor would silently discard the user's input.
+            if is_ineffective_parameter(sel_node.type, k):
+                # Read-only on purpose: accepted silently for older projects but never
+                # read by codegen.  Keep the value visible without an explanatory note
+                # (the note was pure warning noise for every legacy field).
                 dpg.add_input_text(
                     label=k,
                     default_value=str(v),
                     readonly=True,
                     user_data=k,
                     parent=parent_tag,
-                )
-                dpg.add_text(
-                    ineffective_note,
-                    parent=parent_tag,
-                    wrap=340,
-                    color=(210, 150, 120),
                 )
                 continue
             if k in ("n_heads", "n_kv_heads") and not isinstance(v, bool):

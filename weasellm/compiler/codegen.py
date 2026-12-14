@@ -2404,6 +2404,9 @@ def mod_causality_findings(blueprint: ArchBlueprint) -> list[dict[str, str]]:
     the exporter and the Wind Tunnel refuse on; the generated source labels such a
     wrapper ``INFERENCE-ONLY`` when it is emitted through the explicit opt-in.
     """
+    from weasellm.compiler.migration import canonicalize_legacy_blueprint
+
+    blueprint, _ = canonicalize_legacy_blueprint(blueprint)
     findings: list[dict[str, str]] = []
     for subgraph_id, graph in _all_blueprint_graphs(blueprint):
         for node in graph.nodes:
@@ -2465,6 +2468,12 @@ def assert_exportable(blueprint: ArchBlueprint, allow_legacy_mod: bool = False) 
     emitted, every leaky wrapper is labelled ``INFERENCE-ONLY`` in the source and the
     model may not be trained.  The default refuses it.
     """
+    # A GUI display label (``ffn_only [EXPERIMENTAL]``) set directly on an in-memory
+    # blueprint must be canonicalized before the capability lookup, otherwise this gate
+    # would misreport a valid experimental value as NOT_IMPLEMENTED.
+    from weasellm.compiler.migration import canonicalize_legacy_blueprint
+
+    blueprint, _ = canonicalize_legacy_blueprint(blueprint)
     problems: list[str] = []
     for subgraph_id, graph in _all_blueprint_graphs(blueprint):
         for node in graph.nodes:
@@ -2500,6 +2509,9 @@ def non_causal_findings(blueprint: ArchBlueprint) -> list[dict[str, str]]:
     non-causal project unless the experiment is explicitly opted into) and the results
     file (which labels such a run ``NON-CAUSAL`` and withholds the autoregressive PPL).
     """
+    from weasellm.compiler.migration import canonicalize_legacy_blueprint
+
+    blueprint, _ = canonicalize_legacy_blueprint(blueprint)
     findings: list[dict[str, str]] = []
     for subgraph_id, graph in _all_blueprint_graphs(blueprint):
         for node in graph.nodes:
@@ -2534,6 +2546,12 @@ def generate_pytorch(
     ``config.json`` next to the physical/execution depth, so the exported config states
     all four depth quantities instead of leaving them to a reader's assumption.
     """
+    # Canonicalize display decorations once before *both* the capability gate and the
+    # emitter, so an in-memory value can never reach validation or generated source
+    # decorated (e.g. ``mod_scope='ffn_only [EXPERIMENTAL]'`` -> ``'ffn_only'``).
+    from weasellm.compiler.migration import canonicalize_legacy_blueprint
+
+    blueprint, _ = canonicalize_legacy_blueprint(blueprint)
     # Never emit a module whose enum arguments would silently mean something else.
     assert_exportable(blueprint, allow_legacy_mod=allow_legacy_mod)
     # One canonical role derivation for every emitted artifact (model.py here,

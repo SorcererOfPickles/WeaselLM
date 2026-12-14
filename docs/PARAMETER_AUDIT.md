@@ -18,7 +18,7 @@ exported module's own `__init__`, and never offered by the editor.
 | `EXPERIMENTAL` | 3 | implemented and selectable, but the semantics/numerics may change |
 | `NOT_IMPLEMENTED` | 22 | no implementation; rejected by the compiler, the runtime and the GUI |
 | `UNEXPOSED` | 2 | implemented and accepted, deliberately not offered by the GUI |
-| `INEFFECTIVE` | 3 | accepted but never read by codegen (documented, not silently ignored) |
+| `INEFFECTIVE` | 3 | accepted silently but never read by codegen (legacy compatibility; no warning) |
 | **capability rows** | **69** | audited enum-like values |
 
 Closed value sets: **22** `(node type, parameter)` pairs across **13** node types; 47 explicitly enumerated values plus the `any other value` rows that close each set. `136` audit rows cover every parameter of the 25 registered node types.
@@ -31,15 +31,16 @@ Closed value sets: **22** `(node type, parameter)` pairs across **13** node type
 | `EXPERIMENTAL` | accepted + warning | accepted | selectable, badged `[EXPERIMENTAL]` |
 | `NOT_IMPLEMENTED` | **rejected** (`LintDiagnostic` error, export raises) | **`ValueError`** from `__init__` | **not selectable**, reason shown |
 | `UNEXPOSED` | accepted | accepted | not offered (project-JSON only) |
-| `INEFFECTIVE` | accepted + warning | accepted (no effect) | **read-only**, reason shown |
+| `INEFFECTIVE` | accepted silently (no warning) | accepted (no effect) | **read-only**, no note |
 
 ## Reading compatibility (`INEFFECTIVE` parameters)
 
 `INEFFECTIVE` parameters are kept for **reading compatibility**: an older
 project JSON or `.loom` may carry them, and it must still load, export and run
-unchanged.  They are therefore *accepted* by the compiler and by the exported
-`model.py`, but the editor renders them **read-only** with the reason below so
-a user cannot spend time tuning a value that codegen never reads.
+unchanged.  They are therefore *accepted silently* by the compiler (no warning
+in the diagnostics panel) and by the exported `model.py`, and the editor renders
+them **read-only** with no explanatory note, so old projects are not noisy while
+a user still cannot edit a value that codegen never reads.
 
 ### `Chunk.pad_to_multiple`
 
