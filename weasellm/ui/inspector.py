@@ -12,6 +12,8 @@ from weasellm.registry.capabilities import (
     experimental_values,
     has_gui_enum,
     hidden_values,
+    ineffective_parameter_reason,
+    is_ineffective_parameter,
     selectable_values,
 )
 from weasellm.ui.canvas import get_selected_node_ids
@@ -57,6 +59,23 @@ def _option_notes(node_type: str, parameter: str) -> tuple[list[str], str]:
     else:
         summary = ""
     return tooltip, summary
+
+
+def _ineffective_param_note(node_type: str, parameter: str) -> str | None:
+    """Explanation for an ``INEFFECTIVE`` parameter, or ``None`` when it is read.
+
+    The value is kept for reading compatibility (older projects carry it) but codegen
+    never reads it, so the widget must be read-only: an editable control would invite a
+    user to tune a value that cannot change the model.
+    """
+    reason = ineffective_parameter_reason(node_type, parameter)
+    if reason is None:
+        return None
+    return (
+        f"{parameter}：旧工程兼容字段（INEFFECTIVE），代码生成器不会读取它，"
+        "修改不会改变模型。 / kept for old projects only (INEFFECTIVE): codegen never "
+        f"reads it, so editing it does not change the model. Reason: {reason}"
+    )
 
 
 def _find_selected_node(state: AppState):
@@ -203,6 +222,24 @@ def render_inspector_panel(
 
         for k, v in list(sel_node.params.items()):
             if isinstance(v, (list, dict)) or k in ("init_code", "forward_code", "label"):
+                continue
+            ineffective_note = _ineffective_param_note(sel_node.type, k)
+            if ineffective_note is not None:
+                # Read-only on purpose: accepted (older projects) but never read by
+                # codegen, so an editor would silently discard the user's input.
+                dpg.add_input_text(
+                    label=k,
+                    default_value=str(v),
+                    readonly=True,
+                    user_data=k,
+                    parent=parent_tag,
+                )
+                dpg.add_text(
+                    ineffective_note,
+                    parent=parent_tag,
+                    wrap=340,
+                    color=(210, 150, 120),
+                )
                 continue
             if k in ("n_heads", "n_kv_heads") and not isinstance(v, bool):
                 # B6: proper int widget (with clamping) instead of free text.

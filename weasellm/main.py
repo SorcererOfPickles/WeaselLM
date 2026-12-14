@@ -7,7 +7,11 @@ import json
 import zipfile
 from pathlib import Path
 
-from weasellm.compiler.codegen import generate_pytorch, render_bench_script
+from weasellm.compiler.codegen import (
+    generate_pytorch,
+    non_causal_findings,
+    render_bench_script,
+)
 from weasellm.compiler.dag import analyze_dag
 from weasellm.compiler.proxy_scale import (
     FLOPS_BASIS,
@@ -99,6 +103,10 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
     # for the quadratic attention term, and ``flops_basis`` records the accounting.
     spec_payload["max_seq_len"] = int(proxy_bp.global_config.max_seq_len)
     spec_payload["flops_basis"] = FLOPS_BASIS
+    # Deliberate non-causal operators: bench.py refuses the run unless it is explicitly
+    # opted into, and every result of such a run is labelled NON-CAUSAL with the
+    # autoregressive PPL withheld.
+    spec_payload["non_causal"] = non_causal_findings(proxy_bp)
     # Canonical roles of the generated proxy, so tools that read the baseline spec (and
     # bench.py itself) never have to hard-code "embed"/"lm_head".
     spec_payload["semantics"] = semantics_proxy.to_public_dict()

@@ -398,6 +398,10 @@ class AppState:
         self.wt_dtype: str = "fp32"
         self.wt_compare_mode: str = "body"
         self.wt_equal_tokens: bool = True
+        #: Explicit opt-in to a deliberately non-causal project.  Defaults to False: the
+        #: Wind Tunnel refuses such a project (it is not an autoregressive LM), and an
+        #: opted-in run labels every result NON-CAUSAL and withholds the PPL.
+        self.wt_allow_non_causal: bool = False
         self.last_dry_run_ok: bool = False
         #: Fast export is the default; ``--dry-run`` verification is explicit opt-in.
         self.export_verify: bool = False
@@ -1645,7 +1649,7 @@ class AppState:
                     where = f"@{scope}" if scope is not None else ""
                     problems.append(
                         f"  - {node.type} `{node.id}`{where}: {parameter}={value!r} "
-                        f"[{row.status.value}] {row.reason}"
+                        f"[{row.status.value}] Reason: {row.reason}"
                     )
         if not problems:
             return None
@@ -1653,6 +1657,32 @@ class AppState:
             "无法运行风洞：算子配置未实现（导出会拒绝该配置，不会静默替换成别的算子）"
             " / Wind Tunnel refused: unimplemented operator configuration\n"
             + "\n".join(problems)
+        )
+
+    def non_causal_findings(self) -> list[dict[str, str]]:
+        """Deliberately non-causal operator selections in the current blueprint."""
+        from weasellm.compiler.codegen import non_causal_findings
+
+        return non_causal_findings(self.blueprint)
+
+    def non_causal_configuration(self) -> str | None:
+        """Reason the project is not an autoregressive LM, or ``None`` if it is causal."""
+        findings = self.non_causal_findings()
+        if not findings:
+            return None
+        lines = [
+            f"  - {item['type']} `{item['node']}` @{item['scope']}: "
+            f"{item['parameter']}={item['value']!r} — {item['reason']}"
+            for item in findings
+        ]
+        return (
+            "风洞默认拒绝非因果算子：它们不是自回归语言模型，PPL 不可比。"
+            " / Wind Tunnel refused: the project contains deliberately non-causal "
+            "operator(s), so an autoregressive PPL comparison is not meaningful.\n"
+            + "\n".join(lines)
+            + "\n启用「允许非因果实验」可显式运行：结果会标注 NON-CAUSAL 并隐藏 PPL。"
+            " / Enable 'Allow non-causal experiment' to run it explicitly; every result "
+            "is then labelled NON-CAUSAL and the PPL is withheld."
         )
 
     def wind_tunnel_blocker(self) -> str | None:
@@ -1677,6 +1707,11 @@ class AppState:
         unsupported = self.unsupported_operator_configuration()
         if unsupported:
             return unsupported
+        # Non-causal operators are allowed in design/export, but the Wind Tunnel is an
+        # autoregressive comparison: refuse unless the experiment was explicitly opted in.
+        non_causal = self.non_causal_configuration()
+        if non_causal and not self.wt_allow_non_causal:
+            return non_causal
         try:
             normalized_proxy_scale(self.blueprint)
         except (ProxyGQARatioError, ProxyScaleLockError) as exc:
@@ -1733,12 +1768,34 @@ class AppState:
             fidelity = None
         mode = (summary or {}).get("mode") or ("synthetic" if self.wt_synthetic else "real_corpus")
         compare_mode = (summary or {}).get("compare_mode") or self.wt_compare_mode
+        # NON-CAUSAL labelling is part of the persisted record, not only of the panel:
+        # a result file must never be read as an autoregressive LM comparison later.
+        summary_non_causal = (summary or {}).get("non_causal")
+        if isinstance(summary_non_causal, dict):
+            non_causal = dict(summary_non_causal)
+        else:
+            findings = self.non_causal_findings()
+            non_causal = {
+                "active": bool(findings),
+                "label": "NON-CAUSAL" if findings else None,
+                "reasons": findings,
+                "val_ppl_comparable": not findings,
+                "note": (
+                    "The project contains a deliberately non-causal operator; the "
+                    "autoregressive PPL is not comparable and is withheld."
+                    if findings
+                    else None
+                ),
+            }
         return {
             "schema_version": 1,
             "status": normalize_wt_status(status),
             "mode": mode,
             "compare_mode": compare_mode,
             "compare_label": (summary or {}).get("compare_label") or wind_tunnel_compare_label(compare_mode),
+            "causal": bool((summary or {}).get("causal", not non_causal.get("active"))),
+            "non_causal_label": non_causal.get("label"),
+            "non_causal": non_causal,
             "equal_tokens": bool((summary or {}).get("equal_tokens", self.wt_equal_tokens)),
             "controls": {
                 "device": self.wt_device,
@@ -1746,6 +1803,7 @@ class AppState:
                 "compare_mode": self.wt_compare_mode,
                 "equal_tokens": bool(self.wt_equal_tokens),
                 "tokenizer": self.wt_tokenizer,
+                "allow_non_causal": bool(self.wt_allow_non_causal),
             },
             "execution": execution,
             "started_at": self.wt_started_at,
@@ -1943,6 +2001,8 @@ class AppState:
             str(wt_dir / WIND_TUNNEL_FIDELITY),
         ]
         cmd.append("--equal-tokens" if self.wt_equal_tokens else "--no-equal-tokens")
+        if self.wt_allow_non_causal:
+            cmd.append("--allow-non-causal")
         if self.wt_synthetic:
             cmd.append("--synthetic")
         if self.wt_dataset.strip():

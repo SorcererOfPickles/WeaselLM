@@ -686,6 +686,17 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                                         default_value=state.wt_equal_tokens,
                                         callback=lambda _s, a: setattr(state, "wt_equal_tokens", bool(a)),
                                     )
+                                    dpg.add_checkbox(
+                                        label=(
+                                            "Allow non-causal experiment "
+                                            "(results labelled NON-CAUSAL, PPL withheld)"
+                                        ),
+                                        tag="wt_allow_non_causal",
+                                        default_value=state.wt_allow_non_causal,
+                                        callback=lambda _s, a: setattr(
+                                            state, "wt_allow_non_causal", bool(a)
+                                        ),
+                                    )
                                     dpg.add_input_text(
                                         label="Dataset",
                                         default_value=state.wt_dataset,
@@ -1667,6 +1678,27 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 parent="wt_results_group", color=tokens["error"], wrap=380,
             )
 
+        # NON-CAUSAL runs are allowed (explicit opt-in) but must never read like an
+        # ordinary autoregressive comparison: label the run and withhold the PPL.
+        non_causal = result.get("non_causal") or {}
+        non_causal_active = bool(non_causal.get("active")) or (
+            result.get("non_causal_label") == "NON-CAUSAL"
+        )
+        if non_causal_active:
+            dpg.add_text(
+                "NON-CAUSAL EXPERIMENT — not an autoregressive LM comparison; "
+                "the perplexity is withheld.",
+                parent="wt_results_group", color=tokens["error"], wrap=380,
+            )
+            for item in non_causal.get("reasons") or []:
+                if not isinstance(item, dict):
+                    continue
+                dpg.add_text(
+                    f"  - {item.get('type')}.{item.get('parameter')}="
+                    f"{item.get('value')!r} @{item.get('scope')}/{item.get('node')}",
+                    parent="wt_results_group", color=tokens["error"], wrap=380,
+                )
+
         models = {m.get("model"): m for m in result.get("models", [])}
         proxy = models.get("Proxy", {})
         base = models.get("LlamaBaseline", {})
@@ -1768,8 +1800,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
              _fmt(proxy.get("val_loss"), ".4f"),
              f"baseline {_fmt(base.get('val_loss'), '.4f')}" if base else ""),
             ("PERPLEXITY",
-             _fmt(proxy.get("val_ppl"), ".2f"),
-             f"baseline {_fmt(base.get('val_ppl'), '.2f')}" if base else ""),
+             "WITHHELD (NON-CAUSAL)" if non_causal_active else _fmt(proxy.get("val_ppl"), ".2f"),
+             ("not comparable: non-causal proxy" if non_causal_active
+              else (f"baseline {_fmt(base.get('val_ppl'), '.2f')}" if base else ""))),
             ("THROUGHPUT",
              (f"{_fmt_int(proxy.get('tokens_per_sec'))} tok/s") if proxy else "N/A", ""),
             ("EFFECTIVE TOKENS", _fmt_int(proxy.get("effective_tokens")),

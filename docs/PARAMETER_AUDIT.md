@@ -31,7 +31,35 @@ Closed value sets: **20** `(node type, parameter)` pairs across **13** node type
 | `EXPERIMENTAL` | accepted + warning | accepted | selectable, badged `[EXPERIMENTAL]` |
 | `NOT_IMPLEMENTED` | **rejected** (`LintDiagnostic` error, export raises) | **`ValueError`** from `__init__` | **not selectable**, reason shown |
 | `UNEXPOSED` | accepted | accepted | not offered (project-JSON only) |
-| `INEFFECTIVE` | accepted + warning | accepted (no effect) | selectable |
+| `INEFFECTIVE` | accepted + warning | accepted (no effect) | **read-only**, reason shown |
+
+## Reading compatibility (`INEFFECTIVE` parameters)
+
+`INEFFECTIVE` parameters are kept for **reading compatibility**: an older
+project JSON or `.loom` may carry them, and it must still load, export and run
+unchanged.  They are therefore *accepted* by the compiler and by the exported
+`model.py`, but the editor renders them **read-only** with the reason below so
+a user cannot spend time tuning a value that codegen never reads.
+
+### `Chunk.pad_to_multiple`
+
+The emitted `Chunk` always pads with `F.pad` to a multiple of `chunk_size`;
+the flag is never read, so `False` does not disable padding.
+
+### `Unchunk.source_chunk`
+
+Advisory only.  The compiler binds every `Unchunk` to the `Chunk` it actually
+unwinds **structurally**, from the DAG (LIFO under nesting, isolated across
+parallel branches), via `codegen._bind_chunk_unchunk`.  The emitted
+`orig_len=_orig_len_<chunk>` argument comes from that pairing, never from the
+hand-typed name: `tests/test_hardening.py` sets a deliberately wrong
+`source_chunk` (pointing at a chunk with a different captured length) and
+shows that the model still binds and runs correctly.
+
+### `Repeat.param_scope`
+
+Codegen never reads `param_scope`: parameter sharing is controlled by
+`share_weights` / `inner_layers` / the `weight_binding` block.
 
 ## Causality labelling
 

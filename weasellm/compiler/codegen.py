@@ -179,9 +179,9 @@ class Attention(nn.Module):
         # Capability guards: a hand-edited or older blueprint must fail loudly here
         # instead of running "some other attention".  The allowed sets are generated
         # from weasellm.registry.capabilities (see the module header).
-        _require_supported("Attention", "mask_type", mask_type, _ALLOWED_ATTENTION_MASK_TYPE)
-        _require_supported("Attention", "attn_mode", attn_mode, _ALLOWED_ATTENTION_ATTN_MODE)
-        _require_supported("Attention", "rope_mode", rope_mode, _ALLOWED_ATTENTION_ROPE_MODE)
+        _require_supported("Attention", "mask_type", mask_type, _ALLOWED_ATTENTION_MASK_TYPE, _REASONS_ATTENTION_MASK_TYPE)
+        _require_supported("Attention", "attn_mode", attn_mode, _ALLOWED_ATTENTION_ATTN_MODE, _REASONS_ATTENTION_ATTN_MODE)
+        _require_supported("Attention", "rope_mode", rope_mode, _ALLOWED_ATTENTION_ROPE_MODE, _REASONS_ATTENTION_ROPE_MODE)
         self.dim = dim
         self.n_heads = n_heads
         self.n_kv_heads = n_kv_heads
@@ -414,7 +414,7 @@ class AddComb(nn.Module):
         super().__init__()
         if mode == "gated":
             raise NotImplementedError("Add(mode='gated') is not implemented yet")
-        _require_supported("AddComb", "mode", mode, _ALLOWED_ADD_MODE)
+        _require_supported("AddComb", "mode", mode, _ALLOWED_ADD_MODE, _REASONS_ADD_MODE)
         self.mode = mode
         if mode == "weighted":
             self.alpha = nn.Parameter(torch.tensor(1.0))
@@ -485,7 +485,7 @@ class MoDWrapper(nn.Module):
         routing_mode: str = "legacy",
     ) -> None:
         super().__init__()
-        _require_supported("MoDWrapper", "routing_mode", routing_mode, _ALLOWED_MOD_ROUTING_MODE)
+        _require_supported("MoDWrapper", "routing_mode", routing_mode, _ALLOWED_MOD_ROUTING_MODE, _REASONS_MOD_ROUTING_MODE)
         self.inner = inner
         self.router = nn.Linear(dim, 1, bias=False)
         self.capacity = float(capacity)
@@ -631,7 +631,7 @@ class MoE(nn.Module):
 class Chunk(nn.Module):
     def __init__(self, chunk_size: int = 4, method: str = "concat_proj", in_dim: int = 256, out_dim: int = 256) -> None:
         super().__init__()
-        _require_supported("Chunk", "method", method, _ALLOWED_CHUNK_METHOD)
+        _require_supported("Chunk", "method", method, _ALLOWED_CHUNK_METHOD, _REASONS_CHUNK_METHOD)
         self.chunk_size = chunk_size
         self.method = method
         self.in_norm = RMSNorm(in_dim)
@@ -668,7 +668,7 @@ class Unchunk(nn.Module):
         intra_chunk_ar: bool = False,
     ) -> None:
         super().__init__()
-        _require_supported("Unchunk", "method", method, _ALLOWED_UNCHUNK_METHOD)
+        _require_supported("Unchunk", "method", method, _ALLOWED_UNCHUNK_METHOD, _REASONS_UNCHUNK_METHOD)
         self.chunk_size = chunk_size
         self.method = method
         self.out_dim = out_dim
@@ -738,8 +738,8 @@ class SDPA_Core(nn.Module):
         rope_base: float = 10000.0,
     ) -> None:
         super().__init__()
-        _require_supported("SDPA_Core", "mask_type", mask_type, _ALLOWED_SDPA_MASK_TYPE)
-        _require_supported("SDPA_Core", "rope_mode", rope_mode, _ALLOWED_SDPA_ROPE_MODE)
+        _require_supported("SDPA_Core", "mask_type", mask_type, _ALLOWED_SDPA_MASK_TYPE, _REASONS_SDPA_MASK_TYPE)
+        _require_supported("SDPA_Core", "rope_mode", rope_mode, _ALLOWED_SDPA_ROPE_MODE, _REASONS_SDPA_ROPE_MODE)
         self.mask_type = mask_type
         self.is_causal = mask_type != "bidirectional"
         self.scale = scale if scale is not None and scale > 0 else None
@@ -875,7 +875,7 @@ class SDPA_Core(nn.Module):
 class Scan_Core(nn.Module):
     def __init__(self, mode: str = "linear_decay", chunk_size: int = 32, decay_min: float = 0.1) -> None:
         super().__init__()
-        _require_supported("Scan_Core", "mode", mode, _ALLOWED_SCAN_CORE_MODE)
+        _require_supported("Scan_Core", "mode", mode, _ALLOWED_SCAN_CORE_MODE, _REASONS_SCAN_CORE_MODE)
         self.mode = mode
         self.chunk_size = chunk_size
         self.decay_min = float(decay_min)
@@ -934,7 +934,7 @@ class RoPENode(nn.Module):
 class LearnableParamNode(nn.Module):
     def __init__(self, shape: list[int], init: str = "ones") -> None:
         super().__init__()
-        _require_supported("LearnableParamNode", "init", init, _ALLOWED_LEARNABLE_INIT)
+        _require_supported("LearnableParamNode", "init", init, _ALLOWED_LEARNABLE_INIT, _REASONS_LEARNABLE_INIT)
         if init == "zeros":
             t = torch.zeros(shape)
         elif init == "normal":
@@ -2133,6 +2133,30 @@ def assert_exportable(blueprint: ArchBlueprint) -> None:
             "Cannot export an operator configuration the generated code does not "
             "implement (nothing is silently substituted):\n- " + "\n- ".join(problems)
         )
+
+
+def non_causal_findings(blueprint: ArchBlueprint) -> list[dict[str, str]]:
+    """Every deliberate non-causal operator selection in a blueprint.
+
+    Consumed by the exporter (``baseline_spec.json``), the Wind Tunnel (which refuses a
+    non-causal project unless the experiment is explicitly opted into) and the results
+    file (which labels such a run ``NON-CAUSAL`` and withholds the autoregressive PPL).
+    """
+    findings: list[dict[str, str]] = []
+    for subgraph_id, graph in _all_blueprint_graphs(blueprint):
+        for node in graph.nodes:
+            for parameter, value, reason in non_causal_reasons(node.type, node.params):
+                findings.append(
+                    {
+                        "scope": subgraph_id or "root",
+                        "node": node.id,
+                        "type": node.type,
+                        "parameter": parameter,
+                        "value": value,
+                        "reason": reason,
+                    }
+                )
+    return findings
 
 
 def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArtifacts:

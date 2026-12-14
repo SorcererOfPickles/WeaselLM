@@ -385,6 +385,11 @@ def test_generated_preamble_declares_one_constant_per_guard() -> None:
         # A single-value tuple keeps its trailing comma.
         rendered = rendered + "," if len(guard.values) == 1 else rendered
         assert rendered in source, (guard.constant, rendered)
+        # The exported runtime names the reason, not only the supported set.
+        reasons_constant = guard.constant.replace("_ALLOWED_", "_REASONS_", 1)
+        assert f"{reasons_constant} = {{" in source, guard.constant
+        for value, reason in guard.reasons:
+            assert f"{value!r}: {reason!r}" in source, (guard.constant, value)
 
 
 def test_every_guard_is_wired_into_its_emitted_init() -> None:
@@ -392,9 +397,10 @@ def test_every_guard_is_wired_into_its_emitted_init() -> None:
     from weasellm.compiler.codegen import _PREAMBLE
 
     for guard in runtime_guards():
+        reasons_constant = guard.constant.replace("_ALLOWED_", "_REASONS_", 1)
         needle = (
             f'_require_supported("{guard.module}", "{guard.parameter}", '
-            f"{guard.parameter}, {guard.constant})"
+            f"{guard.parameter}, {guard.constant}, {reasons_constant})"
         )
         assert needle in _PREAMBLE, f"missing capability guard: {needle}"
 

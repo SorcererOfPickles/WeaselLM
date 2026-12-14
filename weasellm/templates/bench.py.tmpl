@@ -1226,6 +1226,37 @@ def _run(args: argparse.Namespace) -> None:
     if not baseline_spec_path.exists():
         baseline_spec_path = Path("baseline_spec.json")
     baseline_spec = _load_json(baseline_spec_path)
+    # Deliberate non-causal operators (e.g. Attention(mask_type='bidirectional')) are
+    # allowed in design/export, but this benchmark is a next-token-prediction
+    # comparison: by default it refuses them instead of printing a PPL that looks
+    # comparable.  An explicit opt-in runs them and labels every result NON-CAUSAL.
+    non_causal_findings = list(baseline_spec.get("non_causal") or [])
+    allow_non_causal = bool(getattr(args, "allow_non_causal", False))
+    if non_causal_findings and not allow_non_causal:
+        described = "; ".join(
+            f"{item.get('type')}.{item.get('parameter')}={item.get('value')!r} "
+            f"(node {item.get('node')!r} in {item.get('scope')!r})"
+            for item in non_causal_findings
+        )
+        raise ValueError(
+            "the project contains deliberately NON-CAUSAL operator(s) "
+            f"({described}), so an autoregressive PPL comparison is not meaningful. "
+            "Re-run with --allow-non-causal to execute it as an explicit non-causal "
+            "experiment (results are labelled NON-CAUSAL and the PPL is withheld)."
+        )
+    non_causal = bool(non_causal_findings)
+    if non_causal:
+        print(
+            "[wind tunnel] NON-CAUSAL EXPERIMENT: "
+            + "; ".join(
+                f"{item.get('type')}.{item.get('parameter')}={item.get('value')!r}"
+                for item in non_causal_findings
+            )
+        )
+        print(
+            "[wind tunnel] this run is NOT an autoregressive LM comparison: every result "
+            "is labelled NON-CAUSAL and val_ppl is withheld."
+        )
     flops_basis = baseline_spec.get("flops_basis") or DEFAULT_FLOPS_BASIS
     baseline_max_seq_len = int(baseline_spec.get("max_seq_len") or 4096)
     architecture_path = Path(__file__).resolve().parent.parent / "architecture.json"
@@ -1408,11 +1439,34 @@ def _run(args: argparse.Namespace) -> None:
                 "kind": "estimated",
                 "error_pct": float(solved_spec["match_error"] * 100.0),
             }
+
+        def _reported_ppl(runs: list[dict]) -> float | None:
+            """Autoregressive PPL is withheld for a non-causal run (never faked)."""
+            if non_causal:
+                return None
+            return statistics.mean([r["val_ppl"] for r in runs])
+
+        ppl_kind = "withheld_non_causal" if non_causal else "exact"
         summary = {
             "event": "summary",
             "mode": "synthetic" if args.synthetic else "real_corpus",
             "compare_mode": args.compare_mode,
             "compare_label": COMPARE_LABELS[args.compare_mode],
+            "causal": not non_causal,
+            "non_causal_label": "NON-CAUSAL" if non_causal else None,
+            "non_causal": {
+                "active": non_causal,
+                "label": "NON-CAUSAL" if non_causal else None,
+                "reasons": non_causal_findings,
+                "val_ppl_comparable": not non_causal,
+                "note": (
+                    "The proxy contains a deliberately non-causal operator; val_ppl is "
+                    "withheld because it is not an autoregressive perplexity and must "
+                    "not be compared with the causal Llama baseline."
+                    if non_causal
+                    else None
+                ),
+            },
             "match_mode": args.compare_mode,
             "match_error": float(solved_spec["match_error"]),
             "flops_basis": flops_basis,
@@ -1435,7 +1489,8 @@ def _run(args: argparse.Namespace) -> None:
                     "flops_per_token_kind": "estimated" if proxy_flops else "unknown",
                     "val_loss": statistics.mean([r["val_loss"] for r in proxy_runs]),
                     "val_loss_kind": "exact",
-                    "val_ppl": statistics.mean([r["val_ppl"] for r in proxy_runs]),
+                    "val_ppl": _reported_ppl(proxy_runs),
+                    "val_ppl_kind": ppl_kind,
                     "tokens_per_sec": statistics.mean([r["tokens_per_sec"] for r in proxy_runs]),
                     "effective_tokens": int(statistics.mean([r["effective_tokens"] for r in proxy_runs])),
                     "peak_vram_mb": max([r["peak_vram_mb"] or 0.0 for r in proxy_runs]) if plan.device.type == "cuda" else None,
@@ -1455,7 +1510,8 @@ def _run(args: argparse.Namespace) -> None:
                     "param_match": param_match,
                     "val_loss": statistics.mean([r["val_loss"] for r in base_runs]),
                     "val_loss_kind": "exact",
-                    "val_ppl": statistics.mean([r["val_ppl"] for r in base_runs]),
+                    "val_ppl": _reported_ppl(base_runs),
+                    "val_ppl_kind": ppl_kind,
                     "tokens_per_sec": statistics.mean([r["tokens_per_sec"] for r in base_runs]),
                     "effective_tokens": int(statistics.mean([r["effective_tokens"] for r in base_runs])),
                     "peak_vram_mb": max([r["peak_vram_mb"] or 0.0 for r in base_runs]) if plan.device.type == "cuda" else None,
@@ -1492,15 +1548,27 @@ def _run(args: argparse.Namespace) -> None:
     )
     if plan.fallback_reason:
         print(f"DTYPE REFUSAL: {plan.fallback_reason}")
+    if non_causal:
+        print(
+            "NON-CAUSAL EXPERIMENT: the proxy contains a deliberately non-causal "
+            "operator; the PPL column is withheld and this run must not be read as an "
+            "autoregressive LM comparison."
+        )
     print("Model | Body Params | Total Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)")
     def _flops_text(flops) -> str:
         return f"{int(flops):,}" if flops else "Unknown"
+
+    def _ppl_text(runs: list[dict]) -> str:
+        # Withheld, never fabricated: a non-causal run has no autoregressive PPL.
+        if non_causal:
+            return "WITHHELD (NON-CAUSAL)"
+        return f"{statistics.mean([r['val_ppl'] for r in runs]):.2f}"
 
     print(
         f"Proxy | {proxy_body:,} (exact) | {proxy_total:,} (exact) | "
         f"{_flops_text(baseline_spec.get('proxy_flops_per_token'))} (estimated) | "
         f"{_fmt([r['val_loss'] for r in proxy_runs])} | "
-        f"{statistics.mean([r['val_ppl'] for r in proxy_runs]):.2f} | "
+        f"{_ppl_text(proxy_runs)} | "
         f"{_vram_text(proxy_runs)} | "
         f"{statistics.mean([r['tokens_per_sec'] for r in proxy_runs]):.0f} | "
         f"{int(statistics.mean([r['effective_tokens'] for r in proxy_runs])):,} | "
@@ -1510,7 +1578,7 @@ def _run(args: argparse.Namespace) -> None:
         f"LlamaBaseline | {solved_spec['body_params']:,} (exact) | {solved_spec['total_params']:,} (exact) | "
         f"{_flops_text(solved_spec.get('flops_per_token'))} (estimated) | "
         f"{_fmt([r['val_loss'] for r in base_runs])} | "
-        f"{statistics.mean([r['val_ppl'] for r in base_runs]):.2f} | "
+        f"{_ppl_text(base_runs)} | "
         f"{_vram_text(base_runs)} | "
         f"{statistics.mean([r['tokens_per_sec'] for r in base_runs]):.0f} | "
         f"{int(statistics.mean([r['effective_tokens'] for r in base_runs])):,} | "
@@ -1569,6 +1637,12 @@ def _parse_args() -> argparse.Namespace:
         type=Path,
         default=None,
         help="Write the original-vs-proxy Proxy Fidelity Report JSON to this path",
+    )
+    parser.add_argument(
+        "--allow-non-causal",
+        action="store_true",
+        help="Explicit opt-in to benchmark a project that contains a deliberately "
+        "non-causal operator; every result is labelled NON-CAUSAL and PPL is withheld",
     )
     return parser.parse_args()
 

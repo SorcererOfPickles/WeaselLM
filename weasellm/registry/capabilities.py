@@ -30,7 +30,8 @@ Status meanings
                    not offered by the GUI; it can only be set by editing the project JSON.
 ``INEFFECTIVE``    Accepted but never read by codegen: the value has no effect on the
                    computation.  Documented (and usually warned about) instead of being
-                   quietly ignored.
+                   quietly ignored.  The inspector renders it **read-only** with the
+                   reason, and old projects that carry it still load and run unchanged.
 
 ``ANY_OTHER`` stands for "any value not explicitly listed for this parameter"; it is how
 an open-ended parameter (a free-text string) is closed into a total function.
@@ -682,6 +683,26 @@ def ineffective_values(node_type: str, parameter: str) -> tuple[Capability, ...]
     return tuple(row for row in capabilities_for(node_type, parameter) if row.status is INEFFECTIVE)
 
 
+def is_ineffective_parameter(node_type: str, parameter: str) -> bool:
+    """True when codegen never reads this parameter (every audited value is INEFFECTIVE).
+
+    Such a parameter is kept only for reading compatibility: old blueprints carry it,
+    the exported model accepts it, and editing it never changes the computation.  The
+    inspector must therefore render it read-only instead of offering an editor whose
+    input is silently discarded.
+    """
+    rows = capabilities_for(node_type, parameter)
+    return bool(rows) and all(row.status is INEFFECTIVE for row in rows)
+
+
+def ineffective_parameter_reason(node_type: str, parameter: str) -> str | None:
+    """Why an ``INEFFECTIVE`` parameter is not read (``None`` for an effective one)."""
+    if not is_ineffective_parameter(node_type, parameter):
+        return None
+    rows = capabilities_for(node_type, parameter)
+    return rows[0].reason if rows else None
+
+
 def has_gui_enum(node_type: str, parameter: str) -> bool:
     """True when the inspector should render this parameter as a picker."""
     return bool(selectable_values(node_type, parameter))
@@ -857,6 +878,9 @@ class RuntimeGuard:
     module: str
     module_label: str
     values: tuple[str, ...] = field(default_factory=tuple)
+    #: ``(value, reason)`` for every refused value, so the runtime message names the
+    #: parameter, the value, the supported set **and** why the value is refused.
+    reasons: tuple[tuple[str, str], ...] = field(default_factory=tuple)
 
 
 #: Emitted classes that take an enum-like argument.  The constant values are generated
@@ -878,17 +902,25 @@ _GUARD_SPECS: tuple[tuple[str, str, str, str, str], ...] = (
 
 def runtime_guards() -> tuple[RuntimeGuard, ...]:
     """The guards injected into every generated ``model.py``."""
-    return tuple(
-        RuntimeGuard(
-            constant=constant,
-            node_type=node_type,
-            parameter=parameter,
-            module=module,
-            module_label=module_label,
-            values=accepted_values(node_type, parameter),
+    guards: list[RuntimeGuard] = []
+    for constant, node_type, parameter, module, module_label in _GUARD_SPECS:
+        reasons = tuple(
+            (row.value, row.reason)
+            for row in capabilities_for(node_type, parameter)
+            if row.status is NOT_IMPLEMENTED
         )
-        for constant, node_type, parameter, module, module_label in _GUARD_SPECS
-    )
+        guards.append(
+            RuntimeGuard(
+                constant=constant,
+                node_type=node_type,
+                parameter=parameter,
+                module=module,
+                module_label=module_label,
+                values=accepted_values(node_type, parameter),
+                reasons=reasons,
+            )
+        )
+    return tuple(guards)
 
 
 def render_runtime_guards() -> str:
@@ -910,19 +942,26 @@ def render_runtime_guards() -> str:
         if len(guard.values) == 1:
             rendered += ","
         lines.append(f"{guard.constant} = ({rendered})")
+        reasons_constant = guard.constant.replace("_ALLOWED_", "_REASONS_", 1)
+        reasons_src = ", ".join(f"{value!r}: {reason!r}" for value, reason in guard.reasons)
+        lines.append(f"{reasons_constant} = {{{reasons_src}}}")
     lines.extend(
         [
             "",
             "",
-            "def _require_supported(module: str, parameter: str, value, allowed: tuple) -> None:",
+            "def _require_supported(",
+            "    module: str, parameter: str, value, allowed: tuple, reasons: dict | None = None",
+            ") -> None:",
             '    """Refuse an unsupported enum value (never silently substitute one)."""',
             "    if value in allowed:",
             "        return",
             '    rendered = ", ".join(repr(v) for v in allowed)',
+            "    reason = (reasons or {}).get(str(value)) or (reasons or {}).get('<other>')",
+            '    detail = f" Reason: {reason}" if reason else ""',
             "    raise ValueError(",
             '        f"{module}.{parameter}={value!r} is not supported by this generated "',
-            '        f"model; supported values are: {rendered}. Regenerate the module from "',
-            '        f"the blueprint, or pick one of the supported values."',
+            '        f"model; supported values are: {rendered}.{detail} Regenerate the module "',
+            '        f"from the blueprint, or pick one of the supported values."',
             "    )",
         ]
     )
@@ -1144,7 +1183,35 @@ def render_audit_markdown() -> str:
             "| `NOT_IMPLEMENTED` | **rejected** (`LintDiagnostic` error, export raises) | "
             "**`ValueError`** from `__init__` | **not selectable**, reason shown |",
             "| `UNEXPOSED` | accepted | accepted | not offered (project-JSON only) |",
-            "| `INEFFECTIVE` | accepted + warning | accepted (no effect) | selectable |",
+            "| `INEFFECTIVE` | accepted + warning | accepted (no effect) | **read-only**, reason shown |",
+            "",
+            "## Reading compatibility (`INEFFECTIVE` parameters)",
+            "",
+            "`INEFFECTIVE` parameters are kept for **reading compatibility**: an older",
+            "project JSON or `.loom` may carry them, and it must still load, export and run",
+            "unchanged.  They are therefore *accepted* by the compiler and by the exported",
+            "`model.py`, but the editor renders them **read-only** with the reason below so",
+            "a user cannot spend time tuning a value that codegen never reads.",
+            "",
+            "### `Chunk.pad_to_multiple`",
+            "",
+            "The emitted `Chunk` always pads with `F.pad` to a multiple of `chunk_size`;",
+            "the flag is never read, so `False` does not disable padding.",
+            "",
+            "### `Unchunk.source_chunk`",
+            "",
+            "Advisory only.  The compiler binds every `Unchunk` to the `Chunk` it actually",
+            "unwinds **structurally**, from the DAG (LIFO under nesting, isolated across",
+            "parallel branches), via `codegen._bind_chunk_unchunk`.  The emitted",
+            "`orig_len=_orig_len_<chunk>` argument comes from that pairing, never from the",
+            "hand-typed name: `tests/test_hardening.py` sets a deliberately wrong",
+            "`source_chunk` (pointing at a chunk with a different captured length) and",
+            "shows that the model still binds and runs correctly.",
+            "",
+            "### `Repeat.param_scope`",
+            "",
+            "Codegen never reads `param_scope`: parameter sharing is controlled by",
+            "`share_weights` / `inner_layers` / the `weight_binding` block.",
             "",
             "## Causality labelling",
             "",
