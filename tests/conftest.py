@@ -46,3 +46,21 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if "dpg" in getattr(item, "fixturenames", ()) or "ui" in getattr(item, "fixturenames", ()):
             item.add_marker(skip)
+
+
+# Real-viewport tests create and destroy DearPyGui viewports.  On some headless drivers
+# that segfaults inside the GL driver (the process dies with SIGSEGV, so pytest cannot
+# even report it).  CI keeps them on by default; setting WEASELLM_SKIP_VIEWPORT_TESTS=1
+# gives a deterministic run on a machine whose GL stack cannot survive it.
+import os as _os_env
+
+
+def pytest_collection_modifyitems(config, items):  # noqa: F811 - intentional second hook
+    """Skip real-viewport tests when the environment asks for it."""
+    if _os_env.getenv("WEASELLM_SKIP_VIEWPORT_TESTS") not in {"1", "true", "yes"}:
+        return
+    skip = pytest.mark.skip(reason="WEASELLM_SKIP_VIEWPORT_TESTS=1 (no real viewport here)")
+    for item in items:
+        fixtures = set(getattr(item, "fixturenames", ()))
+        if fixtures & {"viewport_dpg", "gui_viewport"}:
+            item.add_marker(skip)
