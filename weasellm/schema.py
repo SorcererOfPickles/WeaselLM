@@ -185,6 +185,10 @@ class SubgraphDef(BaseModel):
     outputs: list[str]
     nodes: list[NodeDef]
     edges: list[EdgeDef]
+    #: User-dragged positions of the synthetic terminal port nodes ("__in__"/"__out__")
+    #: in this graph's node-editor canvas.  Layout metadata only: never read by the
+    #: compiler or codegen.
+    port_positions: dict[str, tuple[float, float]] = Field(default_factory=dict)
 
 
 class GraphDef(BaseModel):
@@ -194,6 +198,8 @@ class GraphDef(BaseModel):
     outputs: list[str] = Field(default_factory=lambda: ["logits"])
     nodes: list[NodeDef]
     edges: list[EdgeDef]
+    #: User-dragged positions of the synthetic terminal port nodes ("__in__"/"__out__").
+    port_positions: dict[str, tuple[float, float]] = Field(default_factory=dict)
 
 
 class ArchMeta(BaseModel):

@@ -1976,12 +1976,19 @@ class FileBrowserDialog:
         self._hide_new_folder_prompt(cancelled=True)
 
     def _on_escape_key(self, *args: Any) -> None:
-        """Esc cancels the inline prompts only (the dialog itself stays open)."""
+        """Esc cancels the dialog (or the innermost inline prompt first).
+
+        The inline overwrite confirmation / new-folder prompt stay modal within the
+        dialog: the first Esc dismisses them, the next Esc closes the whole dialog
+        without accepting anything.  No other studio shortcut runs while it is open.
+        """
         if self._pending_overwrite is not None:
             self.cancel_overwrite()
             return
         if self._new_folder_visible:
             self._hide_new_folder_prompt(cancelled=True)
+            return
+        self.close()
 
     def _on_return_key(self, *args: Any) -> None:
         """Enter confirms a pending overwrite (the spec's keyboard shortcut)."""

@@ -71,9 +71,11 @@ _LIVE_JUMP: Callable[[str], None] | None = None
 #: widget position we drew each node at, and the placement used at that moment.
 #: A node counts as dragged only when its widget moved away from this baseline.
 _LIVE_DRAWN_POS: dict[str, tuple[float, float]] = {}
-#: pinned position of the synthetic terminal node, per graph (so adding nodes does
-#: not push it around).
-_LIVE_PORT_POS: dict[tuple[str, str], tuple[float, float]] = {}
+#: Memoised default positions of the synthetic terminal nodes, per live graph object
+#: (so adding nodes does not push the default output node around, while a new project
+#: / preset / undo never inherits the previous document's default).  User drags are
+#: persisted in the blueprint's ``port_positions`` and always win over this cache.
+_LIVE_PORT_POS: dict[tuple[int, str, str], tuple[float, float]] = {}
 _LIVE_DRAWN_PLACEMENT: CanvasPlacement | None = None
 #: Node ids whose widget moved since the previous ``sync_node_positions`` call.
 #: ``take_last_dragged_node_ids`` consumes it (the mouse-release handler uses it to
@@ -169,6 +171,18 @@ def _graph_nodes(blueprint: ArchBlueprint, graph_key: str):
     except KeyError:
         return [], []
     return sg.nodes, sg.edges
+
+
+def _graph_obj(blueprint: ArchBlueprint, graph_key: str):
+    """The :class:`GraphDef` / :class:`SubgraphDef` holding ``graph_key`` (or ``None``)."""
+    if graph_key == "root":
+        return blueprint.graph
+    try:
+        if graph_key.startswith("L3:"):
+            return blueprint.l3_graphs[graph_key[3:]]
+        return blueprint.subgraphs[graph_key]
+    except KeyError:
+        return None
 
 
 def graph_nodes_and_edges(blueprint: ArchBlueprint, graph_key: str | None):
@@ -512,7 +526,7 @@ def sync_node_positions(blueprint: ArchBlueprint) -> None:
     handler can tell "the user just dropped node X" from an ordinary click.
     """
     _LIVE_LAST_DRAGGED.clear()
-    if _LIVE_GRAPH_KEY is None or not _LIVE_NODE_TAGS or _LIVE_PLACEMENT is None:
+    if _LIVE_GRAPH_KEY is None or not (_LIVE_NODE_TAGS or _LIVE_PORT_TAGS) or _LIVE_PLACEMENT is None:
         return
     nodes, _edges = _graph_nodes(blueprint, _LIVE_GRAPH_KEY)
     node_map = {n.id: n for n in nodes}
@@ -541,6 +555,35 @@ def sync_node_positions(blueprint: ArchBlueprint) -> None:
         node.position = (round(graph_x, 1), round(graph_y, 1))
         _LIVE_DRAWN_POS[nid] = (float(pos[0]), float(pos[1]))
         _LIVE_LAST_DRAGGED.add(nid)
+
+    # The synthetic terminal nodes (``__in__`` / ``__out__``) are draggable too.  Their
+    # positions are layout metadata stored in the graph's ``port_positions`` so a drag
+    # survives pan/zoom/fit/reload; edges keep attaching to the live node attributes.
+    graph_key = _LIVE_GRAPH_KEY
+    graph_obj = _graph_obj(blueprint, graph_key)
+    stored_ports = getattr(graph_obj, "port_positions", None) if graph_obj is not None else None
+    for port_key, tag in list(_LIVE_PORT_TAGS.items()):
+        if not dpg.does_item_exist(tag):
+            continue
+        try:
+            pos = dpg.get_item_pos(tag)
+        except Exception:  # noqa: BLE001 - id recycled by another widget type
+            continue
+        if not pos:
+            continue
+        baseline_key = f"{port_key}:{graph_key}"
+        baseline = _LIVE_DRAWN_POS.get(baseline_key)
+        if baseline is None:
+            _LIVE_DRAWN_POS[baseline_key] = (float(pos[0]), float(pos[1]))
+            continue
+        if abs(float(pos[0]) - baseline[0]) <= 0.75 and abs(float(pos[1]) - baseline[1]) <= 0.75:
+            continue  # untouched since we drew it: keep the exact graph coordinates
+        placement = _LIVE_DRAWN_PLACEMENT or _LIVE_PLACEMENT
+        graph_x, graph_y = placement.unplace(pos)
+        dragged_pos = (round(graph_x, 1), round(graph_y, 1))
+        if isinstance(stored_ports, dict):
+            stored_ports[port_key] = dragged_pos
+        _LIVE_DRAWN_POS[baseline_key] = (float(pos[0]), float(pos[1]))
 
 
 def get_selected_node_ids() -> list[str]:
@@ -673,18 +716,42 @@ def graph_port_positions(
     graph_key: str,
     positions: dict[str, tuple[float, float]],
 ) -> tuple[tuple[float, float], tuple[float, float]]:
-    """Graph-space positions of the synthetic input/output port nodes."""
+    """Graph-space positions of the synthetic input/output port nodes.
+
+    A user drag is persisted in the graph's ``port_positions`` and always wins.  With
+    no drag the input sits at the left margin and the output is placed once per graph
+    to the right of the content: deriving the output from the current node count /
+    max x on every frame made it jump right every time a node was added.
+    """
     in_y = 200.0 if graph_key.startswith("L3:") else 185.0
-    in_pos = (12.0, in_y)
-    # The terminal node is placed once per graph and then pinned: deriving it from the
-    # current node count / max x made it jump right every time a node was added.
-    cached = _LIVE_PORT_POS.get((graph_key, "out"))
+    graph_obj = _graph_obj(blueprint, graph_key)
+    stored = getattr(graph_obj, "port_positions", None) if graph_obj is not None else None
+    if not isinstance(stored, dict):
+        stored = {}
+
+    def _stored(key: str) -> tuple[float, float] | None:
+        raw = stored.get(key)
+        if raw is None:
+            return None
+        try:
+            return (float(raw[0]), float(raw[1]))
+        except (TypeError, ValueError, IndexError):
+            return None
+
+    in_pos = _stored("__in__")
+    if in_pos is None:
+        in_pos = (12.0, in_y)
+    out_pos = _stored("__out__")
+    if out_pos is not None:
+        return in_pos, out_pos
+    cache_key = (id(graph_obj), graph_key, "out")
+    cached = _LIVE_PORT_POS.get(cache_key)
     if cached is not None:
         return in_pos, cached
     max_x = max((p[0] for p in positions.values()), default=550.0)
     out_x = int(max_x + (150 if graph_key.startswith("L3:") else 125))
     out_pos = (float(out_x), in_y)
-    _LIVE_PORT_POS[(graph_key, "out")] = out_pos
+    _LIVE_PORT_POS[cache_key] = out_pos
     return in_pos, out_pos
 
 

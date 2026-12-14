@@ -8,6 +8,7 @@ import math
 import os
 from collections import Counter
 from pathlib import Path
+from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
@@ -919,6 +920,32 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             return None
         return browser.window_tag
 
+    def _file_dialog_open() -> bool:
+        """True while the modal in-app file browser owns the keyboard / mouse.
+
+        The dialog registers its own Esc/Enter handlers on a private registry; every
+        global studio shortcut and canvas input handler must stand down until it
+        closes, otherwise TAB opens the node palette over the dialog and keys like
+        F/A/L/Home/U/Delete/Ctrl+Z mutate the drawing behind the modal.
+        """
+        browser = _file_browser
+        if browser is not None and getattr(browser, "is_open", False):
+            return True
+        # Also trust the live DearPyGui modal window even if a dialog instance was
+        # replaced by a test/fixture but its window is still shown.
+        tag = _browser_window_tag()
+        if tag is None and browser is not None:
+            tag = getattr(browser, "window_tag", None)
+        if tag is not None:
+            try:
+                if dpg.does_item_exist(tag):
+                    cfg = dpg.get_item_configuration(tag)
+                    if cfg.get("show") and cfg.get("modal"):
+                        return True
+            except Exception:  # noqa: BLE001 - torn-down dialog / no context
+                pass
+        return False
+
     def _item_rect(tag) -> tuple[float, float, float, float] | None:
         """Absolute viewport rect ``(x1, y1, x2, y2)`` of an item, or ``None``."""
         try:
@@ -1006,6 +1033,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         child window does not report itself hovered while a child is under the cursor.
         The older geometry test remains as a fallback for builds without a hover API.
         """
+        if _file_dialog_open():
+            return False
         pos = dpg.get_mouse_pos(local=False)
         if not pos:
             return False
@@ -1133,8 +1162,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         """Fire a viewport command from a hotkey, but only while over the canvas.
 
         Plain ``F`` / ``A`` are Maya-style *viewport* keys, so they must not fire while
-        the user is typing into an inspector field or the L3 wrangle editor.
+        the user is typing into an inspector field or the L3 wrangle editor, and never
+        while the modal file browser owns the keyboard.
         """
+        if _file_dialog_open():
+            return
         if _mouse_over_canvas():
             _viewport_command(name)
 
@@ -1203,8 +1235,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         # Drawlist views (L0 tower / L2 module) are laid out centred, so the cursor
         # anchor is preserved by scrolling the container by the same ratio.
         old_zoom = max(0.01, float(state.graph_zoom))
-        # Same floor as the absolute Fit/Frame camera: the diagram can never be
-        # wheel-zoomed below ``DIAGRAM_MIN_ZOOM`` (50 wheel-out ticks stop there).
+        # Same 10 % absolute floor as the Fit/Frame camera: the diagram can never be
+        # wheel-zoomed below ``DIAGRAM_MIN_ZOOM``, so a long chain fits at any zoom.
         new_value = clamp_zoom(float(new_zoom), DIAGRAM_MIN_ZOOM, MAX_ZOOM)
         ratio = new_value / old_zoom
         scroll_x, scroll_y = _canvas_scroll()
@@ -1271,7 +1303,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
         ``min_zoom`` lets Fit All honour its contract ("every node is visible"): a
         graph wider than the canvas needs a smaller zoom than the interactive 35 %
-        floor, so the absolute fit camera may go down to the library's 10 % floor.
+        node-editor wheel floor, so the absolute fit camera may go down to the
+        library's 10 % floor.  The diagram view uses the same 10 % floor for its wheel.
         """
         view_w, view_h = _canvas_view_size()
         if _current_view_kind() == "graph":
@@ -2527,6 +2560,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         keeps its normal scrolling behaviour because the handler simply returns.
         """
         try:
+            if _file_dialog_open():
+                return  # the modal file browser owns the wheel
             if not _mouse_over_canvas():
                 return  # outside the canvas the wheel keeps scrolling normally
             anchor = _canvas_anchor()
@@ -2537,6 +2572,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _on_middle_drag(sender: int | str, app_data) -> None:
         """Alt+Middle-drag pans at *every* level (node editors and drawlist views)."""
+        if _file_dialog_open():
+            return  # the modal file browser owns the pointer
         if not _alt_down() or not _mouse_over_canvas():
             return
         # DearPyGui reports drag data as [button, dx, dy] where dx/dy are cumulative
@@ -2598,6 +2635,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         return False
 
     def _on_mouse_click(sender: int | str, app_data) -> None:
+        if _file_dialog_open():
+            return  # a modal dialog keeps its own clicks
         # Second click on an already-selected node dives into its subgraph/module.
         pos = dpg.get_mouse_pos(local=False)
         if pos and _current_graph_key() is not None and _mouse_over_canvas():
@@ -2614,6 +2653,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _on_mouse_release(sender: int | str, app_data) -> None:
         zoom_state["split"] = None
+        if _file_dialog_open():
+            return
         # Dropping a node on a wire inserts it between producer and consumer.  This
         # only fires when the release follows an actual node move (the position sync
         # records what moved), so plain clicks on panels or menus do nothing.
@@ -2624,11 +2665,23 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             pass
 
     def _on_splitter_drag(sender: int | str, app_data) -> None:
+        if _file_dialog_open():
+            return
         _split = zoom_state.get("split")
         if _split is None:
             return
         _idx, _start_upper, _start_lower = _split
         _resize_sections(SECTION_ORDER[_idx], SECTION_ORDER[_idx + 1], _start_upper, _start_lower, app_data)
+
+    def _guarded_key(callback: Callable[[], object]):
+        """Wrap a global key callback so it is inert while the file dialog is open."""
+
+        def _guarded(*_args, **_kwargs):
+            if _file_dialog_open():
+                return None
+            return callback()
+
+        return _guarded
 
     with dpg.handler_registry():
         dpg.add_mouse_wheel_handler(callback=_on_mouse_wheel)
@@ -2638,24 +2691,24 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.add_mouse_release_handler(button=dpg.mvMouseButton_Middle, callback=_on_middle_release)
         dpg.add_mouse_drag_handler(button=0, threshold=0.0, callback=_on_splitter_drag)
         dpg.add_mouse_drag_handler(button=dpg.mvMouseButton_Middle, threshold=0.0, callback=_on_middle_drag)
-        dpg.add_key_press_handler(dpg.mvKey_U, callback=lambda: _hotkey("dive_up"))
-        dpg.add_key_press_handler(dpg.mvKey_Back, callback=lambda: _hotkey("dive_up"))
-        dpg.add_key_press_handler(dpg.mvKey_Delete, callback=lambda: _hotkey("delete"))
-        dpg.add_key_press_handler(dpg.mvKey_Z, callback=lambda: _hotkey_undo())
-        dpg.add_key_press_handler(dpg.mvKey_Y, callback=lambda: _hotkey_redo())
-        dpg.add_key_press_handler(dpg.mvKey_S, callback=lambda: _hotkey_save())
-        dpg.add_key_press_handler(dpg.mvKey_O, callback=lambda: _hotkey_open())
-        dpg.add_key_press_handler(dpg.mvKey_S, callback=lambda: _hotkey_save_as())
-        dpg.add_key_press_handler(dpg.mvKey_L, callback=lambda: _auto_layout())
-        dpg.add_key_press_handler(dpg.mvKey_Tab, callback=lambda: _open_tab_search())
+        dpg.add_key_press_handler(dpg.mvKey_U, callback=_guarded_key(lambda: _hotkey("dive_up")))
+        dpg.add_key_press_handler(dpg.mvKey_Back, callback=_guarded_key(lambda: _hotkey("dive_up")))
+        dpg.add_key_press_handler(dpg.mvKey_Delete, callback=_guarded_key(lambda: _hotkey("delete")))
+        dpg.add_key_press_handler(dpg.mvKey_Z, callback=_guarded_key(lambda: _hotkey_undo()))
+        dpg.add_key_press_handler(dpg.mvKey_Y, callback=_guarded_key(lambda: _hotkey_redo()))
+        dpg.add_key_press_handler(dpg.mvKey_S, callback=_guarded_key(lambda: _hotkey_save()))
+        dpg.add_key_press_handler(dpg.mvKey_O, callback=_guarded_key(lambda: _hotkey_open()))
+        dpg.add_key_press_handler(dpg.mvKey_S, callback=_guarded_key(lambda: _hotkey_save_as()))
+        dpg.add_key_press_handler(dpg.mvKey_L, callback=_guarded_key(lambda: _auto_layout()))
+        dpg.add_key_press_handler(dpg.mvKey_Tab, callback=_guarded_key(lambda: _open_tab_search()))
         # Node clipboard (modifier-gated; a focused text field keeps the keys).
-        dpg.add_key_press_handler(dpg.mvKey_C, callback=lambda: _hotkey("copy"))
-        dpg.add_key_press_handler(dpg.mvKey_V, callback=lambda: _hotkey("paste"))
-        dpg.add_key_press_handler(dpg.mvKey_D, callback=lambda: _hotkey("duplicate"))
+        dpg.add_key_press_handler(dpg.mvKey_C, callback=_guarded_key(lambda: _hotkey("copy")))
+        dpg.add_key_press_handler(dpg.mvKey_V, callback=_guarded_key(lambda: _hotkey("paste")))
+        dpg.add_key_press_handler(dpg.mvKey_D, callback=_guarded_key(lambda: _hotkey("duplicate")))
         # Maya-style unified viewport keys (identical at L0 / L1 / L2 / L3).
-        dpg.add_key_press_handler(dpg.mvKey_F, callback=lambda: _viewport_hotkey("frame"))
-        dpg.add_key_press_handler(dpg.mvKey_A, callback=lambda: _hotkey_a())
-        dpg.add_key_press_handler(dpg.mvKey_Home, callback=lambda: _viewport_hotkey("reset"))
+        dpg.add_key_press_handler(dpg.mvKey_F, callback=_guarded_key(lambda: _viewport_hotkey("frame")))
+        dpg.add_key_press_handler(dpg.mvKey_A, callback=_guarded_key(lambda: _hotkey_a()))
+        dpg.add_key_press_handler(dpg.mvKey_Home, callback=_guarded_key(lambda: _viewport_hotkey("reset")))
 
     def _text_editing() -> bool:
         """True when a text/number input has keyboard focus (do not steal Ctrl+C etc.)."""
@@ -2670,6 +2723,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _hotkey(action: str) -> bool:
         """Keyboard entry point for node editing (modifier gated, testable seam)."""
+        if _file_dialog_open():
+            return False
         action = str(action)
         try:
             if _text_editing() and action in ("copy", "paste", "duplicate", "select_all", "delete"):
@@ -2874,6 +2929,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.set_value("log_text", state.last_log)
 
     def _auto_layout() -> None:
+        if _file_dialog_open():
+            return
         top_lvl = state.nav_stack[-1][0]
         if top_lvl in ("L1", "L3") or (top_lvl == "L0" and state.l0_edit_mode):
             state.auto_layout_active_graph()
@@ -2891,6 +2948,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _open_tab_search() -> None:
         """Tab: searchable node palette for the current level (Houdini/Maya style)."""
+        if _file_dialog_open():
+            return
         top_lvl = state.nav_stack[-1][0]
         if top_lvl == "L0" and not state.l0_edit_mode:
             return

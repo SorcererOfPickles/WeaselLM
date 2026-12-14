@@ -33,10 +33,12 @@ MAX_ZOOM = 2.0
 ZOOM_STEP = 1.1
 CANVAS_PADDING = 24.0
 
-#: Interactive floors per view: the node editor may zoom further out than the
-#: drawlist diagrams, which are unreadable below roughly half size.
+#: Interactive floors per view.  The drawlist diagram view (L0 overview / L2 module)
+#: shares the library's absolute 10 % floor so a long chain (13 columns at 1:1) can be
+#: wheel-zoomed out to fit on any monitor.  The node editor keeps a saner 35 % floor
+#: for ordinary editing; Fit All may still go down to ``MIN_ZOOM`` for a huge graph.
 NODE_EDITOR_MIN_ZOOM = 0.35
-DIAGRAM_MIN_ZOOM = 0.55
+DIAGRAM_MIN_ZOOM = 0.10
 
 #: Interactive ceiling for the node editor: identical to the absolute-camera ceiling so
 #: a wheel zoom and Frame Selected agree on the hard ``[0.35, 4.0]`` range.
@@ -45,12 +47,12 @@ NODE_EDITOR_MAX_ZOOM = 4.0
 #: Absolute-camera limits for Frame Selected / Fit All / Reset View.
 #:
 #: Those commands must produce a camera that depends only on the graph-space bounds
-#: and the viewport size.  Their clamp is deliberately wider than the interactive one
-#: so a tiny selection may be framed at 400%, while a huge graph is clamped to 55%
-#: instead of being shrunk to an unreadable (historically collapsing) sliver.  When
-#: the fit would need less than the floor the camera stays at the floor *and centres*
-#: the bounds, so the view is not left as a huge empty canvas.
-CAMERA_MIN_ZOOM = 0.55
+#: and the viewport size.  Their clamp is deliberately wide so a tiny selection may be
+#: framed at 400%, while a huge graph (e.g. a 13-node chain) is fit down to the
+#: library's absolute 10% floor instead of being clipped or shrunk to a collapsing
+#: sliver.  When the fit would need less than the floor the camera stays at the floor
+#: *and centres* the bounds, so the view is not left as a huge empty canvas.
+CAMERA_MIN_ZOOM = 0.10
 CAMERA_MAX_ZOOM = 4.0
 #: A :class:`Viewport` stores the union of both ranges so an absolute camera survives
 #: construction while the wheel keeps its conservative limits.
@@ -278,7 +280,8 @@ class Viewport:
 
         The clamp is the *stored* viewport range (the union of the interactive and the
         absolute-camera limits): callers that own a stricter per-view range (the node
-        editor's 35%..400%, a diagram's 55% floor) pass an already clamped value.
+        editor's 35%..400% wheel range, the diagram's 10% wheel floor) pass an already
+        clamped value.
         """
         zoom = clamp_viewport_zoom(new_zoom)
         gx, gy = self.screen_to_graph(anchor)

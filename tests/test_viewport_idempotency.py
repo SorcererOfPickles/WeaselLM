@@ -41,6 +41,7 @@ from weasellm.ui.viewport import (
     CAMERA_MIN_ZOOM,
     CANVAS_PADDING,
     DIAGRAM_MIN_ZOOM,
+    MIN_ZOOM,
     NODE_EDITOR_MIN_ZOOM,
     NODE_EDITOR_MAX_ZOOM,
     PAN_KEEP_VISIBLE,
@@ -639,30 +640,34 @@ def test_drawlist_levels_apply_absolute_cameras(ui) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 12. The interactive floor: the diagram cannot be wheel-zoomed below 0.55
+# 12. The interactive floors: the diagram may wheel-zoom down to the 10% absolute
+#     floor, the node editor keeps its own 35% floor.
 # ---------------------------------------------------------------------------
 def test_diagram_wheel_zoom_never_goes_below_the_floor(ui) -> None:
     state, tags = ui
     assert tags["view_kind"]() == "diagram"
     assert state.graph_zoom >= DIAGRAM_MIN_ZOOM
+    assert DIAGRAM_MIN_ZOOM == MIN_ZOOM
 
     # 200 wheel-out events (the real UI path: _on_mouse_wheel -> _apply_zoom).
     for _ in range(200):
         tags["apply_zoom"](state.graph_zoom / 1.1, (300.0, 200.0))
     assert state.graph_zoom == pytest.approx(DIAGRAM_MIN_ZOOM, abs=1e-12)
+    assert state.graph_zoom < 0.35  # genuinely zooms out past the old 35% floor
 
     # A deliberately tiny request is clamped to the same hard floor, not accepted.
     tags["apply_zoom"](0.05, (300.0, 200.0))
     assert state.graph_zoom == pytest.approx(DIAGRAM_MIN_ZOOM, abs=1e-12)
+    assert state.graph_zoom >= DIAGRAM_MIN_ZOOM
 
-    # The node editor keeps a slightly wider (but still reasonable) floor.
+    # The node editor keeps a saner (higher) interactive floor.
     state.dive_into("L1", BLOCK)
     tags["refresh_all"]()
     assert tags["view_kind"]() == "graph"
     for _ in range(200):
         tags["apply_zoom"](state.graph_zoom / 1.1, (300.0, 200.0))
     assert state.graph_zoom == pytest.approx(NODE_EDITOR_MIN_ZOOM, abs=1e-12)
-    assert NODE_EDITOR_MIN_ZOOM < DIAGRAM_MIN_ZOOM
+    assert DIAGRAM_MIN_ZOOM < NODE_EDITOR_MIN_ZOOM
 
 
 # ---------------------------------------------------------------------------

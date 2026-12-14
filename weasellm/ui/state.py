@@ -1464,7 +1464,16 @@ class AppState:
         )
 
     def auto_layout_active_graph(self, orientation: str = "horizontal") -> None:
-        """Sugiyama layered DAG auto-layout with barycenter crossing reduction."""
+        """Layered DAG auto-layout with barycentre crossing reduction.
+
+        Spacing comes from each node's real footprint (Repeat containers and the
+        label strip included); long chains snake/wrap instead of becoming one
+        unreadable line.  Only layout metadata (positions + terminal port defaults)
+        changes - topology, params and weight bindings are untouched.  The whole
+        operation is pushed as ONE undo entry by ``history.push`` above.
+        """
+        from weasellm.ui.layout import layered_layout
+
         g = self._active_graph_obj()
         if not g.nodes:
             return
@@ -1472,78 +1481,21 @@ class AppState:
         if not is_preview:
             self.history.push(self.blueprint)
 
-        node_ids = [n.id for n in g.nodes]
-        node_set = set(node_ids)
-        node_order = {nid: i for i, nid in enumerate(node_ids)}
-        node_map = {n.id: n for n in g.nodes}
+        result = layered_layout(g.nodes, g.edges, orientation=orientation)
+        for node in g.nodes:
+            pos = result.positions.get(node.id)
+            if pos is not None:
+                node.position = (round(float(pos[0]), 1), round(float(pos[1]), 1))
+        # Terminal port nodes are draggable layout metadata too: let Auto Layout
+        # re-frame them around the new drawing instead of stranding them far away.
+        if hasattr(g, "port_positions"):
+            g.port_positions = {}
+        try:
+            from weasellm.ui import canvas as _canvas
 
-        preds: dict[str, list[str]] = {nid: [] for nid in node_ids}
-        succs: dict[str, list[str]] = {nid: [] for nid in node_ids}
-        for e in g.edges:
-            src = e.source.split(":", 1)[0]
-            dst = e.target.split(":", 1)[0]
-            if src in node_set and dst in node_set and src != dst:
-                if src not in preds[dst]:
-                    preds[dst].append(src)
-                if dst not in succs[src]:
-                    succs[src].append(dst)
-
-        # Longest-path topological rank assignment
-        in_deg = {nid: len(preds[nid]) for nid in node_ids}
-        rank: dict[str, int] = {nid: 0 for nid in node_ids}
-        queue = [nid for nid in node_ids if in_deg[nid] == 0]
-        visited: set[str] = set()
-        head = 0
-        while head < len(queue):
-            u = queue[head]
-            head += 1
-            visited.add(u)
-            for v in succs[u]:
-                if rank[v] < rank[u] + 1:
-                    rank[v] = rank[u] + 1
-                in_deg[v] -= 1
-                if in_deg[v] == 0:
-                    queue.append(v)
-
-        if len(visited) < len(node_ids):
-            max_r = max(rank.values(), default=0)
-            for nid in node_ids:
-                if nid not in visited:
-                    max_r += 1
-                    rank[nid] = max_r
-
-        # Group by rank and sort within each rank by barycenter of predecessor indices
-        layers: dict[int, list[str]] = {}
-        for nid in node_ids:
-            layers.setdefault(rank[nid], []).append(nid)
-
-        order_in_layer: dict[str, int] = {}
-        for r in sorted(layers.keys()):
-            layer = layers[r]
-            if r == 0:
-                layer.sort(key=lambda nid: node_order[nid])
-            else:
-                def _barycenter(nid: str) -> tuple[float, int]:
-                    ps = [order_in_layer[p] for p in preds[nid] if p in order_in_layer]
-                    if not ps:
-                        return (float(node_order[nid]), node_order[nid])
-                    return (sum(ps) / len(ps), node_order[nid])
-
-                layer.sort(key=_barycenter)
-            for idx, nid in enumerate(layer):
-                order_in_layer[nid] = idx
-
-        x_step = 280.0
-        y_step = 200.0
-        x0 = 60.0
-        y0 = 60.0
-        vertical = orientation == "vertical"
-        for r in sorted(layers.keys()):
-            for idx, nid in enumerate(layers[r]):
-                if vertical:
-                    node_map[nid].position = (x0 + idx * x_step, y0 + r * y_step)
-                else:
-                    node_map[nid].position = (x0 + r * x_step, y0 + idx * y_step)
+            _canvas._LIVE_PORT_POS.clear()
+        except Exception:  # noqa: BLE001 - layout must not depend on a live canvas
+            pass
 
         self.dirty = self.dirty or not is_preview
         self.last_log = "已自动整理当前画布排版"
