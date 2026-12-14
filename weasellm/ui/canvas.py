@@ -17,6 +17,23 @@ from weasellm.registry.nodes import NODE_REGISTRY, resolve_node_ports
 from weasellm.schema import ArchBlueprint, NodeType, SymbolicDim, TensorShape
 from weasellm.ui.i18n import is_en, t
 from weasellm.ui.state import AppState
+
+
+def _log_ctx_menu_failure(exc: BaseException) -> None:
+    """Report a failed context-menu rebuild without taking the studio down.
+
+    DearPyGui raises ``Alias already exists`` when a window tag survives a rebuild; the
+    exception used to escape from ``contextlib.__enter__`` and abort the app.  A canvas
+    without a right-click menu is degraded, not broken, so this only records the reason.
+    """
+    try:
+        from weasellm.ui.logbus import log_event  # type: ignore
+    except Exception:  # noqa: BLE001 - no logger in this build
+        return
+    try:
+        log_event("warning", f"canvas context menu unavailable: {exc}")
+    except Exception:  # noqa: BLE001
+        pass
 from weasellm.ui.theme import (
     get_accent_button_theme,
     get_active_theme,
@@ -1139,9 +1156,27 @@ def render_node_canvas(
         if on_add_node is not None:
             on_add_node(node_type, _ctx_anchor())
 
-    # Explicit width: with `autosize=True` the popup animated from wide to narrow on its
-    # first frames, which looked like a glitch.
-    with dpg.window(tag=ctx_tag, popup=True, show=False, no_title_bar=True, no_resize=True, autosize=False, width=260):
+    # The context-menu window is rebuilt on every render pass.  If a previous instance
+    # survived (level switch, a rebuild that happened while the menu was open, DPG id
+    # recycling), ``add_window`` raises ``Alias already exists`` and, because it happens
+    # inside ``contextlib``'s ``__enter__``, the exception escapes as
+    # "Error: [1009] No container to pop" and takes the whole UI down.  Delete the stale
+    # item first, and never let a menu rebuild be fatal.
+    if dpg.does_item_exist(ctx_tag):
+        try:
+            dpg.delete_item(ctx_tag)
+        except Exception:  # noqa: BLE001 - a stale menu must never break the canvas
+            pass
+    try:
+        ctx_menu = dpg.window(
+            tag=ctx_tag, popup=True, show=False, no_title_bar=True,
+            no_resize=True, autosize=False, width=260,
+        )
+    except Exception as exc:  # noqa: BLE001 - degraded but alive beats a crash
+        _log_ctx_menu_failure(exc)
+        return
+
+    with ctx_menu:
         if on_add_node is not None:
             with dpg.menu(label="添加节点" if plain_mode else "Add Node"):
                 if not addable:
