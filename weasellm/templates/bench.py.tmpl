@@ -389,11 +389,28 @@ class LlamaBaseline(nn.Module):
         logits = self.head(self.norm(x))
         if labels is None:
             return logits
-        shift_logits = logits[:, :-1, :].contiguous()
-        shift_labels = labels[:, 1:].contiguous()
-        _check_loss_inputs(shift_logits, shift_labels, labels.size(1))
-        loss = F.cross_entropy(shift_logits.reshape(-1, shift_logits.size(-1)), shift_labels.reshape(-1))
+        loss = _shifted_ce_loss(logits, labels)
         return logits, loss, {"ce_loss": loss, "aux_loss": loss.new_zeros(())}
+
+
+def _shifted_ce_loss(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+    """Next-token CE matching the generated model: ignore -100, average valid targets.
+
+    Zero valid targets (all labels masked, or seq_len == 1 with no shifted pair) returns
+    a differentiable zero instead of F.cross_entropy's NaN.
+    """
+    shift_logits = logits[:, :-1, :].contiguous()
+    shift_labels = labels[:, 1:].contiguous()
+    _check_loss_inputs(shift_logits, shift_labels, labels.size(1))
+    valid = int((shift_labels != -100).sum().item())
+    if valid == 0:
+        return shift_logits.sum() * 0.0
+    return F.cross_entropy(
+        shift_logits.reshape(-1, shift_logits.size(-1)),
+        shift_labels.reshape(-1),
+        ignore_index=-100,
+        reduction="sum",
+    ) / valid
 
 
 def _check_loss_inputs(shift_logits, shift_labels, seq_len: int) -> None:
@@ -649,25 +666,21 @@ def evaluate_model(
     name_by_id = {id(m): name for name, m in mod_modules}
     hooks = []
     if mod_modules:
-        def _mod_hook(mod, inputs):
-            if not inputs:
-                return
-            x = inputs[0]
-            if hasattr(mod, "router") and hasattr(mod, "ema_threshold"):
-                with torch.no_grad():
-                    score = torch.sigmoid(mod.router(x)).squeeze(-1)
-                    mask = score >= mod.ema_threshold
-                    active = int(mask.sum().item())
-                    total = int(mask.numel())
-                    mod_active_counts[0] += active
-                    mod_active_counts[1] += total
-                    name = name_by_id.get(id(mod))
-                    if name is not None:
-                        per_layer_counts[name][0] += active
-                        per_layer_counts[name][1] += total
+        def _mod_hook(mod, inputs, output):
+            # Read the module's *fresh* measured counters after its forward ran: every
+            # branch (causal threshold, legacy top-k, and capacity>=1 full execution)
+            # updates them, so the report/FLOPs estimate can never show a stale rate.
+            active = int(getattr(mod, "last_active_tokens", 0))
+            total = int(getattr(mod, "last_total_tokens", 0))
+            mod_active_counts[0] += active
+            mod_active_counts[1] += total
+            name = name_by_id.get(id(mod))
+            if name is not None:
+                per_layer_counts[name][0] += active
+                per_layer_counts[name][1] += total
 
         for _name, m in mod_modules:
-            hooks.append(m.register_forward_pre_hook(_mod_hook))
+            hooks.append(m.register_forward_hook(_mod_hook))
 
     try:
         with torch.no_grad():
@@ -708,13 +721,16 @@ def evaluate_model(
         print("mod_layer_rates=" + ",".join(f"{rate:.6f}" for rate in rates))
         print(
             "mod_layer_capacities="
-            + ",".join(f"{float(m.capacity):.6f}" for _name, m in mod_modules)
+            + ",".join(
+                f"{float(getattr(m, 'last_target_rate', m.capacity)):.6f}"
+                for _name, m in mod_modules
+            )
         )
         if layer_report is not None:
             for (name, m), rate in zip(mod_modules, rates):
                 inner_params = int(sum(p.numel() for p in m.inner.parameters()))
                 dense = 2 * inner_params
-                target_capacity = float(m.capacity)
+                target_capacity = float(getattr(m, "last_target_rate", m.capacity))
                 layer_report.append(
                     {
                         "name": name,
@@ -788,6 +804,12 @@ def train_one_run(
     effective_tokens = 0
     for step, batch in enumerate(train_batches, start=1):
         b = batch.to(device)
+        if int((b[:, 1:] != -100).sum().item()) == 0:
+            # No supervised next-token target (empty supervision / seq_len == 1): the
+            # loss is a differentiable zero, so skip the optimizer step (AdamW's weight
+            # decay would otherwise still move parameters) and do not count the batch
+            # as processed tokens.
+            continue
         effective_tokens += int(b.numel())
         opt.zero_grad(set_to_none=True)
         out = _forward(model, b, plan)

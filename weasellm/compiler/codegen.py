@@ -626,7 +626,10 @@ class MTPHeads(nn.Module):
         self.weight = float(weight)
 
     def forward(self, h: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
-        total = h.new_zeros(())
+        # Differentiable zero fallback: a head with no valid target (-100) must not
+        # contribute NaN to the loss.  Supervised positions are averaged over the
+        # number of *valid* targets, exactly like the main next-token loss.
+        total = h.sum() * 0.0
         used = 0
         for i, head in enumerate(self.heads):
             shift = i + 2
@@ -634,7 +637,15 @@ class MTPHeads(nn.Module):
                 continue
             logits = head(h[:, :-shift, :])
             tgt = labels[:, shift:]
-            total = total + F.cross_entropy(logits.reshape(-1, logits.size(-1)), tgt.reshape(-1))
+            valid = int((tgt != -100).sum().item())
+            if valid == 0:
+                continue
+            total = total + F.cross_entropy(
+                logits.reshape(-1, logits.size(-1)),
+                tgt.reshape(-1),
+                ignore_index=-100,
+                reduction="sum",
+            ) / valid
             used += 1
         return total / max(1, used) * self.weight
 
@@ -678,9 +689,16 @@ class MoDWrapper(nn.Module):
         self.register_buffer("ema_threshold", torch.tensor(0.5))
 
     def forward(self, x: torch.Tensor, *args: torch.Tensor, **kwargs):
+        # The target/schedule knob is refreshed in every branch, and ``actual`` is the
+        # measured fraction of tokens this call really processed -- never a stale
+        # value from the previous capacity.  Readers (bench/FLOPs estimates) consume
+        # these fields, so a capacity change is visible immediately after the forward.
+        self.last_target_rate = float(self.capacity)
         if self.capacity >= 1.0 or x.device.type == "meta":
-            self.last_active_tokens = int(x.shape[0] * x.shape[1])
-            self.last_total_tokens = self.last_active_tokens
+            _total = int(x.shape[0] * x.shape[1])
+            self.last_active_tokens = _total
+            self.last_total_tokens = _total
+            self.last_actual_rate = 1.0 if _total > 0 else 0.0
             return self.inner(x, *args, **kwargs)
         bsz, seq_len, dim = x.shape
         score = torch.sigmoid(self.router(x)).squeeze(-1)
@@ -1000,6 +1018,12 @@ class SDPA_Core(nn.Module):
         if self.value_residual:
             self.lam_v = nn.Parameter(torch.tensor(float(lambda_init)))
 
+    def set_rope_base(self, base: float) -> None:
+        """Update the configured base and any lazily built cache/bootstrap."""
+        self.rope_base = float(base)
+        if self._rope is not None:
+            self._rope.set_base(self.rope_base)
+
     def forward(
         self,
         q: torch.Tensor,
@@ -1170,6 +1194,12 @@ class RoPENode(nn.Module):
         self.max_seq_len = int(max_seq_len)
         self.base = float(base)
         self._rope: RotaryEmbedding | None = None
+
+    def set_rope_base(self, base: float) -> None:
+        """Update the configured base and any lazily built cache/bootstrap."""
+        self.base = float(base)
+        if self._rope is not None:
+            self._rope.set_base(self.base)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         bsz, seq_len, dim = x.shape
@@ -2767,17 +2797,25 @@ def generate_pytorch(
         '    raise RuntimeError(f"labels contain token id {_max_id} but this model vocabulary'
         ' is {_vocab}; pass a matching tokenizer or raise vocab_size")'
     )
-    fwd_lines.append("if shift_logits.size(1) == 0:")
-    # seq_len == 1 has no next-token pair.  F.cross_entropy over an empty batch
-    # returns NaN; a differentiable zero keeps the loss/gradients finite as the
-    # Chunk/Unchunk contract (including length 1) promises.
+    fwd_lines.append("_valid_targets = int((shift_labels != -100).sum().item())")
+    fwd_lines.append("if _valid_targets == 0:")
+    # seq_len == 1 has zero shifted targets, and a batch whose supervised targets are
+    # all -100 has none either.  F.cross_entropy(mean) over zero valid targets is NaN;
+    # a differentiable zero keeps the loss/gradients finite while the training loop
+    # skips the optimizer step for such a batch (no supervision).
     fwd_lines.append("    ce_loss = shift_logits.sum() * 0.0")
     fwd_lines.append("else:")
     fwd_lines.append(
-        "    ce_loss = F.cross_entropy(shift_logits.reshape(-1, shift_logits.size(-1)), shift_labels.reshape(-1))"
+        "    ce_loss = F.cross_entropy(shift_logits.reshape(-1, shift_logits.size(-1)), "
+        "shift_labels.reshape(-1), ignore_index=-100, reduction=\"sum\") / _valid_targets"
     )
     aux_coef = float(blueprint.global_config.aux_loss_coef)
-    fwd_lines.append(f"total_aux = (sum(_aux_list) * {aux_coef}) if _aux_list else ce_loss.new_zeros(())")
+    # Auxiliary losses are only meaningful alongside supervision: with zero valid
+    # targets the unified loss is a differentiable zero (the training loop skips it).
+    fwd_lines.append(
+        f"total_aux = (sum(_aux_list) * {aux_coef}) "
+        "if (_aux_list and _valid_targets > 0) else ce_loss.new_zeros(())"
+    )
     fwd_lines.append("total_loss = ce_loss + total_aux")
     fwd_lines.append("return logits, total_loss, {'ce_loss': ce_loss, 'aux_loss': total_aux, 'total_loss': total_loss}")
     # Runtime loop depth: validated once, before any block executes.  ``None`` keeps the
@@ -2819,6 +2857,7 @@ def generate_pytorch(
         + ("\n" + "\n".join(role_lines) if role_lines else "")
         + ("\n" + "\n".join(tie_lines) if tie_lines else "")
         + "\n        self.apply(self._init_weights)\n"
+        + "        self._weasel_initial_rope_bases = self._rope_bases()\n"
         + "\n    def _init_weights(self, module: nn.Module) -> None:\n"
         + "        if isinstance(module, nn.Linear):\n"
         + f"            std = 0.02 / math.sqrt(2 * {execution_layers}) if getattr(module, '_is_residual_proj', False) else 0.02\n"
@@ -2827,10 +2866,79 @@ def generate_pytorch(
         + "                nn.init.zeros_(module.bias)\n"
         + "        elif isinstance(module, nn.Embedding):\n"
         + "            nn.init.normal_(module.weight, mean=0.0, std=0.02)\n"
+        + "\n    def _rope_bases(self) -> dict[str, float]:\n"
+        + "        # One entry per rope-bearing module that owns a configured base (never the\n"
+        + "        # lazily-created inner RotaryEmbedding of SDPA_Core/RoPENode).\n"
+        + "        parents: dict[str, nn.Module] = {}\n"
+        + "        for _name, _module in self.named_modules():\n"
+        + "            for _child_name, _child in _module.named_children():\n"
+        + "                _child_path = f'{_name}.{_child_name}' if _name else _child_name\n"
+        + "                parents[_child_path] = _module\n"
+        + "        bases: dict[str, float] = {}\n"
+        + "        for _name, _module in self.named_modules():\n"
+        + "            if isinstance(_module, SDPA_Core):\n"
+        + "                bases[_name] = float(_module.rope_base)\n"
+        + "            elif isinstance(_module, RoPENode):\n"
+        + "                bases[_name] = float(_module.base)\n"
+        + "            elif isinstance(_module, RotaryEmbedding):\n"
+        + "                if isinstance(parents.get(_name), (SDPA_Core, RoPENode)):\n"
+        + "                    continue\n"
+        + "                bases[_name] = float(_module.base)\n"
+        + "        return bases\n"
+        + "\n    def rope_bases(self) -> dict[str, float]:\n"
+        + "        \"\"\"Current RoPE base of every rope-bearing module (paths are stable).\"\"\"\n"
+        + "        return self._rope_bases()\n"
+        + "\n    def state_dict(self, *args, **kwargs):\n"
+        + "        # Persist runtime RoPE overrides in the checkpoint as a small uint8 tensor\n"
+        + "        # (JSON), but only when they differ from this architecture's constructor\n"
+        + "        # defaults.  Default checkpoints therefore keep their exact key set.\n"
+        + "        state = super().state_dict(*args, **kwargs)\n"
+        + "        bases = self._rope_bases()\n"
+        + "        if bases != getattr(self, '_weasel_initial_rope_bases', None):\n"
+        + "            import json as _json\n"
+        + "            _payload = _json.dumps(bases, sort_keys=True).encode('utf-8')\n"
+        + "            state['_weasel_rope_bases'] = torch.tensor(list(_payload), dtype=torch.uint8)\n"
+        + "        return state\n"
+        + "\n    def _apply_rope_base_state(self, payload) -> None:\n"
+        + "        import json as _json\n"
+        + "        if isinstance(payload, torch.Tensor):\n"
+        + "            try:\n"
+        + "                bases = _json.loads(bytes(int(v) for v in payload.detach().cpu().reshape(-1).tolist()).decode('utf-8'))\n"
+        + "            except Exception:\n"
+        + "                return\n"
+        + "        elif isinstance(payload, dict):\n"
+        + "            bases = payload\n"
+        + "        else:\n"
+        + "            return\n"
+        + "        for _name, _base in bases.items():\n"
+        + "            try:\n"
+        + "                _module = self.get_submodule(_name)\n"
+        + "            except AttributeError:\n"
+        + "                continue\n"
+        + "            if isinstance(_module, SDPA_Core):\n"
+        + "                _module.set_rope_base(float(_base))\n"
+        + "            elif isinstance(_module, RoPENode):\n"
+        + "                _module.set_rope_base(float(_base))\n"
+        + "            elif isinstance(_module, RotaryEmbedding):\n"
+        + "                _module.set_base(float(_base))\n"
+        + "\n    def load_state_dict(self, state_dict, strict: bool = True, assign: bool = False):\n"
+        + "        payload = None\n"
+        + "        if '_weasel_rope_bases' in state_dict:\n"
+        + "            payload = state_dict['_weasel_rope_bases']\n"
+        + "            state_dict = {k: v for k, v in state_dict.items() if k != '_weasel_rope_bases'}\n"
+        + "        result = super().load_state_dict(state_dict, strict=strict, assign=assign)\n"
+        + "        if payload is not None:\n"
+        + "            self._apply_rope_base_state(payload)\n"
+        + "        return result\n"
         + "\n    def set_rope_base(self, base: float) -> None:\n"
+        + "        base = float(base)\n"
         + "        for m in self.modules():\n"
         + "            if isinstance(m, RotaryEmbedding):\n"
         + "                m.set_base(base)\n"
+        + "            elif isinstance(m, SDPA_Core):\n"
+        + "                m.set_rope_base(base)\n"
+        + "            elif isinstance(m, RoPENode):\n"
+        + "                m.set_rope_base(base)\n"
         + f"\n    def forward(self, {in_param}: torch.Tensor, labels: torch.Tensor | None = None, num_loops: int | None = None):\n"
         + fwd_block
         + "\n    def FORWARD(self, ids: torch.Tensor, labels: torch.Tensor | None = None, num_loops: int | None = None):\n"
@@ -2886,5 +2994,19 @@ def generate_pytorch(
             "null means the caller did not pass the static ledger."
         ),
     }
+    # The effective RoPE base of every rope-bearing node travels with the saved config,
+    # next to the runtime override persisted in a checkpoint (model.set_rope_base()):
+    # a reader/resumer never has to infer it from node defaults.
+    rope_bases: dict[str, float] = {}
+    for _scope, _graph in _all_blueprint_graphs(blueprint):
+        for _node in _graph.nodes:
+            if _node.type in ("Attention", "SDPA_Core", "MLA", "RoPE"):
+                _key = f"{_scope}.{_node.id}" if _scope else _node.id
+                try:
+                    _value = float(_node.params.get("rope_base", 10000.0))
+                except (TypeError, ValueError):
+                    _value = 10000.0
+                rope_bases[_key] = _value
+    cfg_dict["rope_bases"] = rope_bases
     config_json = json.dumps(cfg_dict, indent=2)
     return GeneratedArtifacts(model_py="\n\n".join(sections), config_json=config_json)

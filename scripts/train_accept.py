@@ -469,6 +469,10 @@ def train_range(
     steps_run = 0
     for step in range(start_step + 1, end_step + 1):
         batch = batches.get(step).to(device)
+        if int((batch[:, 1:] != -100).sum().item()) == 0:
+            # No supervised next-token target: zero differentiable loss, so no
+            # optimizer step and no token accounting for this batch.
+            continue
         tk = int(batch.numel())
         tokens_seen += tk
         opt.zero_grad(set_to_none=True)
@@ -731,6 +735,9 @@ def main(argv: list[str] | None = None) -> int:
         "model_py_sha256": model_py_sha,
         "blueprint_sha256": blueprint_sha,
         "blueprint_canonical_sha256": canonical_sha,
+        # Runtime RoPE base overrides live in model state_dict metadata; keep the
+        # effective per-module bases next to the rest of the checkpoint config too.
+        "rope_bases": model.rope_bases() if hasattr(model, "rope_bases") else {},
     }
 
     # ---- tokenise + split ------------------------------------------------

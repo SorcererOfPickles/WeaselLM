@@ -1,0 +1,492 @@
+"""Fresh-export runtime regressions for the audited defects.
+
+Every test here compiles a *fresh* model with the current ``generate_pytorch``:
+the reviewer's attached exports predate several fixes (MoE top-1, num_loops,
+seq_len=1, execution-depth residual init), so source-level checks alone are not
+enough.  These tests pin the emitted behaviour of the current generator.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import math
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+import torch.nn.functional as F
+
+from weasellm.compiler.codegen import (
+    MAX_NUM_LOOPS,
+    generate_pytorch,
+)
+from weasellm.compiler.dag import analyze_dag
+from weasellm.compiler.resolve import resolve_blueprint
+from weasellm.main import export_blueprint
+from weasellm.presets.llama import build_llama_preset
+from weasellm.presets.looped import build_looped_preset
+from weasellm.presets.moe import build_moe_preset
+from weasellm.presets.photon import build_photon_preset
+from weasellm.presets.photon_mod_loop import build_photon_mod_loop_preset
+from weasellm.presets.selectively_tied import build_selectively_tied_preset
+
+SIX_KINDS = ("llama", "looped", "moe", "photon", "photon_mod_loop", "selectively_tied")
+
+
+def _small_bp(kind: str):
+    builders = {
+        "llama": build_llama_preset,
+        "looped": build_looped_preset,
+        "moe": build_moe_preset,
+        "photon": build_photon_preset,
+        "photon_mod_loop": build_photon_mod_loop_preset,
+        "selectively_tied": build_selectively_tied_preset,
+    }
+    bp = builders[kind]()
+    gc = bp.global_config
+    gc.vocab_size = 128
+    gc.d_model = 32
+    gc.n_heads = 4
+    gc.n_kv_heads = 2
+    gc.n_layers = 2
+    gc.max_seq_len = 32
+    for node in bp.graph.nodes:
+        if node.type == "Repeat":
+            node.params["times"] = 2
+            node.params["scalable"] = False
+    return bp
+
+
+def _fresh_model(bp, name: str):
+    resolved = resolve_blueprint(bp).blueprint
+    art = generate_pytorch(resolved, analyze_dag(resolved))
+    ns: dict = {"__name__": name}
+    exec(compile(art.model_py, f"<{name}>", "exec"), ns)
+    return ns, art.model_py
+
+
+def _load_bench(bundle_root: Path, module_name: str):
+    wt = bundle_root / "wind_tunnel"
+    inserted = not sys.path or sys.path[0] != str(wt)
+    if inserted:
+        sys.path.insert(0, str(wt))
+    # Several bundles in one test session may each write ``model_proxy.py``; the
+    # name is a top-level module, so drop the cached one to bind to this bundle.
+    sys.modules.pop("model_proxy", None)
+    try:
+        spec = importlib.util.spec_from_file_location(module_name, wt / "bench.py")
+        assert spec is not None and spec.loader is not None
+        bench = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = bench
+        spec.loader.exec_module(bench)
+    finally:
+        # Do not leak this bundle's top-level ``model_proxy`` into later tests: another
+        # test may import a differently-shaped bundle in the same process.
+        sys.modules.pop("model_proxy", None)
+        if inserted and str(wt) in sys.path:
+            sys.path.remove(str(wt))
+    return bench
+
+
+# ---------------------------------------------------------------------------
+# 1. MoE top-1: raw probability and an isolated router gradient
+# ---------------------------------------------------------------------------
+def test_fresh_moe_top1_uses_raw_probability_and_has_isolated_router_grad() -> None:
+    bp = _small_bp("moe")
+    for node in bp.subgraphs["llama_block"].nodes:
+        if node.type == "MoE":
+            node.params["top_k"] = 1
+    ns, source = _fresh_model(bp, "fresh_moe_top1")
+    assert "if self.top_k > 1:" in source, "top-1 renormalisation guard missing from fresh export"
+
+    torch.manual_seed(1)
+    model = ns["WeaselLMModel"]()
+    model.eval()
+    moes = [m for m in model.modules() if type(m).__name__ == "MoE"]
+    assert moes, "fresh MoE export has no MoE module"
+    moe = moes[0]
+    dim = int(moe.router.in_features)
+    x = torch.randn(2, 8, dim)
+
+    # The selected token is weighted by its RAW softmax probability, not by 1.0.
+    with torch.no_grad():
+        flat = x.reshape(-1, dim)
+        probs = torch.softmax(moe.router(flat).float(), dim=-1)
+        top_p, top_i = probs.topk(1, dim=-1)
+        recon = torch.zeros_like(flat)
+        for expert_id in range(moe.num_experts):
+            rows = (top_i[:, 0] == expert_id).nonzero(as_tuple=False).squeeze(-1)
+            if rows.numel():
+                recon[rows] = moe.experts[expert_id](flat[rows]) * top_p[rows]
+    moe.zero_grad(set_to_none=True)
+    out, _aux = moe(x)
+    with torch.no_grad():
+        assert torch.allclose(recon, out.reshape(-1, out.shape[-1]), atol=1e-6)
+        assert not torch.allclose(out.reshape(-1, out.shape[-1]), flat, atol=1e-6)
+
+    # Isolated: loss depends only on the selected expert's gated output (no aux loss).
+    out.sum().backward()
+    assert moe.router.weight.grad is not None
+    grad_max = float(moe.router.weight.grad.abs().max().item())
+    assert grad_max > 1e-6, f"isolated top-1 router gradient collapsed: {grad_max:.3e}"
+
+    # The full model has 8 routers (2 layers x 4? / 2 layers): each must learn too.
+    torch.manual_seed(0)
+    full = ns["WeaselLMModel"]()
+    full.train()
+    ids = torch.randint(0, int(full.vocabulary()), (2, 8))
+    _logits, loss, _metrics = full(ids, labels=ids)
+    loss.backward()
+    routers = [m for m in full.modules() if type(m).__name__ == "MoE"]
+    assert routers
+    full_grads = [
+        float(m.router.weight.grad.abs().max().item())
+        for m in routers
+        if m.router.weight.grad is not None
+    ]
+    assert full_grads and min(full_grads) > 1e-8, full_grads
+
+
+def test_old_top1_renormalisation_is_algebraically_constant() -> None:
+    """Guard the test itself: p/p really does kill the isolated router gradient."""
+    from weasellm.compiler.codegen import _PREAMBLE
+
+    ns: dict = {}
+    exec(_PREAMBLE, ns)
+    torch.manual_seed(3)
+    moe = ns["MoE"](dim=16, num_experts=4, top_k=1, mult=1.0)
+    x = torch.randn(2, 8, 16)
+    flat = x.reshape(-1, 16)
+    probs = torch.softmax(moe.router(flat).float(), dim=-1)
+    top_p, top_i = torch.topk(probs, 1, dim=-1)
+    old_w = top_p / (top_p.sum(dim=-1, keepdim=True) + 1e-9)
+    old_out = torch.zeros_like(flat)
+    for e in range(moe.num_experts):
+        rows = (top_i[:, 0] == e).nonzero(as_tuple=False).squeeze(-1)
+        if rows.numel():
+            old_out[rows] = moe.experts[e](flat[rows]) * old_w[rows]
+    moe.zero_grad(set_to_none=True)
+    old_out.sum().backward()
+    old_grad = float(moe.router.weight.grad.abs().max().item())
+    assert old_grad < 1e-3, f"old p/p expression unexpectedly has a router gradient: {old_grad:.3e}"
+
+
+# ---------------------------------------------------------------------------
+# 2/3. Supervised-target loss: -100 masks, zero valid targets, seq_len=1
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("kind", SIX_KINDS)
+def test_fresh_export_empty_supervision_is_finite_zero_and_differentiable(kind: str) -> None:
+    ns, source = _fresh_model(_small_bp(kind), f"empty_sup_{kind}")
+    assert "ignore_index=-100" in source
+    assert "_valid_targets" in source
+
+    torch.manual_seed(0)
+    model = ns["WeaselLMModel"]()
+    model.train()
+    ids = torch.randint(0, int(model.vocabulary()), (2, 8))
+    labels = torch.full_like(ids, -100)
+    _logits, total, metrics = model(ids, labels=labels)
+    assert torch.isfinite(total).all()
+    assert torch.isfinite(metrics["ce_loss"]).all()
+    assert torch.isfinite(metrics["aux_loss"]).all()
+    assert float(metrics["ce_loss"].detach()) == 0.0
+    assert float(total.detach()) == 0.0
+    assert total.requires_grad, "empty-supervision loss must stay differentiable"
+
+    total.backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads
+    assert all(torch.isfinite(g).all() for g in grads)
+    assert all(float(g.abs().max().item()) == 0.0 for g in grads)
+
+
+@pytest.mark.parametrize("kind", SIX_KINDS)
+def test_fresh_export_one_valid_target_matches_hand_computation(kind: str) -> None:
+    ns, _source = _fresh_model(_small_bp(kind), f"one_valid_{kind}")
+    torch.manual_seed(0)
+    model = ns["WeaselLMModel"]()
+    model.eval()
+    ids = torch.randint(0, int(model.vocabulary()), (2, 8))
+    labels = torch.full_like(ids, -100)
+    # Exactly one supervised shifted position: labels[0, 1] -> shift_labels[0, 0].
+    labels[0, 1] = ids[0, 1]
+
+    _logits, _total, metrics = model(ids, labels=labels)
+    with torch.no_grad():
+        logits = model(ids)
+    shift_logits = logits[:, :-1, :].reshape(-1, logits.size(-1))
+    shift_labels = labels[:, 1:].reshape(-1)
+    mask = shift_labels != -100
+    assert int(mask.sum()) == 1
+    expected = F.cross_entropy(shift_logits[mask], shift_labels[mask], reduction="mean")
+    assert torch.allclose(metrics["ce_loss"].detach(), expected, atol=1e-6)
+
+
+@pytest.mark.parametrize("kind", SIX_KINDS)
+def test_fresh_export_seq_len_one_with_labels_returns_zero(kind: str) -> None:
+    ns, _source = _fresh_model(_small_bp(kind), f"seq1_{kind}")
+    torch.manual_seed(0)
+    model = ns["WeaselLMModel"]()
+    model.eval()
+    ids = torch.randint(0, int(model.vocabulary()), (2, 1))
+    _logits, total, metrics = model(ids, labels=ids)
+    assert torch.isfinite(total).all()
+    assert float(metrics["ce_loss"].detach()) == 0.0
+    assert float(total.detach()) == 0.0
+
+
+def test_bench_training_loop_skips_all_masked_batches_and_tokens(tmp_path: Path, monkeypatch) -> None:
+    bp = _small_bp("llama")
+    bundle = tmp_path / "bundle"
+    export_blueprint(bp, bundle)
+    monkeypatch.syspath_prepend(str(bundle / "wind_tunnel"))
+    bench = _load_bench(bundle, "bench_empty_supervision_probe")
+
+    vocab = int(json.loads((bundle / "wind_tunnel" / "baseline_spec.json").read_text(encoding="utf-8"))["vocab_size"])
+    torch.manual_seed(0)
+    model = bench.WeaselLMModel()
+    before = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    masked = torch.full((2, 8), -100, dtype=torch.long)
+    result = bench.train_one_run(
+        "masked", model, 0, [masked], [], 1e-3, torch.device("cpu"), None
+    )
+    assert result["effective_tokens"] == 0.0, "all-masked batch was counted as tokens"
+    for key, value in model.state_dict().items():
+        assert torch.equal(before[key], value.detach()), f"optimizer stepped on no-supervision batch: {key}"
+
+    # A mixed run counts only the supervised batch's tokens.
+    torch.manual_seed(1)
+    model2 = bench.WeaselLMModel()
+    supervised = torch.randint(0, vocab, (2, 8))
+    result2 = bench.train_one_run(
+        "mixed", model2, 0, [masked.clone(), supervised], [], 1e-3, torch.device("cpu"), None
+    )
+    assert result2["effective_tokens"] == float(supervised.numel())
+
+
+def test_bench_baseline_loss_handles_masks_and_seq_len_one() -> None:
+    # Uses the shared template's LlamaBaseline directly via an exported bundle.
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        bundle = root / "bundle"
+        export_blueprint(_small_bp("llama"), bundle)
+        bench = _load_bench(bundle, "bench_baseline_loss_probe")
+        vocab = 128
+        baseline = bench.LlamaBaseline(
+            vocab_size=vocab, d_model=32, n_layers=1, n_heads=4, n_kv_heads=2, ffn_mult=2.6667
+        )
+        ids = torch.randint(0, vocab, (2, 8))
+        labels = torch.full_like(ids, -100)
+        _logits, loss, info = baseline(ids, labels=labels)
+        assert torch.isfinite(loss).all()
+        assert float(info["ce_loss"].detach()) == 0.0
+        assert float(loss.detach()) == 0.0
+        ids1 = ids[:, :1]
+        _logits1, loss1, info1 = baseline(ids1, labels=ids1)
+        assert torch.isfinite(loss1).all()
+        assert float(info1["ce_loss"].detach()) == 0.0
+
+
+# ---------------------------------------------------------------------------
+# 4. num_loops is strict at runtime on a fresh fully-tied loop
+# ---------------------------------------------------------------------------
+def test_fresh_loop_rejects_bad_num_loops_strictly() -> None:
+    bp = _small_bp("looped")
+    for node in bp.graph.nodes:
+        if node.type == "Repeat":
+            node.params["times"] = 8
+            node.params["scalable"] = False
+            node.params["share_weights"] = True
+    ns, source = _fresh_model(bp, "fresh_loop_validate")
+    assert "_validate_num_loops" in source
+    model = ns["WeaselLMModel"]()
+    ids = torch.randint(0, int(model.vocabulary()), (1, 8))
+    for bad in (0, -1, False, True, 1.7, 2.0, "2", MAX_NUM_LOOPS + 1):
+        with pytest.raises(ValueError):
+            model(ids, num_loops=bad)
+    for good in (1, 2, 8):
+        logits = model(ids, num_loops=good)
+        assert logits.shape == (1, 8, int(model.vocabulary()))
+
+
+# ---------------------------------------------------------------------------
+# 5. RoPE base survives a checkpoint round-trip bitwise
+# ---------------------------------------------------------------------------
+def test_custom_rope_base_state_dict_roundtrip_is_bitwise_identical(tmp_path: Path) -> None:
+    ns, _source = _fresh_model(_small_bp("llama"), "fresh_rope_ckpt")
+    torch.manual_seed(0)
+    model = ns["WeaselLMModel"]()
+    model.eval()
+    ids = torch.randint(0, int(model.vocabulary()), (2, 8))
+    with torch.no_grad():
+        default_logits = model(ids).detach().clone()
+    model.set_rope_base(1000.0)
+    with torch.no_grad():
+        expected = model(ids).detach().clone()
+    assert not torch.equal(expected, default_logits), "test input does not exercise the base"
+
+    checkpoint = tmp_path / "custom_rope.pt"
+    torch.save(model.state_dict(), checkpoint)
+    fresh = ns["WeaselLMModel"]()
+    fresh.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True), strict=True)
+    fresh.eval()
+    with torch.no_grad():
+        restored = fresh(ids).detach().clone()
+    assert torch.equal(expected, restored), (
+        "custom rope_base was lost on checkpoint restore: "
+        f"max|Δ|={(expected - restored).abs().max().item():.3e}"
+    )
+
+    # Default-base resume must stay bitwise identical too.
+    torch.manual_seed(0)
+    default_model = ns["WeaselLMModel"]()
+    default_model.eval()
+    with torch.no_grad():
+        default_expected = default_model(ids).detach().clone()
+    fresh_default = ns["WeaselLMModel"]()
+    fresh_default.load_state_dict(default_model.state_dict(), strict=True)
+    fresh_default.eval()
+    with torch.no_grad():
+        default_restored = fresh_default(ids).detach().clone()
+    assert torch.equal(default_expected, default_restored)
+
+
+def test_saved_config_records_rope_bases(tmp_path: Path) -> None:
+    bundle = tmp_path / "bundle"
+    export_blueprint(_small_bp("llama"), bundle)
+    cfg = json.loads((bundle / "full_model" / "config.json").read_text(encoding="utf-8"))
+    assert cfg["rope_bases"], "config.json lost its rope_bases record"
+    assert all(float(v) == 10000.0 for v in cfg["rope_bases"].values())
+
+
+def test_l3_sdpa_core_and_rope_node_rope_base_updates_lazy_cache() -> None:
+    from weasellm.compiler.codegen import _PREAMBLE
+
+    ns: dict = {}
+    exec(_PREAMBLE, ns)
+    sdpa = ns["SDPA_Core"](dim=32, n_heads=4, n_kv_heads=4, rope_mode="self", rope_base=10000.0)
+    q = torch.randn(1, 8, 32)
+    k = torch.randn(1, 8, 32)
+    v = torch.randn(1, 8, 32)
+    with torch.no_grad():
+        default = sdpa(q, k, v)
+        sdpa.set_rope_base(1000.0)
+        custom = sdpa(q, k, v)
+    assert not torch.equal(default, custom)
+    sdpa.set_rope_base(10000.0)
+    with torch.no_grad():
+        assert torch.equal(default, sdpa(q, k, v))
+
+    rope = ns["RoPENode"](n_heads=2, max_seq_len=32, base=10000.0)
+    x = torch.randn(1, 8, 16)
+    with torch.no_grad():
+        d = rope(x)
+        rope.set_rope_base(1000.0)
+        c = rope(x)
+    assert not torch.equal(d, c)
+    rope.set_rope_base(10000.0)
+    with torch.no_grad():
+        assert torch.equal(d, rope(x))
+
+
+# ---------------------------------------------------------------------------
+# 6. MoD rates refresh in every branch, and readers use the fresh values
+# ---------------------------------------------------------------------------
+def _ffn_mod_bp(times: int = 2):
+    bp = _small_bp("llama")
+    for node in bp.graph.nodes:
+        if node.type == "Repeat":
+            node.params["times"] = times
+            node.params["mod_capacity"] = 0.5
+            node.params["mod_scope"] = "ffn_only"
+    return bp
+
+
+def test_fresh_mod_stats_refresh_when_capacity_changes_to_full_execution() -> None:
+    ns, _source = _fresh_model(_ffn_mod_bp(), "fresh_mod_rates")
+    torch.manual_seed(0)
+    model = ns["WeaselLMModel"]()
+    model.eval()
+    wrappers = [m for m in model.modules() if type(m).__name__ == "MoDWrapper"]
+    assert wrappers
+    ids = torch.randint(0, int(model.vocabulary()), (2, 8))
+    mod = wrappers[0]
+    mod.capacity = 0.5
+    with torch.no_grad():
+        model(ids)
+    assert mod.last_target_rate == pytest.approx(0.5)
+    assert mod.last_total_tokens == 16
+    old_actual = mod.last_actual_rate
+    old_target = mod.last_target_rate
+
+    mod.capacity = 1.0
+    with torch.no_grad():
+        model(ids)
+    assert mod.last_target_rate == pytest.approx(1.0)
+    assert mod.last_actual_rate == pytest.approx(1.0)
+    assert mod.last_active_tokens == mod.last_total_tokens == 16
+    assert (old_actual, old_target) != (mod.last_actual_rate, mod.last_target_rate)
+
+
+def test_bench_mod_layer_report_uses_fresh_rates_and_flops(tmp_path: Path, monkeypatch) -> None:
+    bp = _ffn_mod_bp()
+    bundle = tmp_path / "bundle"
+    export_blueprint(bp, bundle)
+    monkeypatch.syspath_prepend(str(bundle / "wind_tunnel"))
+    bench = _load_bench(bundle, "bench_mod_fresh_rates_probe")
+    vocab = int(json.loads((bundle / "wind_tunnel" / "baseline_spec.json").read_text(encoding="utf-8"))["vocab_size"])
+    torch.manual_seed(0)
+    model = bench.WeaselLMModel()
+    mods = [m for m in model.modules() if type(m).__name__ == "MoDWrapper"]
+    assert mods
+    for m in mods:
+        m.capacity = 1.0
+    batch = torch.randint(0, vocab, (2, 8))
+    report: list[dict] = []
+    bench.evaluate_model(model, [batch], torch.device("cpu"), layer_report=report)
+    assert report and len(report) == len(mods)
+    for row in report:
+        assert row["target_capacity"] == pytest.approx(1.0)
+        assert row["actual_rate"] == pytest.approx(1.0)
+        assert row["actual_flops_per_token"] == row["dense_flops_per_token"]
+        assert row["target_flops_per_token"] == row["dense_flops_per_token"]
+
+
+# ---------------------------------------------------------------------------
+# 7. Fresh fully-tied loop residual init uses the execution depth
+# ---------------------------------------------------------------------------
+def test_fresh_loop_residual_init_scales_with_execution_depth() -> None:
+    expected = {8: 0.02 / math.sqrt(2 * 8), 1: 0.02 / math.sqrt(2)}
+    measured = {}
+    for times in (8, 1):
+        bp = build_looped_preset()
+        gc = bp.global_config
+        gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 64, 512, 8, 2
+        gc.n_layers = times
+        gc.max_seq_len = 16
+        for node in bp.graph.nodes:
+            if node.type == "Repeat":
+                node.params["times"] = times
+                node.params["scalable"] = False
+                node.params["share_weights"] = True
+        ns, source = _fresh_model(bp, f"loop_init_{times}")
+        assert f"math.sqrt(2 * {times})" in source, "fresh export did not scale by execution depth"
+        torch.manual_seed(0)
+        model = ns["WeaselLMModel"]()
+        projs = [
+            m.o_proj.weight
+            for m in model.modules()
+            if type(m).__name__ == "Attention" and getattr(m, "o_proj", None) is not None
+        ]
+        assert projs
+        std = float(projs[0].std().item())
+        measured[times] = std
+        assert std == pytest.approx(expected[times], rel=0.05)
+    # Reviewer's reported scale: ~0.0050 for the default 8-loop block, ~0.0141 for 1 pass.
+    assert measured[8] == pytest.approx(0.0050, abs=0.0006)
+    assert measured[1] == pytest.approx(0.0141, abs=0.0010)
+    assert measured[8] / measured[1] == pytest.approx(1.0 / math.sqrt(8), rel=0.05)
