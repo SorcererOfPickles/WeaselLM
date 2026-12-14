@@ -7,6 +7,10 @@ from dataclasses import dataclass, field
 
 from weasellm.compiler.dag import CompiledDAG
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
+from weasellm.registry.capabilities import (
+    non_causal_reasons,
+    validate_params,
+)
 from weasellm.registry.nodes import (
     EMBEDDING_ROLE,
     NODE_REGISTRY,
@@ -254,30 +258,61 @@ def _accumulate_attention_kv(
     diagnostics.append(LintDiagnostic(node_id=node_id, subgraph_id=subgraph_id, level="warn", message=message))
 
 
-def _emit_inert_param_diagnostics(
-    blueprint: ArchBlueprint, diagnostics: list[LintDiagnostic]
+def _emit_capability_diagnostics(
+    blueprint: ArchBlueprint,
+    diagnostics: list[LintDiagnostic],
+    semantics: Any = None,
 ) -> None:
-    """Flag node parameters that are accepted by the schema but never reach codegen."""
+    """One pass over **every** graph that enforces the capability registry.
+
+    ``weasellm.registry.capabilities`` decides what each parameter value means:
+
+    * ``NOT_IMPLEMENTED`` -> ``error`` (the export is refused: no silent substitution);
+    * ``EXPERIMENTAL``    -> ``warn`` (selectable, but its caveat is surfaced);
+    * ``INEFFECTIVE``     -> ``warn`` (accepted, documented as having no effect).
+
+    Coverage is by *graph*, not by the inference traversal, so a node type the
+    shape/ledger path handles inline (Chunk, Unchunk, Repeat, Norm, MathOp, ...) and an
+    unused subgraph or an L3 graph are audited exactly like a root Attention.  Messages
+    already produced by ``NODE_REGISTRY[...].validate_config`` are not duplicated.
+    """
+    seen: set[tuple[str | None, str | None, str]] = {
+        (d.node_id, d.subgraph_id, d.message) for d in diagnostics
+    }
+    #: "Autoregressive LM path" = the canonical structure the compiler derives
+    #: (token embedding -> residual stack -> output head).  A non-causal module inside
+    #: one is almost certainly a mistake, but an encoder/prefix module is legitimate -
+    #: hence a warning, never an error.
+    lm_path = bool(
+        semantics is not None and semantics.embedding and semantics.head
+    )
     for subgraph_id, graph in _iter_blueprint_graphs(blueprint):
         for node in graph.nodes:
-            if node.type == "Chunk":
-                diagnostics.append(
-                    LintDiagnostic(
-                        node_id=node.id,
-                        subgraph_id=subgraph_id,
-                        level="warn",
-                        message="Chunk.pad_to_multiple is always enabled (parameter is inert)",
-                    )
-                )
-            elif node.type == "Unchunk":
+            for issue in validate_params(
+                node.type, node.params, node_id=node.id, subgraph_id=subgraph_id
+            ):
+                key = (issue.node_id, issue.subgraph_id, issue.message)
+                if key in seen:
+                    continue
+                seen.add(key)
+                diagnostics.append(LintDiagnostic(**issue.as_lint()))
+            if not lm_path:
+                continue
+            for parameter, value, reason in non_causal_reasons(node.type, node.params):
+                where = f"graph '{subgraph_id}'" if subgraph_id is not None else "the root graph"
                 diagnostics.append(
                     LintDiagnostic(
                         node_id=node.id,
                         subgraph_id=subgraph_id,
                         level="warn",
                         message=(
-                            "Unchunk.source_chunk is advisory only; the compiler binds each "
-                            "Unchunk to the Chunk it unwinds structurally from the DAG"
+                            f"{node.type} node '{node.id}' in {where} sets "
+                            f"{parameter}={value!r}, which is intentionally NON-CAUSAL "
+                            f"({reason}) and sits on an autoregressive LM path (token "
+                            "embedding -> logits). Trained as a next-token predictor this "
+                            "module can see future tokens. This is a diagnostic, not an "
+                            "error: keep it only for an encoder / prefix module, otherwise "
+                            "use mask_type='causal'."
                         ),
                     )
                 )
@@ -1182,8 +1217,9 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
     ledger.weights_fp16_mb = (ledger.total_params * 2) / (1024**2)
     ledger.weights_q4_mb = (ledger.total_params * 0.5) / (1024**2)
 
-    # Parameters that no code path consumes are flagged once per blueprint definition.
-    _emit_inert_param_diagnostics(blueprint, diagnostics)
+    # Parameters that no code path consumes are flagged once per blueprint definition,
+    # and every enum-like value is checked against the single capability registry.
+    _emit_capability_diagnostics(blueprint, diagnostics, semantics)
 
     if blueprint.l3_graphs:
         # Bare (legacy) keys shared by several scopes are ignored by codegen; say so

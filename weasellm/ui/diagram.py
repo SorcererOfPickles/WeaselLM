@@ -17,6 +17,7 @@ from typing import Callable, Iterable
 import dearpygui.dearpygui as dpg
 
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
+from weasellm.registry.capabilities import hidden_values, selectable_values
 from weasellm.registry.nodes import derive_model_semantics
 from weasellm.schema import GlobalConfig, NodeDef, SymbolicDim, TensorShape
 from weasellm.ui.i18n import is_en, t
@@ -623,9 +624,29 @@ _ATTN_MODE_FROM_ZH = {v: k for k, v in _ATTN_MODE_TO_ZH.items()}
 _MASK_TYPE_TO_ZH = {
     "causal": "全局因果",
     "sliding_window": "局部滑窗",
-    "linear_attn": "线性注意力",
+    "bidirectional": "双向注意力（非因果）",
 }
 _MASK_TYPE_FROM_ZH = {v: k for k, v in _MASK_TYPE_TO_ZH.items()}
+
+
+def _mask_type_choices() -> list[str]:
+    """Mask values the editor may offer: the capability registry decides, not this file.
+
+    The legacy linear mask used to be listed here although no codegen implementation
+    existed; selecting it silently produced a non-causal full attention.  It is now
+    excluded (``NOT_IMPLEMENTED``) and the reason is rendered under the picker.
+    """
+    choices = [v for v in selectable_values("Attention", "mask_type") if v in _MASK_TYPE_TO_ZH]
+    return choices or ["causal"]
+
+
+def _mask_type_hidden_note() -> str:
+    rows = hidden_values("Attention", "mask_type")
+    if not rows:
+        return ""
+    return "；".join(
+        f"{row.value} 不可选（{row.status.value}）：{row.reason}" for row in rows
+    )
 
 _ROPE_MODE_TO_ZH = {"standard": "标准旋转编码", "none": "关闭位置编码"}
 _ROPE_MODE_FROM_ZH = {v: k for k, v in _ROPE_MODE_TO_ZH.items()}
@@ -2309,6 +2330,7 @@ def render_module_internals(
             on_change()
 
         if plain:
+            _mask_choices = _mask_type_choices()
             dpg.add_combo(
                 label="注意力类型",
                 items=list(_ATTN_MODE_TO_ZH.values()),
@@ -2316,13 +2338,16 @@ def render_module_internals(
                 parent=parent_tag,
                 callback=lambda s, a: _set_p("attn_mode", _ATTN_MODE_FROM_ZH.get(a, "self")),
             )
-            dpg.add_combo(
+            _mask_combo = dpg.add_combo(
                 label="注意力模式",
-                items=list(_MASK_TYPE_TO_ZH.values()),
+                items=[_MASK_TYPE_TO_ZH[v] for v in _mask_choices],
                 default_value=_MASK_TYPE_TO_ZH.get(mask_type, "全局因果"),
                 parent=parent_tag,
                 callback=lambda s, a: _set_p("mask_type", _MASK_TYPE_FROM_ZH.get(a, "causal")),
             )
+            if _mask_type_hidden_note():
+                with dpg.tooltip(_mask_combo):
+                    dpg.add_text(_mask_type_hidden_note(), wrap=460)
             dpg.add_combo(
                 label="位置编码",
                 items=list(_ROPE_MODE_TO_ZH.values()),
@@ -2361,13 +2386,16 @@ def render_module_internals(
                 parent=parent_tag,
                 callback=lambda s, a: _set_p("attn_mode", a),
             )
-            dpg.add_combo(
+            _mask_combo = dpg.add_combo(
                 label="注意力模式 (mask_type)",
-                items=["causal", "sliding_window", "linear_attn"],
+                items=_mask_type_choices(),
                 default_value=mask_type,
                 parent=parent_tag,
                 callback=lambda s, a: _set_p("mask_type", a),
             )
+            if _mask_type_hidden_note():
+                with dpg.tooltip(_mask_combo):
+                    dpg.add_text(_mask_type_hidden_note(), wrap=460)
             dpg.add_combo(
                 label="RoPE 位置编码 (rope_mode)",
                 items=["standard", "none"],
@@ -2414,7 +2442,8 @@ def render_module_internals(
             "工作原理科普：注意力模块如何“读懂上下文”？",
             [
                 "• 注意力模块会让句子里的每个词去“回头看”前面的词，找出最相关的信息并加权汇总，从而理解代词指代与前后文逻辑。",
-                "• 切换到「局部滑窗」或「线性注意力」可大幅降低超长文本的显存占用；开启「QK 数值稳压」则能让深层网络训练更平稳、不易梯度爆炸。",
+                "• 切换到「局部滑窗」可大幅降低超长文本的显存占用；开启「QK 数值稳压」则能让深层网络训练更平稳、不易梯度爆炸。",
+                "• 「双向注意力」是非因果实验选项：它会让 token 看到未来，只适合编码器/前缀模块，导出时会给出警告。",
             ],
         )
     elif node.type == "SwiGLU":

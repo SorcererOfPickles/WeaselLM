@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from weasellm.schema import (
@@ -14,6 +14,11 @@ from weasellm.schema import (
     SubgraphDef,
     SymbolicDim,
     TensorShape,
+)
+
+from weasellm.registry.capabilities import (
+    NOT_IMPLEMENTED,
+    validate_params as validate_capability_params,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only (weight_binding imports schema only)
@@ -868,52 +873,9 @@ def _attention_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
 def _attention_validate_config(
     node_id: str, p: dict[str, Any], subgraph_id: str | None
 ) -> list[dict[str, Any]]:
-    # Enumerate the enum-like options honestly: codegen implements exactly these
-    # values.  Anything else (notably the UI's "linear_attn" mask) used to fall
-    # through to a silently non-causal full attention / disabled RoPE.
-    enum_errors: list[dict[str, Any]] = []
-    mask_type = str(p.get("mask_type", "causal"))
-    if mask_type not in ("causal", "sliding_window"):
-        enum_errors.append(
-            {
-                "node_id": node_id,
-                "subgraph_id": subgraph_id,
-                "level": "error",
-                "message": (
-                    f"Attention mask_type={mask_type!r} is not implemented; supported "
-                    "values are 'causal' and 'sliding_window' (the inspector's "
-                    "'linear_attn' option has no codegen implementation)"
-                ),
-            }
-        )
-    attn_mode = str(p.get("attn_mode", "self"))
-    if attn_mode not in ("self", "cross"):
-        enum_errors.append(
-            {
-                "node_id": node_id,
-                "subgraph_id": subgraph_id,
-                "level": "error",
-                "message": (
-                    f"Attention attn_mode={attn_mode!r} is not implemented; supported "
-                    "values are 'self' and 'cross'"
-                ),
-            }
-        )
-    rope_mode = str(p.get("rope_mode", "self"))
-    if rope_mode not in ("self", "none"):
-        enum_errors.append(
-            {
-                "node_id": node_id,
-                "subgraph_id": subgraph_id,
-                "level": "error",
-                "message": (
-                    f"Attention rope_mode={rope_mode!r} is not implemented; supported "
-                    "values are 'self' (apply RoPE) and 'none' (no positional rotation)"
-                ),
-            }
-        )
-    if enum_errors:
-        return enum_errors
+    # The enum-like options (mask_type / attn_mode / rope_mode) are NOT enumerated here:
+    # ``weasellm.registry.capabilities`` is the single source of truth and
+    # ``_attach_capability_validation`` prepends its errors before this handler runs.
     dim = int(p.get("dim", 1))
     n_heads = int(p.get("n_heads", 1))
     n_kv_heads = int(p.get("n_kv_heads", n_heads))
@@ -1409,38 +1371,8 @@ def _sdpa_core_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
 def _sdpa_core_validate_config(
     node_id: str, p: dict[str, Any], subgraph_id: str | None
 ) -> list[dict[str, Any]]:
-    # Same honest enum enumeration as Attention: the two cores share one SDPA
-    # implementation and must not silently accept an unimplemented mask/rope mode.
-    enum_errors: list[dict[str, Any]] = []
-    mask_type = str(p.get("mask_type", "causal"))
-    if mask_type not in ("causal", "sliding_window"):
-        enum_errors.append(
-            {
-                "node_id": node_id,
-                "subgraph_id": subgraph_id,
-                "level": "error",
-                "message": (
-                    f"SDPA_Core mask_type={mask_type!r} is not implemented; supported "
-                    "values are 'causal' and 'sliding_window' ('linear_attn' is not "
-                    "implemented by codegen)"
-                ),
-            }
-        )
-    rope_mode = str(p.get("rope_mode", "none"))
-    if rope_mode not in ("none", "self"):
-        enum_errors.append(
-            {
-                "node_id": node_id,
-                "subgraph_id": subgraph_id,
-                "level": "error",
-                "message": (
-                    f"SDPA_Core rope_mode={rope_mode!r} is not implemented; supported "
-                    "values are 'none' and 'self'"
-                ),
-            }
-        )
-    if enum_errors:
-        return enum_errors
+    # mask_type / rope_mode are validated from the capability registry (see
+    # ``_attach_capability_validation``); this handler only checks the dimensions.
     dim = int(p.get("dim", 0) or 0)
     n_heads = int(p.get("n_heads", 1))
     n_kv_heads = int(p.get("n_kv_heads", n_heads))
@@ -1556,7 +1488,7 @@ def coverage_report() -> list[CoverageEntry]:
     return entries
 
 
-NODE_REGISTRY: dict[NodeType, NodeSpec] = {
+_RAW_NODE_REGISTRY: dict[NodeType, NodeSpec] = {
     "TokenEmbedding": NodeSpec(
         node_type="TokenEmbedding",
         category="IO",
@@ -1936,6 +1868,36 @@ NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         weight_binding={"router": "dim"},
         aux_loss_spec={"kind": "capacity_rate", "default_coef": 0.01, "target_param": "capacity"},
     ),
+}
+
+
+def _attach_capability_validation(spec: NodeSpec) -> NodeSpec:
+    """Prepend the capability-registry errors to a node's own ``validate_config``.
+
+    Every node type gets this wrapper, including the L3-only ones, so a value the
+    emitted code cannot honour is refused *before* codegen instead of falling through
+    an ``else`` branch.  ``weasellm.registry.capabilities`` owns the value sets; this
+    function only adapts them to the lint-diagnostic contract.  Nothing is validated
+    twice: the wrapped handler is skipped while a capability error is present, exactly
+    like the previous hand-written early return.
+    """
+    inner = spec.validate_config
+
+    def _validate(node_id: str, p: dict[str, Any], subgraph_id: str | None) -> list[dict[str, Any]]:
+        issues = validate_capability_params(
+            spec.node_type, p, node_id=node_id, subgraph_id=subgraph_id
+        )
+        errors = [issue.as_lint() for issue in issues if issue.status is NOT_IMPLEMENTED]
+        if errors:
+            return errors
+        return inner(node_id, p, subgraph_id) if inner is not None else []
+
+    return replace(spec, validate_config=_validate)
+
+
+NODE_REGISTRY: dict[NodeType, NodeSpec] = {
+    node_type: _attach_capability_validation(spec)
+    for node_type, spec in _RAW_NODE_REGISTRY.items()
 }
 
 

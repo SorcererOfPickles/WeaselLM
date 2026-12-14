@@ -7,23 +7,56 @@ from typing import Callable
 import dearpygui.dearpygui as dpg
 
 from weasellm.hardware import PROFILE_SPECS, detect_hardware_profile, resolve_profile
+from weasellm.registry.capabilities import (
+    CapabilityStatus,
+    experimental_values,
+    has_gui_enum,
+    hidden_values,
+    selectable_values,
+)
 from weasellm.ui.canvas import get_selected_node_ids
 from weasellm.ui.i18n import is_en, t
 from weasellm.ui.state import AppState
 from weasellm.ui.theme import draw_inverted_header, get_active_theme, get_tokens
 
-_ENUM_OPTIONS: dict[str, list[str]] = {
-    "op": ["add", "sub", "mul", "div"],
-    "fn": ["silu", "gelu", "sigmoid", "softmax"],
-    "mode": ["add", "weighted", "gated"],
-    "mask_type": ["causal", "sliding_window", "linear_attn"],
-    "mod_scope": ["block", "ffn_only"],
-    "attn_mode": ["self", "cross"],
-    "rope_mode": ["self", "none"],
-    "type": ["rmsnorm", "layernorm"],
-    "init": ["zeros", "ones", "normal"],
-    "quant": ["fp16", "int158"],
-}
+#: Suffix appended to a selectable-but-experimental combo entry.
+_EXPERIMENTAL_BADGE = "  [EXPERIMENTAL]"
+
+
+def _combo_options(node_type: str, parameter: str) -> tuple[list[str], dict[str, str]]:
+    """(labels, label -> value) for a capability-driven picker.
+
+    The value list comes from :mod:`weasellm.registry.capabilities`; this module keeps
+    no enum of its own.  ``NOT_IMPLEMENTED`` / ``UNEXPOSED`` values are not offered, and
+    an ``EXPERIMENTAL`` value stays selectable with a visible badge.
+    """
+    experimental = {row.value for row in experimental_values(node_type, parameter)}
+    labels: list[str] = []
+    mapping: dict[str, str] = {}
+    for value in selectable_values(node_type, parameter):
+        label = f"{value}{_EXPERIMENTAL_BADGE}" if value in experimental else value
+        labels.append(label)
+        mapping[label] = value
+    return labels, mapping
+
+
+def _option_notes(node_type: str, parameter: str) -> tuple[list[str], str]:
+    """(tooltip lines, short visible summary) explaining hidden/experimental options."""
+    tooltip: list[str] = []
+    hidden = hidden_values(node_type, parameter)
+    for row in hidden:
+        tag = "未实现" if row.status is CapabilityStatus.NOT_IMPLEMENTED else "不开放"
+        tooltip.append(f"{row.value} — {tag} ({row.status.value}): {row.reason}")
+    for row in experimental_values(node_type, parameter):
+        tooltip.append(f"{row.value} — 实验性 (EXPERIMENTAL): {row.caveat}")
+    if hidden:
+        names = ", ".join(row.value for row in hidden)
+        summary = f"不可选: {names}（{hidden[0].status.value}，悬停查看原因）"
+    elif tooltip:
+        summary = "实验性选项已用 [EXPERIMENTAL] 标注"
+    else:
+        summary = ""
+    return tooltip, summary
 
 
 def _find_selected_node(state: AppState):
@@ -209,8 +242,35 @@ def render_inspector_panel(
                 dpg.add_input_int(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, int(a)))
             elif isinstance(v, float):
                 dpg.add_input_float(label=k, default_value=v, step=0.1, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, round(float(a), 4)))
-            elif isinstance(v, str) and k in _ENUM_OPTIONS:
-                dpg.add_combo(label=k, items=_ENUM_OPTIONS[k], default_value=v if v in _ENUM_OPTIONS[k] else _ENUM_OPTIONS[k][0], user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, str(a)))
+            elif isinstance(v, str) and has_gui_enum(sel_node.type, k):
+                # Enum-like argument: the capability registry decides the options, so an
+                # unimplemented value can no longer be selected and silently degraded.
+                labels, mapping = _combo_options(sel_node.type, k)
+                current = str(v)
+                default_label = next(
+                    (label for label, value in mapping.items() if value == current), current
+                )
+                combo = dpg.add_combo(
+                    label=k,
+                    items=labels,
+                    default_value=default_label,
+                    user_data=k,
+                    parent=parent_tag,
+                    callback=lambda s, a, key, mapping=mapping: _set_node_param(
+                        key, mapping.get(str(a), str(a))
+                    ),
+                )
+                tooltip_lines, summary = _option_notes(sel_node.type, k)
+                if tooltip_lines:
+                    with dpg.tooltip(combo):
+                        dpg.add_text("\n".join(tooltip_lines), wrap=460)
+                if summary:
+                    dpg.add_text(
+                        summary,
+                        parent=parent_tag,
+                        wrap=340,
+                        color=(210, 150, 120),
+                    )
             elif isinstance(v, str):
                 dpg.add_input_text(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, str(a)))
 

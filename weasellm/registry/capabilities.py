@@ -1,0 +1,1225 @@
+"""Single source of truth for every closed-set operator parameter of WeaselLM.
+
+Why this module exists
+----------------------
+A node parameter that accepts a value the compiler/runtime does not implement used to
+degrade *silently*: ``Attention(mask_type='linear_attn')`` ran a non-causal full
+attention, ``Chunk(method='typo')`` ran the mean-pool branch, ``Scan_Core(mode=...)``
+ignored ``mode`` entirely, ``MathOp(op='pow')`` became ``+``.  RC2 fixed the Attention
+case at *compile* time only; the exported ``model.py`` still accepted it.
+
+This registry states, for every ``(node type, parameter, value)`` triple, exactly what
+the product does with it.  Four consumers read it and none of them keeps its own copy of
+the enum lists:
+
+* :mod:`weasellm.compiler.shape_infer` (lint diagnostics),
+* :mod:`weasellm.compiler.codegen` (hard refusal + the guards injected into ``model.py``),
+* :mod:`weasellm.ui.inspector` / :mod:`weasellm.ui.diagram` (which options are offered),
+* ``scripts/render_parameter_audit.py`` -> ``docs/PARAMETER_AUDIT.md``.
+
+Status meanings
+---------------
+``SUPPORTED``      Implemented, and changing the value provably changes the computation
+                   (``tests/test_parameter_behaviour.py`` runs every one of them).
+``EXPERIMENTAL``   Implemented and selectable, but the semantics or numerics may change.
+                   Always carries a ``caveat``; the compiler emits a warning.
+``NOT_IMPLEMENTED``No implementation exists.  The compiler refuses the blueprint, the
+                   exported module raises ``ValueError`` from ``__init__``, and the GUI
+                   does not offer the value.  Never substituted by another computation.
+``UNEXPOSED``      Implemented and accepted (documented in ``SPEC.md``) but deliberately
+                   not offered by the GUI; it can only be set by editing the project JSON.
+``INEFFECTIVE``    Accepted but never read by codegen: the value has no effect on the
+                   computation.  Documented (and usually warned about) instead of being
+                   quietly ignored.
+
+``ANY_OTHER`` stands for "any value not explicitly listed for this parameter"; it is how
+an open-ended parameter (a free-text string) is closed into a total function.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Iterable, Mapping
+
+#: Sentinel matching any value that is not explicitly listed for a parameter.
+ANY_OTHER = "<other>"
+
+
+class CapabilityStatus(str, Enum):
+    """Support status of one ``(node type, parameter, value)`` triple."""
+
+    SUPPORTED = "SUPPORTED"
+    EXPERIMENTAL = "EXPERIMENTAL"
+    NOT_IMPLEMENTED = "NOT_IMPLEMENTED"
+    UNEXPOSED = "UNEXPOSED"
+    INEFFECTIVE = "INEFFECTIVE"
+
+
+SUPPORTED = CapabilityStatus.SUPPORTED
+EXPERIMENTAL = CapabilityStatus.EXPERIMENTAL
+NOT_IMPLEMENTED = CapabilityStatus.NOT_IMPLEMENTED
+UNEXPOSED = CapabilityStatus.UNEXPOSED
+INEFFECTIVE = CapabilityStatus.INEFFECTIVE
+
+STATUS_ORDER: tuple[CapabilityStatus, ...] = (
+    SUPPORTED,
+    EXPERIMENTAL,
+    NOT_IMPLEMENTED,
+    UNEXPOSED,
+    INEFFECTIVE,
+)
+
+#: Statuses whose values the compiler/runtime accept (everything but NOT_IMPLEMENTED).
+ACCEPTED_STATUSES: frozenset[CapabilityStatus] = frozenset(
+    {SUPPORTED, EXPERIMENTAL, UNEXPOSED, INEFFECTIVE}
+)
+#: Statuses a GUI picker may offer: implemented *and* appropriate to expose.
+SELECTABLE_STATUSES: frozenset[CapabilityStatus] = frozenset({SUPPORTED, EXPERIMENTAL})
+
+
+@dataclass(frozen=True)
+class Capability:
+    """One audited ``(node type, parameter, value)`` decision."""
+
+    node_type: str
+    parameter: str
+    value: str
+    status: CapabilityStatus
+    reason: str
+    #: Required for ``EXPERIMENTAL``: what may change or what the user must know.
+    caveat: str = ""
+    #: True when the implementation deliberately breaks token causality (BPTT-style
+    #: prefix encoders are fine; an autoregressive LM is not - the compiler warns).
+    non_causal: bool = False
+    #: False disables the compile-time diagnostic for an ``INEFFECTIVE`` row.
+    emit_warning: bool = True
+
+    @property
+    def selectable(self) -> bool:
+        """True when a GUI picker may offer this value."""
+        return self.status in SELECTABLE_STATUSES
+
+    @property
+    def accepted(self) -> bool:
+        """True when the compiler/runtime accept this value."""
+        return self.status in ACCEPTED_STATUSES
+
+    @property
+    def is_default_value(self) -> bool:
+        return self.value == ANY_OTHER
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "node_type": self.node_type,
+            "parameter": self.parameter,
+            "value": self.value,
+            "status": self.status.value,
+            "reason": self.reason,
+            "caveat": self.caveat,
+            "non_causal": self.non_causal,
+        }
+
+
+def _row(
+    node_type: str,
+    parameter: str,
+    value: str,
+    status: CapabilityStatus,
+    reason: str,
+    *,
+    caveat: str = "",
+    non_causal: bool = False,
+    emit_warning: bool = True,
+) -> Capability:
+    if status is EXPERIMENTAL and not caveat:
+        raise ValueError(f"{node_type}.{parameter}={value!r}: EXPERIMENTAL requires a caveat")
+    if non_causal and status not in (EXPERIMENTAL, NOT_IMPLEMENTED):
+        raise ValueError(f"{node_type}.{parameter}={value!r}: non_causal must be EXPERIMENTAL")
+    return Capability(
+        node_type=node_type,
+        parameter=parameter,
+        value=value,
+        status=status,
+        reason=reason,
+        caveat=caveat,
+        non_causal=non_causal,
+        emit_warning=emit_warning,
+    )
+
+
+# ---------------------------------------------------------------------------
+# The table
+# ---------------------------------------------------------------------------
+# Every row names the concrete behaviour of the emitted code, never an aspiration.
+# ``ANY_OTHER`` rows close the parameter: without one, an unknown string would fall
+# through whichever ``else`` branch happens to exist.
+
+_TABLE: tuple[Capability, ...] = (
+    # -- Attention ---------------------------------------------------------
+    _row(
+        "Attention",
+        "mask_type",
+        "causal",
+        SUPPORTED,
+        "Prefix-causal attention: token i attends to every j <= i (is_causal=True).",
+    ),
+    _row(
+        "Attention",
+        "mask_type",
+        "sliding_window",
+        SUPPORTED,
+        "Causal banded attention: token i attends to i-window_size <= j <= i. With a "
+        "positive window it uses the O(T*W) chunked kernel, never a materialized [T, T] mask.",
+    ),
+    _row(
+        "Attention",
+        "mask_type",
+        "bidirectional",
+        EXPERIMENTAL,
+        "Full unmasked attention: every token attends to every other token (is_causal=False).",
+        caveat=(
+            "Non-causal: a token can see the future. Only meaningful for an encoder or a "
+            "prefix module outside the autoregressive LM path; the compiler warns when it "
+            "sits on an LM path, and the emitted module exposes is_causal=False."
+        ),
+        non_causal=True,
+    ),
+    _row(
+        "Attention",
+        "mask_type",
+        "linear_attn",
+        NOT_IMPLEMENTED,
+        "No codegen implementation exists. Before RC2 this value fell through to a "
+        "non-causal full attention (is_causal=False), i.e. the operator silently computed "
+        "something else; the inspector used to offer it.",
+    ),
+    _row(
+        "Attention",
+        "mask_type",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only the enumerated masks are implemented; an unknown mask_type used to fall "
+        "through to full (non-causal) attention.",
+    ),
+    _row(
+        "Attention",
+        "attn_mode",
+        "self",
+        SUPPORTED,
+        "Query, key and value are all projected from the same tensor 'x'.",
+    ),
+    _row(
+        "Attention",
+        "attn_mode",
+        "cross",
+        SUPPORTED,
+        "Query comes from 'q'; key and value come from a separate 'kv' input.",
+    ),
+    _row(
+        "Attention",
+        "attn_mode",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'self' and 'cross' wiring exists; an unknown attn_mode used to be wired as "
+        "self attention without a word.",
+    ),
+    _row(
+        "Attention",
+        "rope_mode",
+        "self",
+        SUPPORTED,
+        "Rotary position embedding is applied to Q and K with the configured rope_base.",
+    ),
+    _row(
+        "Attention",
+        "rope_mode",
+        "none",
+        SUPPORTED,
+        "No positional rotation (a separate L3 RoPE node may apply it); the attention is "
+        "otherwise unchanged.",
+    ),
+    _row(
+        "Attention",
+        "rope_mode",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'self' and 'none' exist; an unknown rope_mode used to disable RoPE silently.",
+    ),
+    # -- SDPA_Core ---------------------------------------------------------
+    _row(
+        "SDPA_Core",
+        "mask_type",
+        "causal",
+        SUPPORTED,
+        "Prefix-causal masked SDPA (is_causal=True).",
+    ),
+    _row(
+        "SDPA_Core",
+        "mask_type",
+        "sliding_window",
+        SUPPORTED,
+        "Causal banded SDPA using the same O(T*W) chunked kernel as Attention.",
+    ),
+    _row(
+        "SDPA_Core",
+        "mask_type",
+        "bidirectional",
+        EXPERIMENTAL,
+        "Full unmasked SDPA (is_causal=False).",
+        caveat=(
+            "Non-causal: only for encoder / prefix graphs. The compiler warns when the "
+            "core is on an autoregressive LM path."
+        ),
+        non_causal=True,
+    ),
+    _row(
+        "SDPA_Core",
+        "mask_type",
+        "linear_attn",
+        NOT_IMPLEMENTED,
+        "No codegen implementation; it used to fall through to non-causal full attention.",
+    ),
+    _row(
+        "SDPA_Core",
+        "mask_type",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only the enumerated masks are implemented; an unknown value used to become "
+        "non-causal full attention.",
+    ),
+    _row(
+        "SDPA_Core",
+        "rope_mode",
+        "none",
+        SUPPORTED,
+        "Default: the L3 graph applies RoPE itself (e.g. an explicit RoPE node).",
+    ),
+    _row(
+        "SDPA_Core",
+        "rope_mode",
+        "self",
+        SUPPORTED,
+        "The core builds its own RotaryEmbedding and rotates Q/K.",
+    ),
+    _row(
+        "SDPA_Core",
+        "rope_mode",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'none' and 'self' exist; an unknown rope_mode used to disable RoPE silently.",
+    ),
+    # -- Chunk / Unchunk ---------------------------------------------------
+    _row(
+        "Chunk",
+        "method",
+        "concat_proj",
+        SUPPORTED,
+        "Concatenate the k token vectors of a chunk and project k*in_dim -> out_dim.",
+    ),
+    _row(
+        "Chunk",
+        "method",
+        "mean_pool",
+        UNEXPOSED,
+        "Masked mean-pool the k token vectors, then project in_dim -> out_dim "
+        "(documented in SPEC.md, but the inspector does not offer it).",
+    ),
+    _row(
+        "Chunk",
+        "method",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'concat_proj' and 'mean_pool' are implemented; any other string used to "
+        "fall through to the masked mean-pool branch.",
+    ),
+    _row(
+        "Chunk",
+        "pad_to_multiple",
+        ANY_OTHER,
+        INEFFECTIVE,
+        "The emitted Chunk always pads with F.pad to a multiple of chunk_size; the flag is "
+        "never read, so False does not disable padding.",
+    ),
+    _row(
+        "Unchunk",
+        "method",
+        "linear_split",
+        SUPPORTED,
+        "One projection in_dim -> k*out_dim, reshaped into the k slots of the chunk.",
+    ),
+    _row(
+        "Unchunk",
+        "method",
+        "repeat",
+        UNEXPOSED,
+        "Project once in_dim -> out_dim and broadcast the same vector to every slot "
+        "(documented in SPEC.md, but the inspector does not offer it).",
+    ),
+    _row(
+        "Unchunk",
+        "method",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'linear_split' and 'repeat' are implemented; any other string used to fall "
+        "through to the repeat (broadcast) branch.",
+    ),
+    _row(
+        "Unchunk",
+        "source_chunk",
+        ANY_OTHER,
+        INEFFECTIVE,
+        "Advisory only: the compiler binds each Unchunk to the Chunk it unwinds, "
+        "structurally from the DAG (LIFO under nesting), never from this name.",
+    ),
+    # -- Norm / Add / Linear ----------------------------------------------
+    _row(
+        "Norm",
+        "type",
+        "rmsnorm",
+        SUPPORTED,
+        "RMSNorm (dim weights, no mean subtraction).",
+    ),
+    _row(
+        "Norm",
+        "type",
+        "layernorm",
+        SUPPORTED,
+        "nn.LayerNorm (2*dim weights and biases, mean and variance).",
+    ),
+    _row(
+        "Norm",
+        "type",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'rmsnorm' and 'layernorm' are implemented; any other value used to emit "
+        "RMSNorm silently.",
+    ),
+    _row(
+        "Add",
+        "mode",
+        "add",
+        SUPPORTED,
+        "Plain elementwise residual add (no parameters).",
+    ),
+    _row(
+        "Add",
+        "mode",
+        "weighted",
+        SUPPORTED,
+        "a + alpha * b with one learnable scalar alpha.",
+    ),
+    _row(
+        "Add",
+        "mode",
+        "gated",
+        NOT_IMPLEMENTED,
+        "The emitted AddComb raises NotImplementedError and the collector emits a lint "
+        "error; it is never approximated by a plain add.",
+    ),
+    _row(
+        "Add",
+        "mode",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'add' and 'weighted' are implemented; any other value used to become a "
+        "plain add silently.",
+    ),
+    _row(
+        "Linear",
+        "quant",
+        "fp16",
+        SUPPORTED,
+        "Plain nn.Linear; the dtype is decided by the training profile.",
+    ),
+    _row(
+        "Linear",
+        "quant",
+        "int158",
+        SUPPORTED,
+        "BitLinear: ternary weights (+-1, 0) with a straight-through estimator "
+        "(BitNet b1.58); the computation, not only the storage, changes.",
+    ),
+    _row(
+        "Linear",
+        "quant",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'fp16' and 'int158' exist; any other value used to emit a plain nn.Linear.",
+    ),
+    # -- L3 elementwise ops ------------------------------------------------
+    _row("MathOp", "op", "add", SUPPORTED, "a + b."),
+    _row("MathOp", "op", "sub", SUPPORTED, "a - b."),
+    _row("MathOp", "op", "mul", SUPPORTED, "a * b."),
+    _row("MathOp", "op", "div", SUPPORTED, "a / b."),
+    _row(
+        "MathOp",
+        "op",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only add/sub/mul/div exist; an unknown op used to become '+' silently.",
+    ),
+    _row("Activation", "fn", "silu", SUPPORTED, "F.silu(x) (SiLU / swish)."),
+    _row("Activation", "fn", "gelu", SUPPORTED, "F.gelu(x) (exact GELU)."),
+    _row("Activation", "fn", "sigmoid", SUPPORTED, "F.sigmoid(x)."),
+    _row("Activation", "fn", "softmax", SUPPORTED, "F.softmax(x, dim=-1)."),
+    _row(
+        "Activation",
+        "fn",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only siLU/gelu/sigmoid/softmax are implemented; any other name emitted an "
+        "F.<name> call that fails at runtime instead of being rejected.",
+    ),
+    _row("LearnableParam", "init", "ones", SUPPORTED, "The parameter is initialized to ones."),
+    _row("LearnableParam", "init", "zeros", SUPPORTED, "The parameter is initialized to zeros."),
+    _row(
+        "LearnableParam",
+        "init",
+        "normal",
+        SUPPORTED,
+        "The parameter is initialized to N(0, 0.02^2).",
+    ),
+    _row(
+        "LearnableParam",
+        "init",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only ones/zeros/normal exist; any other value used to initialize to ones silently.",
+    ),
+    _row(
+        "Scan_Core",
+        "mode",
+        "linear_decay",
+        SUPPORTED,
+        "Chunkwise fp32 causal linear scan with a sigmoid-bounded decay.",
+    ),
+    _row(
+        "Scan_Core",
+        "mode",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "The emitted Scan_Core.forward ignores 'mode'; only linear_decay is implemented, so "
+        "any other value used to run linear_decay without a word.",
+    ),
+    # -- Repeat / MoD wrapper ---------------------------------------------
+    _row(
+        "Repeat",
+        "mod_scope",
+        "block",
+        SUPPORTED,
+        "Wrap the repeated block in MoDWrapper: token routing over attention + FFN.",
+    ),
+    _row(
+        "Repeat",
+        "mod_scope",
+        "ffn_only",
+        EXPERIMENTAL,
+        "The capacity is propagated to every SwiGLU of the subgraph; attention stays dense.",
+        caveat=(
+            "Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer "
+            "this over 'block' when strict RoPE position preservation matters."
+        ),
+    ),
+    _row(
+        "Repeat",
+        "mod_scope",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'block' and 'ffn_only' exist; any other value emitted no MoD wrapper at all "
+        "(a silent no-op).",
+    ),
+    _row(
+        "Repeat",
+        "routing_mode",
+        "legacy",
+        SUPPORTED,
+        "Training uses a static top-k over each sequence; eval uses the EMA threshold.",
+    ),
+    _row(
+        "Repeat",
+        "routing_mode",
+        "causal_threshold",
+        SUPPORTED,
+        "Every token whose score exceeds the causal EMA threshold is processed (no top-k).",
+    ),
+    _row(
+        "Repeat",
+        "routing_mode",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'legacy' and 'causal_threshold' exist; any other value behaved as "
+        "causal_threshold silently.",
+    ),
+    _row(
+        "Repeat",
+        "param_scope",
+        ANY_OTHER,
+        INEFFECTIVE,
+        "Codegen never reads param_scope: parameter sharing is controlled by "
+        "share_weights / inner_layers / the weight_binding block.",
+        emit_warning=False,  # every preset has a Repeat; this would be pure noise
+    ),
+    _row(
+        "SwiGLU",
+        "routing_mode",
+        "legacy",
+        SUPPORTED,
+        "MoD router on the FFN: static top-k in training, EMA threshold in eval.",
+    ),
+    _row(
+        "SwiGLU",
+        "routing_mode",
+        "causal_threshold",
+        SUPPORTED,
+        "MoD router on the FFN: per-token causal threshold, no top-k.",
+    ),
+    _row(
+        "SwiGLU",
+        "routing_mode",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'legacy' and 'causal_threshold' exist; any other value behaved as "
+        "causal_threshold silently.",
+    ),
+)
+
+
+def _group(rows: Iterable[Capability]) -> dict[tuple[str, str], tuple[Capability, ...]]:
+    grouped: dict[tuple[str, str], list[Capability]] = {}
+    for row in rows:
+        grouped.setdefault((row.node_type, row.parameter), []).append(row)
+    out: dict[tuple[str, str], tuple[Capability, ...]] = {}
+    for key, values in grouped.items():
+        seen: set[str] = set()
+        for value in values:
+            if value.value in seen:
+                raise ValueError(f"duplicate capability row {key} -> {value.value!r}")
+            seen.add(value.value)
+        # ``ANY_OTHER`` is always rendered last so "explicit values first" holds.
+        out[key] = tuple(sorted(values, key=lambda r: r.value == ANY_OTHER))
+    return out
+
+
+#: ``(node_type, parameter) -> rows``.  This mapping **is** the enum list; nothing else
+#: in the code base may declare one.
+CAPABILITIES: dict[tuple[str, str], tuple[Capability, ...]] = _group(_TABLE)
+
+
+# ---------------------------------------------------------------------------
+# Lookup API
+# ---------------------------------------------------------------------------
+def capabilities_for(node_type: str, parameter: str) -> tuple[Capability, ...]:
+    """All audited values of one parameter (empty when the parameter is not closed)."""
+    return CAPABILITIES.get((str(node_type), str(parameter)), ())
+
+
+def all_capabilities() -> tuple[Capability, ...]:
+    """Every row, grouped order preserved."""
+    return tuple(row for rows in CAPABILITIES.values() for row in rows)
+
+
+def parameter_names(node_type: str) -> tuple[str, ...]:
+    """Closed-set parameters of one node type, sorted."""
+    return tuple(sorted(p for (n, p) in CAPABILITIES if n == str(node_type)))
+
+
+def lookup(node_type: str, parameter: str, value: Any) -> Capability | None:
+    """The row that governs ``value`` (falling back to the ``ANY_OTHER`` row)."""
+    rows = capabilities_for(node_type, parameter)
+    if not rows:
+        return None
+    key = value if isinstance(value, str) else str(value)
+    for row in rows:
+        if row.value == key:
+            return row
+    for row in rows:
+        if row.value == ANY_OTHER:
+            return row
+    return None
+
+
+def status_of(node_type: str, parameter: str, value: Any) -> CapabilityStatus | None:
+    """Status of one value, or ``None`` when the parameter is not a closed set."""
+    row = lookup(node_type, parameter, value)
+    return row.status if row is not None else None
+
+
+def is_closed(node_type: str, parameter: str) -> bool:
+    """True when an unknown value is explicitly rejected (an ``ANY_OTHER`` row exists)."""
+    return any(row.value == ANY_OTHER for row in capabilities_for(node_type, parameter))
+
+
+def accepted_values(node_type: str, parameter: str) -> tuple[str, ...]:
+    """Explicit values the compiler/runtime accept (``ANY_OTHER`` excluded)."""
+    return tuple(
+        row.value
+        for row in capabilities_for(node_type, parameter)
+        if row.value != ANY_OTHER and row.accepted
+    )
+
+
+def selectable_values(node_type: str, parameter: str) -> tuple[str, ...]:
+    """Values a GUI picker may offer (``SUPPORTED`` + ``EXPERIMENTAL``)."""
+    return tuple(row.value for row in capabilities_for(node_type, parameter) if row.selectable)
+
+
+def hidden_values(node_type: str, parameter: str) -> tuple[Capability, ...]:
+    """Explicit values that must not be selectable in the GUI."""
+    return tuple(
+        row
+        for row in capabilities_for(node_type, parameter)
+        if row.value != ANY_OTHER and not row.selectable
+    )
+
+
+def experimental_values(node_type: str, parameter: str) -> tuple[Capability, ...]:
+    """Selectable values that carry a caveat and must be badged."""
+    return tuple(row for row in capabilities_for(node_type, parameter) if row.status is EXPERIMENTAL)
+
+
+def ineffective_values(node_type: str, parameter: str) -> tuple[Capability, ...]:
+    return tuple(row for row in capabilities_for(node_type, parameter) if row.status is INEFFECTIVE)
+
+
+def has_gui_enum(node_type: str, parameter: str) -> bool:
+    """True when the inspector should render this parameter as a picker."""
+    return bool(selectable_values(node_type, parameter))
+
+
+def non_causal_parameters() -> tuple[tuple[str, str, str], ...]:
+    """``(node_type, parameter, value)`` triples that break token causality on purpose."""
+    return tuple(
+        (row.node_type, row.parameter, row.value)
+        for row in all_capabilities()
+        if row.non_causal
+    )
+
+
+def non_causal_reasons(node_type: str, params: Mapping[str, Any]) -> list[tuple[str, str, str]]:
+    """Non-causal ``(parameter, value, reason)`` selections present in ``params``."""
+    out: list[tuple[str, str, str]] = []
+    for (cap_node, parameter) in CAPABILITIES:
+        if cap_node != str(node_type) or parameter not in params:
+            continue
+        row = lookup(node_type, parameter, params[parameter])
+        if row is not None and row.non_causal:
+            out.append((parameter, str(params[parameter]), row.caveat or row.reason))
+    return out
+
+
+def counts_by_status() -> dict[CapabilityStatus, int]:
+    """Number of capability rows per status (documented in the audit report)."""
+    counts = {status: 0 for status in STATUS_ORDER}
+    for row in all_capabilities():
+        counts[row.status] += 1
+    return counts
+
+
+def parameter_counts_by_status(node_type: str) -> dict[CapabilityStatus, int]:
+    counts = {status: 0 for status in STATUS_ORDER}
+    for (cap_node, _parameter), rows in CAPABILITIES.items():
+        if cap_node != str(node_type):
+            continue
+        for row in rows:
+            counts[row.status] += 1
+    return counts
+
+
+# ---------------------------------------------------------------------------
+# Compiler validation
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class ParamDiagnostic:
+    """One compile-time capability finding (converted to ``LintDiagnostic`` by callers)."""
+
+    node_id: str
+    subgraph_id: str | None
+    level: str
+    message: str
+    parameter: str
+    value: Any
+    status: CapabilityStatus
+
+    def as_lint(self) -> dict[str, Any]:
+        return {
+            "node_id": self.node_id,
+            "subgraph_id": self.subgraph_id,
+            "level": self.level,
+            "message": self.message,
+        }
+
+
+def _node_label(node_type: str, node_id: str, subgraph_id: str | None) -> str:
+    where = f" in graph {subgraph_id!r}" if subgraph_id is not None else ""
+    return f"{node_type} node {node_id!r}{where}"
+
+
+def _supported_suffix(node_type: str, parameter: str) -> str:
+    values = accepted_values(node_type, parameter)
+    rendered = ", ".join(repr(v) for v in values) if values else "(none)"
+    return f"supported values are: {rendered}."
+
+
+def render_message(row: Capability, *, node_type: str, parameter: str, value: Any, label: str) -> str:
+    """Human message naming node, parameter, value, supported set and the reason."""
+    actual = value if isinstance(value, str) else str(value)
+    if row.status is NOT_IMPLEMENTED:
+        head = f"{label}: {parameter}={actual!r} is not implemented"
+        tail = f" {_supported_suffix(node_type, parameter)}"
+    elif row.status is EXPERIMENTAL:
+        head = f"{label}: {parameter}={actual!r} is experimental"
+        tail = f" {_supported_suffix(node_type, parameter)}"
+    elif row.status is INEFFECTIVE:
+        # Every value is accepted *and* ignored; listing a "supported set" here would
+        # suggest the parameter is a choice, which is exactly the confusion to avoid.
+        head = f"{label}: {parameter}={actual!r} is accepted but has no effect"
+        tail = " The parameter is never read by codegen; no value changes the computation."
+    elif row.status is UNEXPOSED:
+        head = f"{label}: {parameter}={actual!r} is implemented but not exposed by the editor"
+        tail = ""
+    else:
+        head = f"{label}: {parameter}={actual!r} is supported"
+        tail = ""
+    text = f"{head}.{tail} Reason: {row.reason}"
+    if row.caveat:
+        text += f" Caveat: {row.caveat}"
+    return text
+
+
+def validate_params(
+    node_type: str,
+    params: Mapping[str, Any],
+    *,
+    node_id: str = "",
+    subgraph_id: str | None = None,
+) -> list[ParamDiagnostic]:
+    """Capability findings for one node's parameters.
+
+    ``NOT_IMPLEMENTED`` -> ``error`` (the compile must fail), ``EXPERIMENTAL`` and
+    ``INEFFECTIVE`` -> ``warn`` (documented, not silent), ``SUPPORTED`` / ``UNEXPOSED``
+    -> no diagnostic.
+    """
+    diagnostics: list[ParamDiagnostic] = []
+    label = _node_label(node_type, node_id, subgraph_id)
+    for parameter in parameter_names(node_type):
+        if parameter not in params:
+            continue
+        value = params[parameter]
+        row = lookup(node_type, parameter, value)
+        if row is None:  # pragma: no cover - lookup only returns None for open params
+            continue
+        if row.status is SUPPORTED or row.status is UNEXPOSED:
+            continue
+        if row.status is INEFFECTIVE and not row.emit_warning:
+            continue
+        level = "error" if row.status is NOT_IMPLEMENTED else "warn"
+        diagnostics.append(
+            ParamDiagnostic(
+                node_id=node_id,
+                subgraph_id=subgraph_id,
+                level=level,
+                message=render_message(
+                    row, node_type=node_type, parameter=parameter, value=value, label=label
+                ),
+                parameter=parameter,
+                value=value,
+                status=row.status,
+            )
+        )
+    return diagnostics
+
+
+def unsupported_params(
+    node_type: str, params: Mapping[str, Any]
+) -> list[tuple[str, Any, Capability]]:
+    """``(parameter, value, row)`` for every value the compiler must refuse."""
+    out: list[tuple[str, Any, Capability]] = []
+    for parameter in parameter_names(node_type):
+        if parameter not in params:
+            continue
+        row = lookup(node_type, parameter, params[parameter])
+        if row is not None and row.status is NOT_IMPLEMENTED:
+            out.append((parameter, params[parameter], row))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Generated-runtime guards
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class RuntimeGuard:
+    """One enum argument the emitted module validates in its own ``__init__``."""
+
+    constant: str
+    node_type: str
+    parameter: str
+    module: str
+    module_label: str
+    values: tuple[str, ...] = field(default_factory=tuple)
+
+
+#: Emitted classes that take an enum-like argument.  The constant values are generated
+#: from :data:`CAPABILITIES`, so the exported code cannot drift from the audit.
+_GUARD_SPECS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("_ALLOWED_ATTENTION_MASK_TYPE", "Attention", "mask_type", "Attention", "Attention"),
+    ("_ALLOWED_ATTENTION_ATTN_MODE", "Attention", "attn_mode", "Attention", "Attention"),
+    ("_ALLOWED_ATTENTION_ROPE_MODE", "Attention", "rope_mode", "Attention", "Attention"),
+    ("_ALLOWED_SDPA_MASK_TYPE", "SDPA_Core", "mask_type", "SDPA_Core", "SDPA_Core"),
+    ("_ALLOWED_SDPA_ROPE_MODE", "SDPA_Core", "rope_mode", "SDPA_Core", "SDPA_Core"),
+    ("_ALLOWED_CHUNK_METHOD", "Chunk", "method", "Chunk", "Chunk"),
+    ("_ALLOWED_UNCHUNK_METHOD", "Unchunk", "method", "Unchunk", "Unchunk"),
+    ("_ALLOWED_ADD_MODE", "Add", "mode", "AddComb", "Add"),
+    ("_ALLOWED_SCAN_CORE_MODE", "Scan_Core", "mode", "Scan_Core", "Scan_Core"),
+    ("_ALLOWED_LEARNABLE_INIT", "LearnableParam", "init", "LearnableParamNode", "LearnableParam"),
+    ("_ALLOWED_MOD_ROUTING_MODE", "SwiGLU", "routing_mode", "MoDWrapper", "MoD"),
+)
+
+
+def runtime_guards() -> tuple[RuntimeGuard, ...]:
+    """The guards injected into every generated ``model.py``."""
+    return tuple(
+        RuntimeGuard(
+            constant=constant,
+            node_type=node_type,
+            parameter=parameter,
+            module=module,
+            module_label=module_label,
+            values=accepted_values(node_type, parameter),
+        )
+        for constant, node_type, parameter, module, module_label in _GUARD_SPECS
+    )
+
+
+def render_runtime_guards() -> str:
+    """Python source appended to the generated ``model.py`` preamble.
+
+    The emitted constants are the *only* place the exported runtime learns which values
+    it accepts, and :func:`render_runtime_guards` is generated from the same table the
+    compiler and the GUI read.
+    """
+    lines: list[str] = [
+        "# --- operator capability guards -------------------------------------------------",
+        "# Generated from weasellm.registry.capabilities.  A module refuses an",
+        "# argument value its implementation does not honour instead of computing",
+        "# something else (e.g. Attention(mask_type='linear_attn') used to run a",
+        "# non-causal full attention).",
+    ]
+    for guard in runtime_guards():
+        rendered = ", ".join(repr(v) for v in guard.values)
+        if len(guard.values) == 1:
+            rendered += ","
+        lines.append(f"{guard.constant} = ({rendered})")
+    lines.extend(
+        [
+            "",
+            "",
+            "def _require_supported(module: str, parameter: str, value, allowed: tuple) -> None:",
+            '    """Refuse an unsupported enum value (never silently substitute one)."""',
+            "    if value in allowed:",
+            "        return",
+            '    rendered = ", ".join(repr(v) for v in allowed)',
+            "    raise ValueError(",
+            '        f"{module}.{parameter}={value!r} is not supported by this generated "',
+            '        f"model; supported values are: {rendered}. Regenerate the module from "',
+            '        f"the blueprint, or pick one of the supported values."',
+            "    )",
+        ]
+    )
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Static notes for node types without a closed value set
+# ---------------------------------------------------------------------------
+#: The audit report lists these explicitly so "no enum" is never confused with "not
+#: audited".  ``MLA_Latent`` is mentioned deliberately: this build has no such node.
+OPEN_PARAMETER_NOTES: dict[str, str] = {
+    "TokenEmbedding": "vocab_size/dim are numeric ($vars); positivity checked.",
+    "RMSNorm": "dim/eps are numeric; eps is forwarded to RMSNorm.",
+    "MLA": "All parameters are dimensions/ranks (kv_lora_rank, q_lora_rank, "
+    "qk_nope_head_dim, qk_rope_head_dim, v_head_dim, rope_base); _mla_validate_config "
+    "checks positivity. There is no MLA_Latent node type in this build: the latent path "
+    "is MLA's absorbed KV cache, not a separate operator/parameter.",
+    "SwiGLU": "dim/mult/mod_capacity are numeric; routing_mode is a closed set above.",
+    "MoE": "Routing is data-dependent, not an enum: top_k/num_experts are numeric and "
+    "_moe_validate_config enforces 0 < top_k <= num_experts; the router is the learned "
+    "gate. tests/test_parameter_behaviour.py proves top_k changes the expert assignment.",
+    "Linear": "in_dim/out_dim/bias/tie_weights/tie_to are numeric/boolean (validated by "
+    "_linear_validate_config and the weight-binding plan); quant is a closed set above.",
+    "Add": "mode is a closed set above.",
+    "Repeat": "subgraph/times/share_weights/inner_layers/loop_norm/dynamic_t/bptt_steps/"
+    "t_mean/t_min/t_max are numeric or boolean; mod_scope/routing_mode/param_scope are "
+    "closed sets above.",
+    "Chunk": "chunk_size/in_dim/out_dim are numeric; method/pad_to_multiple are above.",
+    "Unchunk": "chunk_size/in_dim/out_dim/intra_chunk_ar are numeric/boolean; "
+    "method/source_chunk are above.",
+    "Split": "dim/sizes are structural (validated by the DAG/shape inference).",
+    "Concat": "dim/num_inputs/n_heads are structural.",
+    "Reshape": "shape_expr is an L3 annotation; the emitted forward is a contiguous() "
+    "view and the real reshape is expressed by the graph's edges.",
+    "Permute": "dims is a tuple of integers applied directly.",
+    "MathOp": "op is a closed set above.",
+    "Activation": "fn is a closed set above.",
+    "Norm": "type is a closed set above; dim is numeric.",
+    "RoPE": "n_heads/rope_base are numeric.",
+    "LearnableParam": "shape is numeric; init is a closed set above.",
+    "SDPA_Core": "scale/n_heads/n_kv_heads/window_size/qk_norm/attn_softcap/"
+    "value_residual/lambda_init/dim/rope_base are numeric/boolean; mask_type and "
+    "rope_mode are closed sets above.",
+    "Scan_Core": "mode is a closed set above; chunk_size/decay_min are not exposed.",
+    "TensorWrangle": "init_code/forward_code are arbitrary Python (escape hatch); "
+    "inputs/outputs/output_shapes are structural. Nothing here is silently substituted: "
+    "the code is emitted verbatim and any error surfaces at run time.",
+    "MTP": "num_extra_heads/weight are numeric; weight <= 0 disables the heads "
+    "(documented, and the emitted module is not instantiated at all).",
+    "MoD": "Wrapper modifier only (not in schema.NodeType, not emittable): realised "
+    "through Repeat.mod_capacity / SwiGLU.mod_capacity and mod_scope/routing_mode above.",
+}
+
+
+#: Deliberate non-causal escape hatches that are not enum-driven but still bypass
+#: causality; listed so the audit report is complete.
+OPEN_NON_CAUSAL_NOTES: tuple[str, ...] = (
+    "TensorWrangle: forward_code may implement any operator, including a non-causal one; "
+    "it is an explicit escape hatch and cannot be audited statically.",
+)
+
+
+# ---------------------------------------------------------------------------
+# Audit report data (used by scripts/render_parameter_audit.py)
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class AuditRow:
+    """One line of ``docs/PARAMETER_AUDIT.md``."""
+
+    node_type: str
+    parameter: str
+    value: str
+    status: str
+    default: str
+    reason: str
+    caveat: str = ""
+    non_causal: bool = False
+    source: str = "capability"
+
+
+def _format_default(value: Any, global_defaults: Mapping[str, Any]) -> str:
+    if isinstance(value, str) and value.startswith("$"):
+        resolved = global_defaults.get(value[1:])
+        return f"`{value}` (= {resolved!r})" if resolved is not None else f"`{value}`"
+    return repr(value)
+
+
+def audit_rows() -> list[AuditRow]:
+    """Every audited parameter, with the registry defaults resolved programmatically."""
+    # Local imports: ``nodes`` imports this module (cycle), ``schema`` does not.
+    from weasellm.registry.nodes import NODE_REGISTRY
+
+    try:  # pragma: no cover - schema is always importable in practice
+        from weasellm.schema import GlobalConfig
+
+        global_defaults: Mapping[str, Any] = GlobalConfig().model_dump()
+    except Exception:  # pragma: no cover
+        global_defaults = {}
+
+    rows: list[AuditRow] = []
+    for node_type in NODE_REGISTRY:
+        spec = NODE_REGISTRY[node_type]
+        defaults = dict(spec.default_params)
+        for parameter in sorted(defaults):
+            default_text = _format_default(defaults[parameter], global_defaults)
+            caps = capabilities_for(node_type, parameter)
+            if caps:
+                for row in caps:
+                    rows.append(
+                        AuditRow(
+                            node_type=node_type,
+                            parameter=parameter,
+                            value="any other value" if row.value == ANY_OTHER else row.value,
+                            status=row.status.value,
+                            default=default_text,
+                            reason=row.reason,
+                            caveat=row.caveat,
+                            non_causal=row.non_causal,
+                        )
+                    )
+                continue
+            rows.append(
+                AuditRow(
+                    node_type=node_type,
+                    parameter=parameter,
+                    value="(numeric/boolean)",
+                    status=SUPPORTED.value,
+                    default=default_text,
+                    reason="Open value (number/string/boolean/structure), no closed set: "
+                    "validated by this node's validate_config handler.",
+                    source="default",
+                )
+            )
+    # Capability rows for parameters that are consumed but are not registry defaults.
+    for (node_type, parameter), caps in CAPABILITIES.items():
+        if parameter in NODE_REGISTRY[node_type].default_params:
+            continue
+        for row in caps:
+            rows.append(
+                AuditRow(
+                    node_type=node_type,
+                    parameter=parameter,
+                    value="any other value" if row.value == ANY_OTHER else row.value,
+                    status=row.status.value,
+                    default="(not a registry default)",
+                    reason=row.reason,
+                    caveat=row.caveat,
+                    non_causal=row.non_causal,
+                )
+            )
+    return rows
+
+
+STATUS_LEGEND: dict[CapabilityStatus, str] = {
+    SUPPORTED: "implemented; changing the value provably changes the computation",
+    EXPERIMENTAL: "implemented and selectable, but the semantics/numerics may change",
+    NOT_IMPLEMENTED: "no implementation; rejected by the compiler, the runtime and the GUI",
+    UNEXPOSED: "implemented and accepted, deliberately not offered by the GUI",
+    INEFFECTIVE: "accepted but never read by codegen (documented, not silently ignored)",
+}
+
+
+def _md(text: str) -> str:
+    """Escape a cell for a Markdown table (no pipes, no line breaks)."""
+    return str(text).replace("|", "\\|").replace("\n", " ").strip()
+
+
+def render_audit_markdown() -> str:
+    """Render ``docs/PARAMETER_AUDIT.md`` from this registry (deterministic)."""
+    from weasellm.registry.nodes import NODE_REGISTRY
+
+    rows = audit_rows()
+    counts = counts_by_status()
+    closed_sets = len(CAPABILITIES)
+    audited_nodes = len({node for (node, _parameter) in CAPABILITIES})
+    explicit = sum(1 for row in all_capabilities() if row.value != ANY_OTHER)
+
+    lines: list[str] = [
+        "# Parameter Capability Audit",
+        "",
+        "Every operator parameter of every node type, with the status of each value it",
+        "accepts. Generated from `weasellm/registry/capabilities.py` by",
+        "`scripts/render_parameter_audit.py`; `tests/test_capabilities.py` asserts that",
+        "this file, the compiler, the exported runtime and the GUI cannot drift apart.",
+        "",
+        "The rule this table enforces: **no unimplemented, unsupported or invalid operator",
+        "configuration may silently degrade into another computation.** A value the",
+        "generated code does not honour is refused at compile time, refused again by the",
+        "exported module's own `__init__`, and never offered by the editor.",
+        "",
+        "## Status summary",
+        "",
+        "| Status | Rows | Meaning |",
+        "|---|---|---|",
+    ]
+    for status in STATUS_ORDER:
+        lines.append(f"| `{status.value}` | {counts[status]} | {STATUS_LEGEND[status]} |")
+    lines.append(
+        f"| **capability rows** | **{sum(counts.values())}** | audited enum-like values |"
+    )
+    lines.append("")
+    lines.append(
+        f"Closed value sets: **{closed_sets}** `(node type, parameter)` pairs across "
+        f"**{audited_nodes}** node types; {explicit} explicitly enumerated values plus the "
+        "`any other value` rows that close each set. "
+        f"`{len(rows)}` audit rows cover every parameter of the "
+        f"{len(NODE_REGISTRY)} registered node types."
+    )
+    lines.extend(
+        [
+            "",
+            "## What each status does",
+            "",
+            "| Status | Compiler | Exported `model.py` | Inspector |",
+            "|---|---|---|---|",
+            "| `SUPPORTED` | accepted | accepted | selectable |",
+            "| `EXPERIMENTAL` | accepted + warning | accepted | selectable, badged `[EXPERIMENTAL]` |",
+            "| `NOT_IMPLEMENTED` | **rejected** (`LintDiagnostic` error, export raises) | "
+            "**`ValueError`** from `__init__` | **not selectable**, reason shown |",
+            "| `UNEXPOSED` | accepted | accepted | not offered (project-JSON only) |",
+            "| `INEFFECTIVE` | accepted + warning | accepted (no effect) | selectable |",
+            "",
+            "## Causality labelling",
+            "",
+            "A module marked `non_causal` breaks token causality on purpose. The registry",
+            "marks it, the generated source labels it (`# NON-CAUSAL`), the module exposes",
+            "`is_causal = False`, and the compiler emits a **warning** (not an error) when",
+            "such a module sits on an autoregressive LM path (token embedding -> logits).",
+            "",
+            "| Node type | Parameter | Value | Caveat |",
+            "|---|---|---|---|",
+        ]
+    )
+    for row in all_capabilities():
+        if not row.non_causal:
+            continue
+        lines.append(
+            f"| `{row.node_type}` | `{row.parameter}` | `{row.value}` | {_md(row.caveat)} |"
+        )
+    lines.extend(
+        [
+            "",
+            "Non-enum escape hatches that may also be non-causal:",
+            "",
+        ]
+    )
+    for note in OPEN_NON_CAUSAL_NOTES:
+        lines.append(f"- {note}")
+    lines.extend(
+        [
+            "",
+            "## Every parameter, every value",
+            "",
+            "`Default` is derived programmatically from `NODE_REGISTRY[type].default_params`",
+            "(a `$var` is resolved against `GlobalConfig`'s default), so the table cannot",
+            "drift from the registry's own defaults.",
+            "",
+        ]
+    )
+
+    for node_type in NODE_REGISTRY:
+        lines.append(f"### `{node_type}`")
+        lines.append("")
+        node_rows = [row for row in rows if row.node_type == node_type]
+        if not node_rows:
+            lines.append("_No parameters._")
+            lines.append("")
+            continue
+        lines.append("| Parameter | Value | Status | Default | Reason |")
+        lines.append("|---|---|---|---|---|")
+        for row in node_rows:
+            reason = row.reason
+            if row.caveat:
+                reason = f"{reason} **Caveat:** {row.caveat}"
+            if row.non_causal:
+                reason = f"**NON-CAUSAL.** {reason}"
+            lines.append(
+                f"| `{row.parameter}` | `{row.value}` | `{row.status}` | {_md(row.default)} | "
+                f"{_md(reason)} |"
+            )
+        lines.append("")
+
+    lines.extend(
+        [
+            "## Node types without a closed value set",
+            "",
+            "Listed so that \"no enum\" is never mistaken for \"not audited\". These",
+            "parameters are numbers, booleans or structural expressions and are validated",
+            "by the node's own `validate_config` handler.",
+            "",
+            "| Node type | What is validated instead |",
+            "|---|---|",
+        ]
+    )
+    for node_type in NODE_REGISTRY:
+        note = OPEN_PARAMETER_NOTES.get(node_type, "No closed value set.")
+        lines.append(f"| `{node_type}` | {_md(note)} |")
+    lines.append("")
+    return "\n".join(lines)

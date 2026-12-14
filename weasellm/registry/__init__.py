@@ -1,5 +1,11 @@
 """Node primitive registry."""
 
+from weasellm.registry.capabilities import (
+    ANY_OTHER,
+    CAPABILITIES,
+    Capability,
+    CapabilityStatus,
+)
 from weasellm.registry.nodes import (
     NODE_REGISTRY,
     CoverageEntry,
@@ -10,7 +16,11 @@ from weasellm.registry.nodes import (
 )
 
 __all__ = [
+    "ANY_OTHER",
+    "CAPABILITIES",
     "NODE_REGISTRY",
+    "Capability",
+    "CapabilityStatus",
     "CoverageEntry",
     "NodeSpec",
     "StatValue",

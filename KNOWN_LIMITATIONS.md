@@ -28,6 +28,8 @@ Four categories, used consistently everywhere in the release documents:
 | Proxy GQA ratio is preserved (16 query / 4 KV → 4 query / 1 KV); llama and photon fidelity rows are `PRESERVED` | `tests/test_rc2_proxy_gqa.py`; `docs/RC2_ACCEPTANCE.md` |
 | Illegal architectures (unknown port, cycle, `Add` with one input) are rejected with a named diagnostic and no bundle | `docs/RC2_ACCEPTANCE.md`; `weasellm/compiler/dag.py::_check_port_connections` |
 | Renaming every node id leaves the ledger, real parameter count, loss, gradient norm and logits bit-identical | `docs/RC2_ACCEPTANCE.md` (all five projects) |
+| No operator parameter degrades silently into another computation | `docs/PARAMETER_AUDIT.md` (generated); `tests/test_capabilities.py` (compiler, exported `model.py`, GUI and Wind Tunnel all read one registry) |
+| Every `SUPPORTED` enum value provably changes the computation | `tests/test_parameter_behaviour.py` (e.g. `sliding_window` vs `causal` on a length-5 sequence with window 2, Chunk method permutation sensitivity, MoE `top_k`) |
 
 ## Experimental
 
@@ -42,6 +44,8 @@ Four categories, used consistently everywhere in the release documents:
 | Free-text numeric params (`times="2"`) | The inspector stores text params as strings; RC2 taught the execution-depth counter (`dag._count_residual_layers`) and the fidelity report (`state._execution_depth`) to parse them. Codegen already did `int()`. A future inspector pass should normalise numeric strings at entry. |
 | Equal-FLOPs comparison (`--compare-mode flops`) | The baseline is a plain Llama (no auxiliary MTP head) solved against the proxy ledger's `flops_per_token` with the same estimator (`shape_infer`). The residual is recorded as `match_error` and shown in the GUI/summary; it is never rounded away, and a run above the 5% tolerance is refused. Structural compute differences (MoD/loop gating, MTP) are therefore visible as residual, not modelled away. |
 | `ProxyScaleConfig.lock` | Locked fields keep the original model's value instead of being auto-scaled (`layer_ratio` locks to full depth, 1.0). An incompatible lock (e.g. locked `d_model` not divisible by locked `n_heads`, or a locked `n_kv_heads` that contradicts the preserved GQA ratio) raises `ProxyScaleLockError`; nothing is silently rounded. There is no inspector widget for `lock` yet, so it is currently a project-JSON edit. |
+| `Attention` / `SDPA_Core` `mask_type='bidirectional'` | Implemented (full unmasked SDPA) and selectable, but **non-causal**: a token sees the future. Only meaningful for an encoder/prefix module; the compiler warns when it sits on an autoregressive LM path, and `docs/PARAMETER_AUDIT.md` marks it `non_causal`. Its GPU numerics have not been measured separately (the CPU behavioural test covers it). |
+| `Repeat.mod_scope='ffn_only'` (MoD on the FFN only) | The capacity is propagated to every `SwiGLU` of the block; attention stays dense. Selectable and badged `EXPERIMENTAL` in the inspector; the ledger charges one router per SwiGLU. Change of semantics vs `'block'` is covered structurally, not by a published benchmark. |
 
 **Proxy-scale negative results (small-model disclaimer).**
 
@@ -58,6 +62,10 @@ Proxy-scale caveat: a negative result describes training efficiency at that scal
 | A full symbolic expression system | Not implemented; parameters are scalars or `$vars`. |
 | `MoD` as a standalone node | It exists in the registry but is a wrapper modifier (`Repeat.mod_capacity` / `SwiGLU.mod_capacity`), not an emittable node. Codegen refuses it. |
 | `Add(mode="gated")` | Raises `NotImplementedError` and emits a lint error rather than approximating. |
+| `Attention(mask_type="linear_attn")` | No implementation exists. It used to silently run a **non-causal full attention**; it is now a compile error (`NOT_IMPLEMENTED`, with the supported set and reason), the exported module raises `ValueError` from `Attention.__init__`, and the inspector no longer offers it (the reason is shown in the tooltip). `docs/PARAMETER_AUDIT.md`. |
+| Any unlisted value of a closed-set parameter | The same three-layer refusal (`NOT_IMPLEMENTED` in `weasellm/registry/capabilities.py`): unknown `mask_type`/`rope_mode`/`attn_mode`, `Chunk.method`, `Unchunk.method`, `Norm.type`, `Linear.quant`, `MathOp.op`, `Activation.fn`, `LearnableParam.init`, `Scan_Core.mode`, `Repeat.mod_scope`, the MoD `routing_mode`s and `Add.mode`. Previously each of these fell through an `else` branch (e.g. `MathOp(op='pow')` became `+`, `Scan_Core` ignored `mode`). |
+| Enum values marked `UNEXPOSED` (`Chunk.method='mean_pool'`, `Unchunk.method='repeat'`) | Implemented and accepted (documented in `SPEC.md`) but deliberately not offered by the inspector; they exist only in hand-edited project JSON, and the audit report records them as `UNEXPOSED`. |
+| Enum values marked `INEFFECTIVE` (`Chunk.pad_to_multiple`, `Unchunk.source_chunk`, `Repeat.param_scope`) | Accepted but never read by codegen. Documented in the audit report and warned about at compile time (except `param_scope`, which every preset would warn about); they are not rejected because older projects legitimately contain them. |
 | Changes to `Unchunk` semantics | Preserved as-is, including its deliberate one-chunk shift. |
 | `value_residual` outside a loop | The anchor is threaded only when the block is invoked repeatedly (`share_weights`); otherwise the root forward discards it, so `lam_v` has no effect. Documented as a P2 finding, deliberately not changed in RC1. |
 | Proxy GQA ratios that the proxy head count cannot express | Refused with `ProxyGQARatioError` (e.g. a 3:1 model with proxy `n_heads=4`). Set `proxy_scale.n_heads` to a multiple of the ratio's query term in the `.loom`, or change the original head counts; the proxy never silently regroups heads. There is no inspector widget for `proxy_scale` yet, so this currently means editing the project JSON. |
@@ -73,7 +81,9 @@ Proxy-scale caveat: a negative result describes training efficiency at that scal
 | bf16 on sm_70 (V100) | Hardware does not support it; WeaselLM refuses and falls back to fp16 with an explicit warning. Not a silent cast. |
 | Gradient equivalence between native and materialized modules on GPU | The CPU suite covers gradients; the GPU gate covers forward logits only. |
 | bf16 / fp8 numerical equivalence on GPU | Not measured. |
-| Sliding-window behaviour at windows other than 64 and sequences other than 192 | Only `window=64`, `seq ∈ {64, 192}` are covered. |
+| Sliding-window behaviour at windows other than 64 and sequences other than 192 | Only `window=64`, `seq ∈ {64, 192}` are covered (plus the CPU behavioural check at `window=2`, `seq=5`). |
+| Bidirectional (non-causal) attention on GPU | The mask is exercised on CPU by `tests/test_parameter_behaviour.py`; no GPU memory or numerics measurement exists for it. |
+| Physically clicking a capability picker / reading its tooltip | The GUI option lists, badges and hidden-reason strings are unit-tested head-lessly; no real OS mouse hover over the tooltip was injected. |
 | PHOTON text quality at scale | RC1 only proves the pipeline trains and generates; no capability claim is made. |
 | Real mouse / keyboard acceptance of the five RC2 projects | The acceptance is callback-driven; physical drag, wheel zoom, rubber-band selection, native file-dialog clicks and real Tab keypresses were **not** injected. `docs/RC2_ACCEPTANCE.md` records the Callback-vs-manual split per project. |
 | Full-scale (non-proxy) training of all five projects | The real-corpus matrix trains the proxy; the full 209 M llama was additionally run forward+backward on the RTX 4070 in a clean subprocess, but full 12-step training + resume was only measured on the proxies. |
