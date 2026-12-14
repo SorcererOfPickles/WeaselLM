@@ -1463,39 +1463,80 @@ class AppState:
             else ""
         )
 
-    def auto_layout_active_graph(self, orientation: str = "horizontal") -> None:
-        """Layered DAG auto-layout with barycentre crossing reduction.
+    def auto_layout_active_graph(
+        self,
+        orientation: str = "horizontal",
+        *,
+        mode: str | None = None,
+        selected_ids: list[str] | None = None,
+    ) -> None:
+        """Auto Layout V2 for the active canvas (layout metadata only).
 
-        Spacing comes from each node's real footprint (Repeat containers and the
-        label strip included); long chains snake/wrap instead of becoming one
-        unreadable line.  Only layout metadata (positions + terminal port defaults)
-        changes - topology, params and weight bindings are untouched.  The whole
-        operation is pushed as ONE undo entry by ``history.push`` above.
+        Modes: ``horizontal`` (L), ``vertical`` (Shift+L), ``semantic`` (G) and
+        ``compact``.  Spacing comes from each node's real footprint (Repeat
+        containers, label strip and measured live widget size included); long chains
+        snake/wrap instead of becoming one unreadable line.  ``selected_ids`` lays
+        out only the selected nodes (the rest keep their user-set positions).
+        Only layout metadata (positions, per-graph layout mode, terminal port
+        defaults for a full layout) changes - topology, params, weight bindings and
+        execution semantics are untouched.  The whole operation is ONE undo entry.
         """
-        from weasellm.ui.layout import layered_layout
+        from weasellm.ui.layout import LAYOUT_MODES, layered_layout
+
+        wanted_mode = str(mode if mode is not None else orientation or "horizontal").strip().lower()
+        if wanted_mode not in LAYOUT_MODES:
+            wanted_mode = "horizontal"
 
         g = self._active_graph_obj()
         if not g.nodes:
             return
+        selected = None if selected_ids is None else [str(nid) for nid in selected_ids]
+        if selected is not None and not selected:
+            return
         is_preview = self._is_l3_preview_active()
-        if not is_preview:
-            self.history.push(self.blueprint)
 
-        result = layered_layout(g.nodes, g.edges, orientation=orientation)
+        # Real bounding boxes from the live canvas, when this graph has been painted.
+        graph_key = "root" if self.active_graph in ("root", "diagram") else self.active_graph
+        sizes: dict[str, tuple[float, float]] = {}
+        try:
+            from weasellm.ui import canvas as _canvas
+
+            for (live_key, node_id), size in _canvas._LIVE_NODE_SIZES.items():
+                if live_key == graph_key:
+                    sizes[node_id] = size
+        except Exception:  # noqa: BLE001 - layout must not depend on a live canvas
+            sizes = {}
+
+        result = layered_layout(
+            g.nodes,
+            g.edges,
+            orientation=wanted_mode,
+            mode=wanted_mode,
+            selected_ids=selected,
+            node_sizes=sizes,
+        )
+        if not result.positions:
+            return
+        if not is_preview:
+            self.history.push(self.blueprint)  # exactly ONE undo entry for the layout
         for node in g.nodes:
             pos = result.positions.get(node.id)
             if pos is not None:
                 node.position = (round(float(pos[0]), 1), round(float(pos[1]), 1))
-        # Terminal port nodes are draggable layout metadata too: let Auto Layout
-        # re-frame them around the new drawing instead of stranding them far away.
-        if hasattr(g, "port_positions"):
-            g.port_positions = {}
-        try:
-            from weasellm.ui import canvas as _canvas
+        if hasattr(g, "layout_mode"):
+            g.layout_mode = result.mode
+        full_layout = selected is None or set(selected) >= {str(n.id) for n in g.nodes}
+        if full_layout:
+            # Terminal port nodes are draggable layout metadata too: let Auto Layout
+            # re-frame them around the new drawing instead of stranding them far away.
+            if hasattr(g, "port_positions"):
+                g.port_positions = {}
+            try:
+                from weasellm.ui import canvas as _canvas
 
-            _canvas._LIVE_PORT_POS.clear()
-        except Exception:  # noqa: BLE001 - layout must not depend on a live canvas
-            pass
+                _canvas._LIVE_PORT_POS.clear()
+            except Exception:  # noqa: BLE001 - layout must not depend on a live canvas
+                pass
 
         self.dirty = self.dirty or not is_preview
         self.last_log = "已自动整理当前画布排版"

@@ -30,7 +30,12 @@ _TABLE: dict[str, tuple[str, str]] = {
     # edit
     "edit.undo": ("撤销 (Ctrl+Z)", "Undo (Ctrl+Z)"),
     "edit.redo": ("重做 (Ctrl+Y)", "Redo (Ctrl+Y)"),
-    "edit.autolayout": ("整理排版 (L)", "Auto Layout (L)"),
+    "edit.autolayout": ("整理排版 · 横向 (L)", "Auto Layout: Horizontal (L)"),
+    "edit.autolayout_vertical": ("整理排版 · 纵向 (Shift+L)", "Auto Layout: Vertical (Shift+L)"),
+    "edit.autolayout_semantic": ("整理排版 · 语义 U 形 (G)", "Auto Layout: Semantic (G)"),
+    "edit.autolayout_compact": ("整理排版 · 紧凑", "Auto Layout: Compact"),
+    "edit.autolayout_fit": ("排版后适配视图 (Fit)", "Fit to View after layout"),
+    "edit.autolayout_selected": ("仅整理选中节点", "Layout Selected Nodes Only"),
     "edit.copy_json": ("复制架构蓝图 (JSON)", "Copy Blueprint (JSON)"),
     "edit.new_block": ("新建模块子图", "New Block Subgraph"),
     # node editing (RC2)

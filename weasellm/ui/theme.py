@@ -221,6 +221,31 @@ def get_primary_button_theme() -> int | str:
     return tag
 
 
+def get_node_link_theme(kind: str = "main") -> int | str:
+    """Edge style: main data flow (amber) vs cross-layer residual (sage, thinner)."""
+    tok = get_tokens()
+    kind = "residual" if str(kind) == "residual" else "main"
+    tag = f"theme_node_link_{kind}_{_ACTIVE_THEME}"
+    if dpg.does_item_exist(tag):
+        return tag
+    if kind == "residual":
+        color = tok["success"]
+        hovered = (206, 222, 162, 255)
+        thickness = 1.8
+    else:
+        color = tok["link_color"]
+        hovered = tok["link_hovered"]
+        thickness = tok["link_thickness"]
+    with dpg.theme(tag=tag):
+        with dpg.theme_component(dpg.mvNodeLink):
+            dpg.add_theme_color(dpg.mvNodeCol_Link, color, category=dpg.mvThemeCat_Nodes)
+            dpg.add_theme_color(dpg.mvNodeCol_LinkHovered, hovered, category=dpg.mvThemeCat_Nodes)
+            dpg.add_theme_style(
+                dpg.mvNodeStyleVar_LinkThickness, thickness, category=dpg.mvThemeCat_Nodes
+            )
+    return tag
+
+
 def get_compact_panel_theme() -> int | str:
     """Slightly tighter spacing for dense report panels (ledger)."""
     tag = f"theme_compact_panel_{_ACTIVE_THEME}"

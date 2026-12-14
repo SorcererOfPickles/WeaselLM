@@ -189,6 +189,9 @@ class SubgraphDef(BaseModel):
     #: in this graph's node-editor canvas.  Layout metadata only: never read by the
     #: compiler or codegen.
     port_positions: dict[str, tuple[float, float]] = Field(default_factory=dict)
+    #: Last explicitly requested Auto Layout V2 mode for this canvas (horizontal /
+    #: vertical / semantic / compact).  Per-graph layout metadata only.
+    layout_mode: str = "horizontal"
 
 
 class GraphDef(BaseModel):
@@ -200,6 +203,8 @@ class GraphDef(BaseModel):
     edges: list[EdgeDef]
     #: User-dragged positions of the synthetic terminal port nodes ("__in__"/"__out__").
     port_positions: dict[str, tuple[float, float]] = Field(default_factory=dict)
+    #: Last explicitly requested Auto Layout V2 mode for this canvas (layout metadata).
+    layout_mode: str = "horizontal"
 
 
 class ArchMeta(BaseModel):

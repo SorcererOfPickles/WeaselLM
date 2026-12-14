@@ -35,9 +35,11 @@ def _log_ctx_menu_failure(exc: BaseException) -> None:
         log_event("warning", f"canvas context menu unavailable: {exc}")
     except Exception:  # noqa: BLE001
         pass
+from weasellm.ui.layout import classify_edges
 from weasellm.ui.theme import (
     get_accent_button_theme,
     get_active_theme,
+    get_node_link_theme,
     get_node_theme,
     get_soft_grid_theme,
     get_tokens,
@@ -62,7 +64,14 @@ _LIVE_NODE_TAGS: dict[str, tuple[int | str, float]] = {}
 _LIVE_TAG_TO_NODE_ID: dict[int | str, str] = {}
 _LIVE_GRAPH_KEY: str | None = None
 _LIVE_PORT_TAGS: dict[str, int | str] = {}
+#: edge id -> live node-link item (for the main-flow / residual edge-style check).
+_LIVE_LINK_TAGS: dict[str, int | str] = {}
 _LIVE_NODE_SIZES: dict[tuple[str, str], tuple[float, float]] = {}
+#: Semantic zoom thresholds: below FULL the plain descriptions disappear, below
+#: MINIMAL the tech badges / tensor shapes / secondary buttons disappear too.  The
+#: node titles and ports always stay visible.
+SEMANTIC_FULL_DETAIL_ZOOM = 0.85
+SEMANTIC_MINIMAL_DETAIL_ZOOM = 0.55
 _LIVE_PLACEMENT: CanvasPlacement | None = None
 _LIVE_CANVAS_SIZE: tuple[float, float] = (0.0, 0.0)
 _LIVE_VIEW_SIZE: tuple[float, float] = (0.0, 0.0)
@@ -103,6 +112,24 @@ NODE_GRID = 20.0
 #: considered "dropped on the wire" (the node editor draws links as curves, so the
 #: straight producer→consumer segment is only an approximation of the drawn link).
 WIRE_DROP_RADIUS = 56.0
+
+
+def semantic_detail_level(zoom: float) -> str:
+    """Semantic-zoom detail level for the node canvas at ``zoom``.
+
+    ``full``    >= 85%: title + description + tech badges + tensor shapes + actions.
+    ``compact`` >= 55%: title + tech badges + tensor shapes + actions (no description).
+    ``minimal`` <  55%: title + ports only (secondary params/descriptions hidden).
+    """
+    try:
+        value = float(zoom)
+    except (TypeError, ValueError):
+        value = 1.0
+    if value >= SEMANTIC_FULL_DETAIL_ZOOM:
+        return "full"
+    if value >= SEMANTIC_MINIMAL_DETAIL_ZOOM:
+        return "compact"
+    return "minimal"
 
 
 def _item_alive(tag) -> bool:
@@ -622,6 +649,7 @@ def clear_live_canvas() -> None:
     _LIVE_DRAWN_POS.clear()
     _LIVE_TAG_TO_NODE_ID.clear()
     _LIVE_PORT_TAGS.clear()
+    _LIVE_LINK_TAGS.clear()
     _LIVE_DIVE_TARGETS.clear()
     _LIVE_LAST_DRAGGED.clear()
     clear_logical_selection()
@@ -898,6 +926,7 @@ def render_node_canvas(
     _LIVE_NODE_TAGS.clear()
     _LIVE_TAG_TO_NODE_ID.clear()
     _LIVE_PORT_TAGS.clear()
+    _LIVE_LINK_TAGS.clear()
     _LIVE_DIVE_TARGETS.clear()
     _LIVE_EDITOR_ID = None
     _LIVE_GRAPH_KEY = graph_key
@@ -949,6 +978,11 @@ def render_node_canvas(
                 return
             lid = dpg.add_node_link(src_tag, dst_tag, parent=sender)
             link_to_edge_id[lid] = eid
+            _LIVE_LINK_TAGS[str(eid)] = lid
+            try:
+                dpg.bind_item_theme(lid, get_node_link_theme("main"))
+            except Exception:  # noqa: BLE001 - cosmetics must not break linking
+                pass
             if on_graph_change is not None:
                 on_graph_change()
 
@@ -980,6 +1014,15 @@ def render_node_canvas(
     # the left panel and fed the shrunken viewport back into the next camera command.
     _LIVE_CANVAS_SIZE = (view_w, view_h)
     _safe_configure(parent_tag, width=-1, height=-1)
+
+    # Semantic zoom: at low zoom the secondary descriptions / tech badges / tensor
+    # shapes / dive buttons progressively disappear so the flow stays readable.
+    detail_level = semantic_detail_level(viewport.zoom)
+    show_desc = detail_level == "full"
+    show_badges = detail_level != "minimal"
+    show_shapes = detail_level != "minimal"
+    show_actions = detail_level != "minimal"
+    edge_kinds = classify_edges(nodes, edges)
 
     def _screen(pos: tuple[float, float]) -> list[int]:
         sx, sy = placement.place(pos)
@@ -1025,7 +1068,7 @@ def render_node_canvas(
             _LIVE_DRAWN_PLACEMENT = _LIVE_PLACEMENT
             _LIVE_PORT_TAGS["__in__"] = in_tag
             for p in in_ports:
-                shp = "" if plain_mode else out_shape_by_port.get(f"in:{p}", "")
+                shp = "" if (plain_mode or not show_shapes) else out_shape_by_port.get(f"in:{p}", "")
                 p_disp = _plain_port(p, plain_mode)
                 txt = '示例: "天空是"' if (plain_mode and graph_key == "root") else (f"{p_disp}  {shp}" if shp else p_disp)
                 with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Output) as aid:
@@ -1088,7 +1131,7 @@ def render_node_canvas(
                     elif node.type in ("Attention", "MoE", "SwiGLU") and not graph_key.startswith("L3:"):
                         _LIVE_DIVE_TARGETS[node.id] = node.id
 
-                if plain_mode:
+                if plain_mode and show_desc:
                     desc = _PLAIN_DESCS.get(node.type, "")
                     if node.type == "Repeat":
                         desc = "共享同一组参数反复思考" if node.params.get("share_weights", False) else "双击可查看内部结构"
@@ -1123,9 +1166,10 @@ def render_node_canvas(
                         tech_badges.append(("MoD CAUSAL", (164, 181, 121, 255)))
                     else:
                         tech_badges.append((f"MoD {mod_mode.upper()} (LEAK)", (255, 100, 100, 255)))
-                for b_txt, b_col in tech_badges:
-                    with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Static):
-                        dpg.add_text(b_txt, color=b_col)
+                if show_badges:
+                    for b_txt, b_col in tech_badges:
+                        with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Static):
+                            dpg.add_text(b_txt, color=b_col)
 
                 for p in in_p:
                     with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Input) as aid:
@@ -1133,7 +1177,7 @@ def render_node_canvas(
                         attr_tags[f"{node.id}:{p}"] = aid
                         tag_to_port[aid] = f"{node.id}:{p}"
                 for p in out_p:
-                    shp = "" if plain_mode else out_shape_by_port.get(f"{node.id}:{p}", "")
+                    shp = "" if (plain_mode or not show_shapes) else out_shape_by_port.get(f"{node.id}:{p}", "")
                     p_disp = _plain_port(p, plain_mode)
                     txt = p_disp + (f"  {shp}" if shp else "")
                     with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Output) as aid:
@@ -1141,7 +1185,7 @@ def render_node_canvas(
                         attr_tags[f"{node.id}:{p}"] = aid
                         tag_to_port[aid] = f"{node.id}:{p}"
 
-                if on_jump_subgraph is not None and not graph_key.startswith("L3:"):
+                if on_jump_subgraph is not None and show_actions and not graph_key.startswith("L3:"):
                     if node.type in ("Attention", "MoE", "SwiGLU"):
                         with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Static):
                             btn_dive = dpg.add_button(
@@ -1208,6 +1252,12 @@ def render_node_canvas(
             if src_id is not None and dst_id is not None:
                 lid = dpg.add_node_link(src_id, dst_id, parent=editor_id)
                 link_to_edge_id[lid] = edge.id
+                _LIVE_LINK_TAGS[str(edge.id)] = lid
+                try:
+                    kind = edge_kinds.get(str(edge.id), "main")
+                    dpg.bind_item_theme(lid, get_node_link_theme(kind))
+                except Exception:  # noqa: BLE001 - link styling is cosmetic
+                    pass
 
     _LIVE_EDITOR_ID = editor_id
 
@@ -1449,7 +1499,10 @@ def capture_live_sizes() -> None:
 
 __all__ = [
     "NODE_GRID",
+    "SEMANTIC_FULL_DETAIL_ZOOM",
+    "SEMANTIC_MINIMAL_DETAIL_ZOOM",
     "WIRE_DROP_RADIUS",
+    "semantic_detail_level",
     "render_node_canvas",
     "sync_node_positions",
     "capture_live_sizes",

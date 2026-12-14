@@ -420,6 +420,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         "pending_scroll": None,
     }
     section_heights = dict(DEFAULT_SECTION_HEIGHTS)
+    #: Auto Layout V2 menu options (persist for the session; tags expose them to tests).
+    layout_options = {"fit_after": False, "selected_only": False}
 
     # RC2 node editing: per-studio clipboard + undo history for derived L3 previews.
     # A derived L3 graph is not persisted in the blueprint, so its edits cannot be
@@ -523,7 +525,24 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 dpg.add_menu_item(label=t("edit.duplicate_nodes"), callback=lambda: _duplicate_selection())
                 dpg.add_menu_item(label=t("edit.select_all"), callback=lambda: _select_all())
                 dpg.add_separator()
-                dpg.add_menu_item(label=t("edit.autolayout"), callback=lambda: _auto_layout())
+                dpg.add_menu_item(label=t("edit.autolayout"), callback=lambda: _auto_layout("horizontal"))
+                dpg.add_menu_item(label=t("edit.autolayout_vertical"), callback=lambda: _auto_layout("vertical"))
+                dpg.add_menu_item(label=t("edit.autolayout_semantic"), callback=lambda: _auto_layout("semantic"))
+                dpg.add_menu_item(label=t("edit.autolayout_compact"), callback=lambda: _auto_layout("compact"))
+                dpg.add_menu_item(
+                    label=t("edit.autolayout_fit"),
+                    tag="layout_fit_after",
+                    check=True,
+                    default_value=False,
+                    callback=lambda _s, value: layout_options.__setitem__("fit_after", bool(value)),
+                )
+                dpg.add_menu_item(
+                    label=t("edit.autolayout_selected"),
+                    tag="layout_selected_only",
+                    check=True,
+                    default_value=False,
+                    callback=lambda _s, value: layout_options.__setitem__("selected_only", bool(value)),
+                )
                 dpg.add_menu_item(label=t("edit.new_block"), callback=lambda: _new_block_subgraph())
                 dpg.add_menu_item(label=t("edit.copy_json"), callback=lambda: _copy_blueprint_json())
                 with dpg.menu(label=t("menu.add_node"), tag="add_node_menu"):
@@ -2699,7 +2718,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.add_key_press_handler(dpg.mvKey_S, callback=_guarded_key(lambda: _hotkey_save()))
         dpg.add_key_press_handler(dpg.mvKey_O, callback=_guarded_key(lambda: _hotkey_open()))
         dpg.add_key_press_handler(dpg.mvKey_S, callback=_guarded_key(lambda: _hotkey_save_as()))
-        dpg.add_key_press_handler(dpg.mvKey_L, callback=_guarded_key(lambda: _auto_layout()))
+        dpg.add_key_press_handler(
+            dpg.mvKey_L,
+            callback=_guarded_key(lambda: _auto_layout("vertical" if _shift_down() else "horizontal")),
+        )
+        dpg.add_key_press_handler(dpg.mvKey_G, callback=_guarded_key(lambda: _auto_layout("semantic")))
         dpg.add_key_press_handler(dpg.mvKey_Tab, callback=_guarded_key(lambda: _open_tab_search()))
         # Node clipboard (modifier-gated; a focused text field keeps the keys).
         dpg.add_key_press_handler(dpg.mvKey_C, callback=_guarded_key(lambda: _hotkey("copy")))
@@ -2928,13 +2951,23 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         state.last_log = f"已导出高清画布截图: {out_png}"
         dpg.set_value("log_text", state.last_log)
 
-    def _auto_layout() -> None:
+    def _auto_layout(mode: str = "horizontal") -> None:
+        """Auto Layout V2 entry point for menu items and the L / Shift+L / G keys."""
         if _file_dialog_open():
             return
         top_lvl = state.nav_stack[-1][0]
         if top_lvl in ("L1", "L3") or (top_lvl == "L0" and state.l0_edit_mode):
-            state.auto_layout_active_graph()
+            selected = None
+            if layout_options.get("selected_only"):
+                selected = get_selected_node_ids() or None
+            if selected is None:
+                state.auto_layout_active_graph(orientation=mode)
+            else:
+                state.auto_layout_active_graph(orientation=mode, selected_ids=selected)
             zoom_state["refresh_all"] = True
+            if layout_options.get("fit_after"):
+                # Fit All already frames only the canvas left of the Inspector panel.
+                _fit_all()
             dpg.set_value("log_text", state.last_log)
 
     def _copy_blueprint_json() -> None:
@@ -3849,6 +3882,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["preview_depth"] = _preview_depth  # type: ignore[assignment]
     tags["preview_identity"] = _preview_info  # type: ignore[assignment]
     tags["auto_layout"] = _auto_layout  # type: ignore[assignment]
+    tags["layout_options"] = layout_options  # type: ignore[assignment]
     tags["clear_logical_selection"] = clear_logical_selection  # type: ignore[assignment]
     return tags
 
