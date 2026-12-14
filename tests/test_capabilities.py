@@ -328,6 +328,9 @@ def _constructors() -> dict[tuple[str, str], object]:
         ("Attention", "mask_type"): lambda m, v: m["Attention"](
             dim=8, n_heads=2, n_kv_heads=1, mask_type=v
         ),
+        ("Attention", "mechanism"): lambda m, v: m["Attention"](
+            dim=8, n_heads=2, n_kv_heads=1, mechanism=v
+        ),
         ("Attention", "attn_mode"): lambda m, v: m["Attention"](
             dim=8, n_heads=2, n_kv_heads=1, attn_mode=v
         ),
@@ -335,6 +338,7 @@ def _constructors() -> dict[tuple[str, str], object]:
             dim=8, n_heads=2, n_kv_heads=1, rope_mode=v
         ),
         ("SDPA_Core", "mask_type"): lambda m, v: m["SDPA_Core"](mask_type=v),
+        ("SDPA_Core", "mechanism"): lambda m, v: m["SDPA_Core"](mechanism=v),
         ("SDPA_Core", "rope_mode"): lambda m, v: m["SDPA_Core"](rope_mode=v),
         ("Chunk", "method"): lambda m, v: m["Chunk"](method=v),
         ("Unchunk", "method"): lambda m, v: m["Unchunk"](method=v),

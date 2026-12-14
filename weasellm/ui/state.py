@@ -35,7 +35,7 @@ from weasellm.presets import (
     build_selectively_tied_preset,
     build_yoco_preset,
 )
-from weasellm.registry.capabilities import unsupported_params
+from weasellm.registry.capabilities import combination_errors, unsupported_params
 from weasellm.registry.nodes import NODE_REGISTRY, derive_model_semantics
 from weasellm.schema import (
     ArchBlueprint,
@@ -827,6 +827,16 @@ class AppState:
             return None
         gc = self.blueprint.global_config
         p = node.params
+        if str(p.get("mechanism", "sdpa")) == "linear" and str(p.get("attn_mode", "self")) == "cross":
+            return (
+                f"无法将 Attention {node.id} 转换为底层算子图：mechanism='linear' 只实现"
+                "因果前缀扫描（自注意力），交叉注意力没有共享的位置轴。"
+            )
+        if str(p.get("mechanism", "sdpa")) == "linear" and float(p.get("attn_softcap", 0.0) or 0.0) != 0.0:
+            return (
+                f"无法将 Attention {node.id} 转换为底层算子图：mechanism='linear' 不支持"
+                "attn_softcap（软截断是 softmax logits 的变换）。"
+            )
         heads = self._int_param(p.get("n_heads", "$n_heads"), gc.n_heads)
         kv_heads = self._int_param(p.get("n_kv_heads", "$n_kv_heads"), gc.n_kv_heads)
         if heads is None or kv_heads is None:
@@ -910,6 +920,7 @@ class AppState:
 
         sdpa_params: dict[str, ParamValue] = {
             "mask_type": p.get("mask_type", "causal"),
+            "mechanism": p.get("mechanism", "sdpa"),
             "window_size": p.get("window_size", 0),
             "scale": p.get("scale", 0.0),
             "dim": dim,
@@ -1413,7 +1424,13 @@ class AppState:
         """
         self.document_epoch += 1
         self.history.push(self.blueprint)
-        self.blueprint = ArchBlueprint.model_validate_json(path.read_text(encoding="utf-8"))
+        raw = ArchBlueprint.model_validate_json(path.read_text(encoding="utf-8"))
+        # Legacy operator parameters are migrated on load, with a visible message.  The
+        # in-memory project is upgraded (a later save persists the migration); the file
+        # on disk is never rewritten behind the user's back.
+        from weasellm.compiler.migration import migrate_legacy_blueprint
+
+        self.blueprint, migrations = migrate_legacy_blueprint(raw)
         self.project_path = path
         self.export_dir = project_package_dir(path)
         self.dirty = False
@@ -1423,7 +1440,11 @@ class AppState:
         self.l3_previews.clear()
         self.reset_view()
         self.recompute()
-        self.last_log = f"已打开工程: {path.name}"
+        self.last_log = f"已打开工程: {path.name}" + (
+            "\n迁移 / migrated:\n" + "\n".join(d.message for d in migrations)
+            if migrations
+            else ""
+        )
 
     def auto_layout_active_graph(self, orientation: str = "horizontal") -> None:
         """Sugiyama layered DAG auto-layout with barycenter crossing reduction."""
@@ -1651,6 +1672,10 @@ class AppState:
                         f"  - {node.type} `{node.id}`{where}: {parameter}={value!r} "
                         f"[{row.status.value}] Reason: {row.reason}"
                     )
+                for issue in combination_errors(
+                    node.type, node.params, node_id=node.id, subgraph_id=scope
+                ):
+                    problems.append(f"  - {issue.message}")
         if not problems:
             return None
         return (

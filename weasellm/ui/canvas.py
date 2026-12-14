@@ -1036,6 +1036,12 @@ def render_node_canvas(
                     h_val = blueprint.global_config.n_heads if raw_h == "$n_heads" else raw_h
                     kv_val = blueprint.global_config.n_kv_heads if raw_kv == "$n_kv_heads" else raw_kv
                     tech_badges.append((f"HEADS {h_val}/{kv_val}", tok["accent"]))
+                    if str(node.params.get("mechanism", "sdpa")) == "linear":
+                        tech_badges.append(("LINEAR ATTN", (248, 182, 116, 255)))
+                elif node.type == "SDPA_Core" and str(node.params.get("mechanism", "sdpa")) == "linear":
+                    # The L3 view shows the atomic core: make the linear mechanism visible
+                    # instead of rendering an indistinguishable "SDPA_Core" box.
+                    tech_badges.append(("LINEAR ATTN", (248, 182, 116, 255)))
                 if is_shared_weight and isinstance(wb, dict):
                     wb_mode = str(wb.get("mode", "unique"))
                     tech_badges.append((f"SHARED ({wb_mode})", (164, 181, 121, 255)))

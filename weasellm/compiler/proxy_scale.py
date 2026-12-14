@@ -63,10 +63,13 @@ MAX_BASELINE_LAYERS = 4096
 FLOPS_BASIS = (
     "ledger flops_per_token (shape_infer): 2x MACs for every matmul (Q/K/V/O, SwiGLU "
     "gate/up/down, LM head, and any auxiliary MTP head), 2xd_model per RMSNorm, plus the "
-    "quadratic attention term 4xd_model x max_seq_len per layer; the token-embedding "
-    "lookup contributes no FLOPs and tied weights are counted once. The Llama baseline "
-    "has no MTP head; structural compute differences are absorbed by the solved shape and "
-    "remain visible in match_error."
+    "attention term: 4xd_model x max_seq_len per layer for mechanism='sdpa' (quadratic "
+    "softmax), or 4xd_model x head_dim + 2x64xd_model per layer for mechanism='linear' "
+    "(chunked causal scan, C=64: read + write of the D x Dv state and the intra-chunk "
+    "triangle -- no S^2 term); the token-embedding lookup contributes no FLOPs and tied "
+    "weights are counted once. The Llama baseline has no MTP head and is always plain "
+    "softmax attention; structural compute differences are absorbed by the solved shape "
+    "and remain visible in match_error."
 )
 
 

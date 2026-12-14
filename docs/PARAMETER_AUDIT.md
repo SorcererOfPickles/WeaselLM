@@ -14,14 +14,14 @@ exported module's own `__init__`, and never offered by the editor.
 
 | Status | Rows | Meaning |
 |---|---|---|
-| `SUPPORTED` | 35 | implemented; changing the value provably changes the computation |
+| `SUPPORTED` | 39 | implemented; changing the value provably changes the computation |
 | `EXPERIMENTAL` | 3 | implemented and selectable, but the semantics/numerics may change |
-| `NOT_IMPLEMENTED` | 20 | no implementation; rejected by the compiler, the runtime and the GUI |
+| `NOT_IMPLEMENTED` | 22 | no implementation; rejected by the compiler, the runtime and the GUI |
 | `UNEXPOSED` | 2 | implemented and accepted, deliberately not offered by the GUI |
 | `INEFFECTIVE` | 3 | accepted but never read by codegen (documented, not silently ignored) |
-| **capability rows** | **63** | audited enum-like values |
+| **capability rows** | **69** | audited enum-like values |
 
-Closed value sets: **20** `(node type, parameter)` pairs across **13** node types; 43 explicitly enumerated values plus the `any other value` rows that close each set. `129` audit rows cover every parameter of the 25 registered node types.
+Closed value sets: **22** `(node type, parameter)` pairs across **13** node types; 47 explicitly enumerated values plus the `any other value` rows that close each set. `135` audit rows cover every parameter of the 25 registered node types.
 
 ## What each status does
 
@@ -60,6 +60,20 @@ shows that the model still binds and runs correctly.
 
 Codegen never reads `param_scope`: parameter sharing is controlled by
 `share_weights` / `inner_layers` / the `weight_binding` block.
+
+## Cross-parameter refusals
+
+Some combinations are not a single-value question.  They are refused with the
+parameter, the value, the supported value and the reason (never silently
+ignored):
+
+| Node type | When | Parameter | Must be | Why |
+|---|---|---|---|---|
+| `Attention` | `mechanism='linear'` | `mask_type` | `causal` | the chunked scan computes the causal prefix only (a sliding window or a bidirectional sum would be a different operator) |
+| `Attention` | `mechanism='linear'` | `attn_mode` | `self` | a causal prefix scan needs the query and key/value streams to share one position axis; cross attention has no such axis |
+| `Attention` | `mechanism='linear'` | `attn_softcap` | `0` | soft-capping is a softmax logit transform; linear attention has no logits |
+| `SDPA_Core` | `mechanism='linear'` | `mask_type` | `causal` | the chunked scan computes the causal prefix only (a sliding window or a bidirectional sum would be a different operator) |
+| `SDPA_Core` | `mechanism='linear'` | `attn_softcap` | `0` | soft-capping is a softmax logit transform; linear attention has no logits |
 
 ## Causality labelling
 
@@ -108,8 +122,11 @@ drift from the registry's own defaults.
 | `mask_type` | `causal` | `SUPPORTED` | 'causal' | Prefix-causal attention: token i attends to every j <= i (is_causal=True). |
 | `mask_type` | `sliding_window` | `SUPPORTED` | 'causal' | Causal banded attention: token i attends to i-window_size <= j <= i. With a positive window it uses the O(T*W) chunked kernel, never a materialized [T, T] mask. |
 | `mask_type` | `bidirectional` | `EXPERIMENTAL` | 'causal' | **NON-CAUSAL.** Full unmasked attention: every token attends to every other token (is_causal=False). **Caveat:** Non-causal: a token can see the future. Only meaningful for an encoder or a prefix module outside the autoregressive LM path; the compiler warns when it sits on an LM path, and the emitted module exposes is_causal=False. |
-| `mask_type` | `linear_attn` | `NOT_IMPLEMENTED` | 'causal' | No codegen implementation exists. Before RC2 this value fell through to a non-causal full attention (is_causal=False), i.e. the operator silently computed something else; the inspector used to offer it. |
+| `mask_type` | `linear_attn` | `NOT_IMPLEMENTED` | 'causal' | Deprecated alias, not a mask. The loader migrates it to mechanism='linear' + mask_type='causal' with a visible deprecation message; a bare value that reaches codegen is refused here instead of being reinterpreted. |
 | `mask_type` | `any other value` | `NOT_IMPLEMENTED` | 'causal' | Only the enumerated masks are implemented; an unknown mask_type used to fall through to full (non-causal) attention. |
+| `mechanism` | `sdpa` | `SUPPORTED` | 'sdpa' | Default: softmax attention through torch.nn.functional.scaled_product_attention (the O(T^2) kernel, causal or banded as mask_type says). |
+| `mechanism` | `linear` | `SUPPORTED` | 'sdpa' | Causal linear attention with the ELU+1 feature map, computed as a chunked scan (intra-chunk via a small C x C triangle, inter-chunk via a running D x D state); per-token cost is O(D*head_dim), never O(S*D), and no S x S tensor is built. **Caveat:** Only mask_type='causal' (and attn_mode='self', attn_softcap=0) is implemented. The scan accumulates in fp32; bf16/fp16 only affect the projection matmuls. Verified on CPU (fp32/bf16/fp16), RTX 4070 sm_89 and V100 sm_70; sm_75/sm_80/sm_90/MPS and sequences longer than the tested 4096 are unverified. |
+| `mechanism` | `any other value` | `NOT_IMPLEMENTED` | 'sdpa' | Only 'sdpa' and 'linear' exist; an unknown mechanism would otherwise fall through to whichever attention the else branch happens to implement. |
 | `n_heads` | `(numeric/boolean)` | `SUPPORTED` | `$n_heads` (= 16) | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `n_kv_heads` | `(numeric/boolean)` | `SUPPORTED` | `$n_kv_heads` (= 4) | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `rope_mode` | `self` | `SUPPORTED` | 'self' | Rotary position embedding is applied to Q and K with the configured rope_base. |
@@ -293,8 +310,11 @@ drift from the registry's own defaults.
 | `mask_type` | `causal` | `SUPPORTED` | 'causal' | Prefix-causal masked SDPA (is_causal=True). |
 | `mask_type` | `sliding_window` | `SUPPORTED` | 'causal' | Causal banded SDPA using the same O(T*W) chunked kernel as Attention. |
 | `mask_type` | `bidirectional` | `EXPERIMENTAL` | 'causal' | **NON-CAUSAL.** Full unmasked SDPA (is_causal=False). **Caveat:** Non-causal: only for encoder / prefix graphs. The compiler warns when the core is on an autoregressive LM path. |
-| `mask_type` | `linear_attn` | `NOT_IMPLEMENTED` | 'causal' | No codegen implementation; it used to fall through to non-causal full attention. |
+| `mask_type` | `linear_attn` | `NOT_IMPLEMENTED` | 'causal' | Deprecated alias, not a mask. The loader migrates it to mechanism='linear' + mask_type='causal' with a visible deprecation message; a bare value that reaches codegen is refused here instead of being reinterpreted. |
 | `mask_type` | `any other value` | `NOT_IMPLEMENTED` | 'causal' | Only the enumerated masks are implemented; an unknown value used to become non-causal full attention. |
+| `mechanism` | `sdpa` | `SUPPORTED` | 'sdpa' | Default: softmax attention through torch.nn.functional.scaled_dot_product_attention. |
+| `mechanism` | `linear` | `SUPPORTED` | 'sdpa' | Causal linear attention with the ELU+1 feature map, chunked scan, O(D*head_dim) per token; q/k/v must cover the same sequence length. **Caveat:** Only mask_type='causal' (and attn_softcap=0) is implemented; the scan accumulates in fp32. Verified on CPU (fp32/bf16/fp16), RTX 4070 sm_89 and V100 sm_70; sm_75/sm_80/sm_90/MPS and sequences longer than the tested 4096 are unverified. |
+| `mechanism` | `any other value` | `NOT_IMPLEMENTED` | 'sdpa' | Only 'sdpa' and 'linear' exist; an unknown mechanism would otherwise fall through to softmax attention silently. |
 | `scale` | `(numeric/boolean)` | `SUPPORTED` | 0.0 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `window_size` | `(numeric/boolean)` | `SUPPORTED` | 512 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `rope_mode` | `none` | `SUPPORTED` | (not a registry default) | Default: the L3 graph applies RoPE itself (e.g. an explicit RoPE node). |
@@ -347,7 +367,7 @@ by the node's own `validate_config` handler.
 |---|---|
 | `TokenEmbedding` | vocab_size/dim are numeric ($vars); positivity checked. |
 | `RMSNorm` | dim/eps are numeric; eps is forwarded to RMSNorm. |
-| `Attention` | No closed value set. |
+| `Attention` | dim/n_heads/n_kv_heads/window_size/rope_base/attn_softcap/lambda_init are numeric/boolean; mask_type/mechanism/attn_mode/rope_mode are closed sets above. |
 | `MLA` | All parameters are dimensions/ranks (kv_lora_rank, q_lora_rank, qk_nope_head_dim, qk_rope_head_dim, v_head_dim, rope_base); _mla_validate_config checks positivity. There is no MLA_Latent node type in this build: the latent path is MLA's absorbed KV cache, not a separate operator/parameter. |
 | `SwiGLU` | dim/mult/mod_capacity are numeric; routing_mode is a closed set above. |
 | `MoE` | Routing is data-dependent, not an enum: top_k/num_experts are numeric and _moe_validate_config enforces 0 < top_k <= num_experts; the router is the learned gate. tests/test_parameter_behaviour.py proves top_k changes the expert assignment. |
@@ -365,7 +385,7 @@ by the node's own `validate_config` handler.
 | `Norm` | type is a closed set above; dim is numeric. |
 | `RoPE` | n_heads/rope_base are numeric. |
 | `LearnableParam` | shape is numeric; init is a closed set above. |
-| `SDPA_Core` | scale/n_heads/n_kv_heads/window_size/qk_norm/attn_softcap/value_residual/lambda_init/dim/rope_base are numeric/boolean; mask_type and rope_mode are closed sets above. |
+| `SDPA_Core` | scale/n_heads/n_kv_heads/window_size/qk_norm/attn_softcap/value_residual/lambda_init/dim/rope_base are numeric/boolean; mask_type, mechanism and rope_mode are closed sets above. |
 | `Scan_Core` | mode is a closed set above; chunk_size/decay_min are not exposed. |
 | `TensorWrangle` | init_code/forward_code are arbitrary Python (escape hatch); inputs/outputs/output_shapes are structural. Nothing here is silently substituted: the code is emitted verbatim and any error surfaces at run time. |
 | `MTP` | num_extra_heads/weight are numeric; weight <= 0 disables the heads (documented, and the emitted module is not instantiated at all). |

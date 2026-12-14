@@ -17,6 +17,7 @@ from weasellm.schema import (
 )
 
 from weasellm.registry.capabilities import (
+    LINEAR_ATTN_CHUNK,
     NOT_IMPLEMENTED,
     validate_params as validate_capability_params,
 )
@@ -860,6 +861,19 @@ def _attention_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
     attn_params = (dim * dim + 2 * dim * kv_dim + dim * dim) + (
         2 * head_dim if bool(p.get("qk_norm", False)) else 0
     )
+    if str(p.get("mechanism", "sdpa")) == "linear":
+        # Linear attention: the per-token cost is O(D * head_dim), not O(S * D).
+        # Two D x Dv contractions per head (read the state, write the state) plus the
+        # intra-chunk C x C triangle; see LINEAR_ATTN_CHUNK / FLOPS_BASIS.
+        linear_term = 4 * dim * max(1, head_dim) + 2 * LINEAR_ATTN_CHUNK * dim
+        return int(
+            round(
+                (2 * attn_params + linear_term)
+                * ctx.flops_mult
+                * ctx.seq_scale
+                * ctx.active_scale
+            )
+        )
     return int(
         round(
             (2 * attn_params + 4 * dim * ctx.seq_len * ctx.seq_scale)
@@ -1364,6 +1378,12 @@ def _sdpa_core_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[in
 def _sdpa_core_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
     dim = int(p.get("dim", ctx.d_model))
     seq = max(1, int(ctx.seq_len * ctx.seq_scale))
+    if str(p.get("mechanism", "sdpa")) == "linear":
+        # Same estimator as Attention.mechanism='linear': O(D * head_dim) per token.
+        n_heads = max(1, int(p.get("n_heads", ctx.n_heads)))
+        head_dim = (dim // n_heads) if dim > 0 else max(1, ctx.d_model // n_heads)
+        per_token = 4 * dim * head_dim + 2 * LINEAR_ATTN_CHUNK * dim
+        return int(round(per_token * ctx.flops_mult * ctx.seq_scale * ctx.active_scale))
     # QK^T and AV are both [S, head_dim] x [head_dim, S] style contractions.
     return int(round(4 * dim * seq * ctx.flops_mult * ctx.seq_scale * ctx.active_scale))
 
@@ -1525,6 +1545,7 @@ _RAW_NODE_REGISTRY: dict[NodeType, NodeSpec] = {
             "attn_mode": "self",
             "rope_mode": "self",
             "mask_type": "causal",
+            "mechanism": "sdpa",
             "window_size": 512,
         },
         milestone="M0",
@@ -1791,7 +1812,12 @@ _RAW_NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         category="L3_Core",
         inputs=("q", "k", "v"),
         outputs=("out",),
-        default_params={"mask_type": "causal", "window_size": 512, "scale": 0.0},
+        default_params={
+            "mask_type": "causal",
+            "mechanism": "sdpa",
+            "window_size": 512,
+            "scale": 0.0,
+        },
         milestone="L3",
         infer_shape=_sdpa_core_infer_shape,
         count_params=_sdpa_core_count_params,

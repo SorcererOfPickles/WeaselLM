@@ -221,6 +221,33 @@ def _sdpa_rope_run(value: str) -> torch.Tensor:
         return module(q, k, v).flatten()
 
 
+def _attention_mechanism_run(value: str) -> torch.Tensor:
+    """Softmax attention and the ELU+1 linear scan are different operators."""
+    torch.manual_seed(0)
+    module = _NS["Attention"](
+        dim=8, n_heads=2, n_kv_heads=1, mask_type="causal", mechanism=value, rope_mode="none"
+    )
+    module.eval()
+    x = torch.randn(1, 5, 8)
+    with torch.no_grad():
+        out = module(x)
+    assert torch.isfinite(out).all()
+    return out.flatten()
+
+
+def _sdpa_mechanism_run(value: str) -> torch.Tensor:
+    torch.manual_seed(0)
+    module = _NS["SDPA_Core"](
+        mask_type="causal", mechanism=value, n_heads=2, dim=8, rope_mode="none"
+    )
+    module.eval()
+    q, k, v = (torch.randn(1, 2, 5, 4) for _ in range(3))
+    with torch.no_grad():
+        out = module(q, k, v)
+    assert torch.isfinite(out).all()
+    return out.flatten()
+
+
 def _chunk_method_run(value: str) -> torch.Tensor:
     """Permutation sensitivity inside a chunk: 0 for the mean pool, > 0 otherwise."""
     torch.manual_seed(0)
@@ -396,8 +423,12 @@ CASES: tuple[Case, ...] = (
     Case("Attention", "rope_mode", ("self", "none"), _attention_rope_run),
     Case("Attention", "attn_mode", ("self", "cross"), _attention_attn_mode_run,
          "sensitivity to the separate K/V input"),
+    Case("Attention", "mechanism", ("sdpa", "linear"), _attention_mechanism_run,
+         "softmax vs ELU+1 chunked linear scan"),
     Case("SDPA_Core", "mask_type", ("causal", "sliding_window", "bidirectional"), _sdpa_mask_run),
     Case("SDPA_Core", "rope_mode", ("none", "self"), _sdpa_rope_run),
+    Case("SDPA_Core", "mechanism", ("sdpa", "linear"), _sdpa_mechanism_run,
+         "softmax vs ELU+1 chunked linear scan"),
     Case("Chunk", "method", ("concat_proj", "mean_pool"), _chunk_method_run,
          "permutation sensitivity inside a chunk"),
     Case("Unchunk", "method", ("linear_split", "repeat"), _unchunk_method_run,

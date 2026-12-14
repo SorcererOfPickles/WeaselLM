@@ -13,6 +13,7 @@ from weasellm.compiler.codegen import (
     render_bench_script,
 )
 from weasellm.compiler.dag import analyze_dag
+from weasellm.compiler.migration import migrate_legacy_blueprint
 from weasellm.compiler.proxy_scale import (
     FLOPS_BASIS,
     build_proxy_blueprint,
@@ -39,8 +40,15 @@ TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = False) -> None:
     """Compile a blueprint and write full_model + wind_tunnel artifacts to out_dir."""
+    # Legacy operator parameters are migrated *on a copy* first and every rewrite is
+    # reported: an old project carrying the deprecated linear-mask alias keeps working,
+    # and the proxy (generated from the same blueprint) cannot disagree with the full
+    # model.
+    export_bp, migrations = migrate_legacy_blueprint(blueprint)
+    for diagnostic in migrations:
+        print(f"[weasellm] WARNING: {diagnostic.message}")
     # Full model
-    res_full = resolve_blueprint(blueprint, proxy=False)
+    res_full = resolve_blueprint(export_bp, proxy=False)
     dag_full = analyze_dag(res_full.blueprint)
     errors = [d for d in dag_full.diagnostics if d.level == "error"]
     from weasellm.compiler.weight_binding import resolve_weight_bindings
@@ -64,7 +72,7 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
     # exported fidelity report disagree with the GUI's (which uses the same
     # ratio-preserving derivation).  The user's project (.loom) is never mutated.
     (out_dir / "architecture.json").write_text(
-        normalize_proxy_scale(blueprint).model_dump_json(indent=2, by_alias=True),
+        normalize_proxy_scale(export_bp).model_dump_json(indent=2, by_alias=True),
         encoding="utf-8",
     )
 
@@ -74,7 +82,7 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
     (full_dir / "config.json").write_text(art_full.config_json, encoding="utf-8")
 
     # Proxy model + analytical baseline
-    proxy_bp = build_proxy_blueprint(blueprint)
+    proxy_bp = build_proxy_blueprint(export_bp)
     dag_proxy = analyze_dag(proxy_bp)
     inf_proxy = infer_shapes_and_ledger(proxy_bp, dag_proxy)
     art_proxy = generate_pytorch(proxy_bp, dag_proxy)

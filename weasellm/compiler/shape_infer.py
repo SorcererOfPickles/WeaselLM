@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from weasellm.compiler.dag import CompiledDAG
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.registry.capabilities import (
+    LINEAR_ATTN_CHUNK,
     non_causal_reasons,
     validate_params,
 )
@@ -651,6 +652,23 @@ def _infer_graph(
                     ledger.embed_head_params += eh_p
             if spec.estimate_flops is not None:
                 ledger.flops_per_token += spec.estimate_flops(eff_p, ctx)
+            if (
+                node.type in ("Attention", "SDPA_Core")
+                and str(eff_p.get("mechanism", "sdpa")) == "linear"
+            ):
+                # The linear mechanism drops the 4*dim*max_seq_len quadratic term; the
+                # number is a static estimate, and the basis is stated instead of being
+                # presented as exact.
+                ledger.mark(
+                    f"{subgraph_id or 'root'}.{nid}",
+                    "flops",
+                    StatValue.estimated(
+                        ledger.flops_per_token - flops_before,
+                        "linear attention: per-token O(dim*head_dim) chunked scan "
+                        f"(C={LINEAR_ATTN_CHUNK}); the 4*dim*max_seq_len quadratic "
+                        "term is not counted",
+                    ),
+                )
             if node.type == "Attention":
                 dim_a = int(eff_p.get("dim", blueprint.global_config.d_model))
                 n_heads_a = max(1, int(eff_p.get("n_heads", blueprint.global_config.n_heads)))

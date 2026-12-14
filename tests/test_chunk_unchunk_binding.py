@@ -752,7 +752,6 @@ def _attention_blueprint(param: str, value: str) -> ArchBlueprint:
 @pytest.mark.parametrize(
     ("param", "value", "needle"),
     [
-        ("mask_type", "linear_attn", "mask_type='linear_attn'"),
         ("mask_type", "softmax", "mask_type='softmax'"),
         ("attn_mode", "bidirectional", "attn_mode='bidirectional'"),
         ("rope_mode", "yarn", "rope_mode='yarn'"),
@@ -765,6 +764,33 @@ def test_attention_rejects_unimplemented_enum_values(param: str, value: str, nee
     errors = [d.message for d in inferred.diagnostics if d.level == "error"]
     assert any(needle in message for message in errors), errors
     assert any("supported values" in message for message in errors), errors
+
+
+def test_legacy_linear_attn_mask_is_migrated_with_a_visible_message() -> None:
+    """The legacy mask alias is migrated, never reinterpreted silently."""
+    from weasellm.compiler.migration import migrate_legacy_blueprint
+
+    blueprint = _attention_blueprint("mask_type", "linear_attn")
+    migrated, diagnostics = migrate_legacy_blueprint(blueprint)
+    attention = next(n for n in migrated.subgraphs["block"].nodes if n.type == "Attention")
+    assert attention.params["mechanism"] == "linear"
+    assert attention.params["mask_type"] == "causal"
+    # The caller's blueprint is untouched: the migration happens on a copy.
+    raw_attention = next(n for n in blueprint.subgraphs["block"].nodes if n.type == "Attention")
+    assert raw_attention.params["mask_type"] == "linear_attn"
+    assert any(
+        d.level == "warn" and "linear_attn" in d.message and "migrated" in d.message
+        for d in diagnostics
+    ), [d.message for d in diagnostics]
+    assert any("mechanism='linear'" in d.message for d in diagnostics)
+
+    dag = analyze_dag(migrated)
+    resolved = resolve_blueprint(migrated, proxy=False).blueprint
+    inferred = infer_shapes_and_ledger(resolved, analyze_dag(resolved))
+    assert [d.message for d in inferred.diagnostics if d.level == "error"] == []
+    # The raw alias still reaches codegen as an error when it bypasses the loader.
+    with pytest.raises(ValueError, match="mask_type='linear_attn'"):
+        generate_pytorch(blueprint, dag)
 
 
 def test_attention_accepts_only_implemented_enum_values() -> None:

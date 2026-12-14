@@ -628,6 +628,17 @@ _MASK_TYPE_TO_ZH = {
 }
 _MASK_TYPE_FROM_ZH = {v: k for k, v in _MASK_TYPE_TO_ZH.items()}
 
+_MECHANISM_TO_ZH = {
+    "sdpa": "标准 Softmax",
+    "linear": "线性注意力（ELU+1 分块扫描）",
+}
+_MECHANISM_FROM_ZH = {v: k for k, v in _MECHANISM_TO_ZH.items()}
+
+
+def _mechanism_choices() -> list[str]:
+    """Attention mechanisms the editor may offer (capability registry decides)."""
+    return list(selectable_values("Attention", "mechanism")) or ["sdpa"]
+
 
 def _mask_type_choices() -> list[str]:
     """Mask values the editor may offer: the capability registry decides, not this file.
@@ -2180,6 +2191,7 @@ def render_module_internals(
 
     if node.type == "Attention":
         mask_type = str(node.params.get("mask_type", "causal"))
+        mechanism = str(node.params.get("mechanism", "sdpa"))
         raw_rope = str(node.params.get("rope_mode", "self"))
         rope_display = "standard" if raw_rope in ("self", "standard") else "none"
         qk_norm = bool(node.params.get("qk_norm", False))
@@ -2222,6 +2234,8 @@ def render_module_internals(
 
                 mask_lbl = _MASK_TYPE_TO_ZH.get(mask_type, mask_type) if plain else mask_type
                 rope_lbl = _ROPE_MODE_TO_ZH.get(rope_display, rope_display) if plain else rope_display
+                mechanism_lbl = _MECHANISM_TO_ZH.get(mechanism, mechanism) if plain else mechanism
+                core_lbl = f"{mechanism_lbl} / {mask_lbl}" if mechanism != "sdpa" else mask_lbl
                 if is_amber:
                     cards = [
                         ("[01]\n" + ("输入" if plain else "输入 x"), (24, 27, 17, 255), border_subtle, 72),
@@ -2238,7 +2252,7 @@ def render_module_internals(
                             success_color if rope_display != "none" else border_subtle,
                             110,
                         ),
-                        (f"[05] 核心注意力\n({mask_lbl})" if plain else f"[05] SDPA\n({mask_type})", (46, 38, 20, 255), accent_color, 132),
+                        (f"[05] 核心注意力\n({core_lbl})" if plain else f"[05] SDPA\n({mechanism}:{mask_type})", (46, 38, 20, 255), accent_color, 132),
                         ("[06]\n" + ("输出投影" if plain else "Output 投影"), (32, 34, 20, 255), border_subtle, 98),
                         ("[07]\n输出", (46, 38, 20, 255), accent_color, 66),
                     ]
@@ -2258,7 +2272,7 @@ def render_module_internals(
                             (174, 214, 158, 255) if rope_display != "none" else (112, 122, 140, 160),
                             110,
                         ),
-                        (f"核心注意力\n({mask_lbl})" if plain else f"SDPA 核心块\n({mask_type})", (212, 126, 56, 240), (248, 182, 116, 255), 132),
+                        (f"核心注意力\n({core_lbl})" if plain else f"SDPA 核心块\n({mechanism}:{mask_type})", (212, 126, 56, 240), (248, 182, 116, 255), 132),
                         ("输出投影" if plain else "Output 投影", (66, 134, 202, 230), (132, 192, 248, 255), 98),
                         ("输出", (212, 126, 56, 230), (248, 182, 116, 255), 66),
                     ]
@@ -2329,6 +2343,38 @@ def render_module_internals(
             state.recompute()
             on_change()
 
+        def _set_mechanism(val: str) -> None:
+            state.history.push(state.blueprint)
+            node.params["mechanism"] = str(val)
+            if str(val) == "linear":
+                # The linear scan implements the causal prefix only; normalise the other
+                # parameters instead of letting the GUI build a combination the compiler
+                # and the exported runtime would refuse.
+                node.params["mask_type"] = "causal"
+                node.params["attn_softcap"] = 0.0
+                if str(node.params.get("attn_mode", "self")) != "self":
+                    node.params["attn_mode"] = "self"
+            state.recompute()
+            on_change()
+
+        _mech_choices = [m for m in _mechanism_choices() if m in _MECHANISM_TO_ZH]
+        if plain:
+            dpg.add_combo(
+                label="注意力机制",
+                items=[_MECHANISM_TO_ZH[m] for m in _mech_choices],
+                default_value=_MECHANISM_TO_ZH.get(mechanism, _MECHANISM_TO_ZH["sdpa"]),
+                parent=parent_tag,
+                callback=lambda s, a: _set_mechanism(_MECHANISM_FROM_ZH.get(a, "sdpa")),
+            )
+        else:
+            dpg.add_combo(
+                label="注意力机制 (mechanism)",
+                items=_mech_choices,
+                default_value=mechanism if mechanism in _mech_choices else "sdpa",
+                parent=parent_tag,
+                callback=lambda s, a: _set_mechanism(str(a)),
+            )
+
         if plain:
             _mask_choices = _mask_type_choices()
             dpg.add_combo(
@@ -2338,16 +2384,24 @@ def render_module_internals(
                 parent=parent_tag,
                 callback=lambda s, a: _set_p("attn_mode", _ATTN_MODE_FROM_ZH.get(a, "self")),
             )
-            _mask_combo = dpg.add_combo(
-                label="注意力模式",
-                items=[_MASK_TYPE_TO_ZH[v] for v in _mask_choices],
-                default_value=_MASK_TYPE_TO_ZH.get(mask_type, "全局因果"),
-                parent=parent_tag,
-                callback=lambda s, a: _set_p("mask_type", _MASK_TYPE_FROM_ZH.get(a, "causal")),
-            )
-            if _mask_type_hidden_note():
-                with dpg.tooltip(_mask_combo):
-                    dpg.add_text(_mask_type_hidden_note(), wrap=460)
+            if mechanism == "linear":
+                dpg.add_text(
+                    "注意力模式 (mask_type): causal — 线性机制只实现因果前缀扫描",
+                    parent=parent_tag,
+                    color=(210, 150, 120),
+                    wrap=460,
+                )
+            else:
+                _mask_combo = dpg.add_combo(
+                    label="注意力模式",
+                    items=[_MASK_TYPE_TO_ZH[v] for v in _mask_choices],
+                    default_value=_MASK_TYPE_TO_ZH.get(mask_type, "全局因果"),
+                    parent=parent_tag,
+                    callback=lambda s, a: _set_p("mask_type", _MASK_TYPE_FROM_ZH.get(a, "causal")),
+                )
+                if _mask_type_hidden_note():
+                    with dpg.tooltip(_mask_combo):
+                        dpg.add_text(_mask_type_hidden_note(), wrap=460)
             dpg.add_combo(
                 label="位置编码",
                 items=list(_ROPE_MODE_TO_ZH.values()),
@@ -2386,16 +2440,24 @@ def render_module_internals(
                 parent=parent_tag,
                 callback=lambda s, a: _set_p("attn_mode", a),
             )
-            _mask_combo = dpg.add_combo(
-                label="注意力模式 (mask_type)",
-                items=_mask_type_choices(),
-                default_value=mask_type,
-                parent=parent_tag,
-                callback=lambda s, a: _set_p("mask_type", a),
-            )
-            if _mask_type_hidden_note():
-                with dpg.tooltip(_mask_combo):
-                    dpg.add_text(_mask_type_hidden_note(), wrap=460)
+            if mechanism == "linear":
+                dpg.add_text(
+                    "注意力模式 (mask_type): causal — 线性机制只实现因果前缀扫描",
+                    parent=parent_tag,
+                    color=(210, 150, 120),
+                    wrap=460,
+                )
+            else:
+                _mask_combo = dpg.add_combo(
+                    label="注意力模式 (mask_type)",
+                    items=_mask_type_choices(),
+                    default_value=mask_type,
+                    parent=parent_tag,
+                    callback=lambda s, a: _set_p("mask_type", a),
+                )
+                if _mask_type_hidden_note():
+                    with dpg.tooltip(_mask_combo):
+                        dpg.add_text(_mask_type_hidden_note(), wrap=460)
             dpg.add_combo(
                 label="RoPE 位置编码 (rope_mode)",
                 items=["standard", "none"],

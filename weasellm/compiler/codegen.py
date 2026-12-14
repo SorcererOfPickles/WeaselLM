@@ -12,6 +12,7 @@ from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_b
 from weasellm.hardware import resolve_profile
 from weasellm.registry.capabilities import (
     accepted_values,
+    combination_errors,
     non_causal_reasons,
     render_message,
     render_runtime_guards,
@@ -127,6 +128,84 @@ def _sliding_window_causal_sdpa(
     return out0[:, :, :seq_len, :]
 
 
+#: Chunk size of the causal linear-attention scan.  Must equal
+#: ``weasellm.registry.capabilities.LINEAR_ATTN_CHUNK`` (asserted by tests) so the
+#: FLOPs estimator and the emitted kernel describe the same block size.
+_LINEAR_ATTN_CHUNK = 64
+
+
+def _linear_attention_chunk_size(seq_len: int, chunk_size: int = _LINEAR_ATTN_CHUNK) -> int:
+    """Effective scan block size.
+
+    A single block covering the whole sequence would allocate an ``S x S`` intra-chunk
+    score matrix.  The scan therefore splits a sequence that is not longer than the
+    requested block into at least two blocks, which keeps every score matrix strictly
+    smaller than ``S x S`` for every ``S > 1``.
+    """
+    seq_len = max(1, int(seq_len))
+    chunk = max(1, int(chunk_size))
+    if seq_len <= chunk and seq_len > 1:
+        return max(1, seq_len // 2)
+    return chunk
+
+
+def _causal_linear_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    chunk_size: int = _LINEAR_ATTN_CHUNK,
+) -> torch.Tensor:
+    """Causal linear attention with the ELU+1 feature map, as a chunked scan.
+
+    ``q``/``k``/``v`` are ``[B, H, S, D]`` with the GQA K/V heads already expanded, and
+    ``k``/``v`` must cover the same length as ``q``.  For token ``i``::
+
+        phi(x)  = elu(x) + 1
+        num_i   = phi(q_i) @ sum_{j <= i} phi(k_j) outer v_j
+        den_i   = phi(q_i) .  sum_{j <= i} phi(k_j)
+        out_i   = num_i / (den_i + 1e-6)
+
+    The prefix sums are *not* materialised (that would be ``S x D x Dv``).  The sequence
+    is processed in blocks of ``C``:
+
+    * **intra-chunk**: one ``C x C`` causal triangle (``torch.tril``) — never ``S x S``;
+    * **inter-chunk**: a running ``D x Dv`` state (and a ``D``-vector normaliser) carried
+      from block to block, i.e. O(D^2) memory instead of O(S * D^2).
+
+    The scan accumulates in fp32: the normaliser is a sum of ``phi(k) >= 0`` over the
+    whole prefix, which overflows fp16 (ceiling 65,504).  fp32/bf16/fp16 inputs
+    therefore only change the projection matmuls, not the state precision; the result is
+    cast back to the input dtype.  Every operation is differentiable.
+    """
+    out_dtype = q.dtype
+    qf, kf, vf = q.float(), k.float(), v.float()
+    bsz, n_heads, seq_len, head_dim = qf.shape
+    value_dim = vf.shape[-1]
+    phi_q = F.elu(qf) + 1.0
+    phi_k = F.elu(kf) + 1.0
+    state = qf.new_zeros(bsz, n_heads, head_dim, value_dim)
+    z = qf.new_zeros(bsz, n_heads, head_dim)
+    out = qf.new_empty(bsz, n_heads, seq_len, value_dim)
+    chunk = _linear_attention_chunk_size(seq_len, chunk_size)
+    for start in range(0, seq_len, chunk):
+        end = min(start + chunk, seq_len)
+        q_c = phi_q[:, :, start:end]
+        k_c = phi_k[:, :, start:end]
+        v_c = vf[:, :, start:end]
+        # Inter-chunk: every key of an earlier block, through the running state.
+        inter = torch.matmul(q_c, state)
+        inter_den = (q_c * z.unsqueeze(-2)).sum(dim=-1)
+        # Intra-chunk: only the causal triangle of this C x C block.
+        scores = torch.tril(torch.matmul(q_c, k_c.transpose(-1, -2)))
+        intra = torch.matmul(scores, v_c)
+        intra_den = scores.sum(dim=-1)
+        denom = (inter_den + intra_den).unsqueeze(-1) + 1e-6
+        out[:, :, start:end] = (inter + intra) / denom
+        state = state + torch.matmul(k_c.transpose(-1, -2), v_c)
+        z = z + k_c.sum(dim=-2)
+    return out.to(out_dtype)
+
+
 class RotaryEmbedding(nn.Module):
     def __init__(self, head_dim: int, max_seq_len: int = 4096, base: float = 10000.0) -> None:
         super().__init__()
@@ -166,6 +245,7 @@ class Attention(nn.Module):
         max_seq_len: int = 4096,
         rope_mode: str = "self",
         mask_type: str = "causal",
+        mechanism: str = "sdpa",
         value_residual: bool = False,
         lambda_init: float = 1.0,
         attn_softcap: float = 0.0,
@@ -180,8 +260,27 @@ class Attention(nn.Module):
         # instead of running "some other attention".  The allowed sets are generated
         # from weasellm.registry.capabilities (see the module header).
         _require_supported("Attention", "mask_type", mask_type, _ALLOWED_ATTENTION_MASK_TYPE, _REASONS_ATTENTION_MASK_TYPE)
+        _require_supported("Attention", "mechanism", mechanism, _ALLOWED_ATTENTION_MECHANISM, _REASONS_ATTENTION_MECHANISM)
         _require_supported("Attention", "attn_mode", attn_mode, _ALLOWED_ATTENTION_ATTN_MODE, _REASONS_ATTENTION_ATTN_MODE)
         _require_supported("Attention", "rope_mode", rope_mode, _ALLOWED_ATTENTION_ROPE_MODE, _REASONS_ATTENTION_ROPE_MODE)
+        if mechanism == "linear":
+            # The linear scan implements the causal prefix only; refuse the rest here,
+            # in the exported module itself, instead of silently ignoring the setting.
+            if mask_type != "causal":
+                raise ValueError(
+                    f"Attention.mechanism='linear' does not implement mask_type={mask_type!r}; "
+                    "the only supported mask for the linear mechanism is 'causal'."
+                )
+            if attn_mode != "self":
+                raise ValueError(
+                    f"Attention.mechanism='linear' does not implement attn_mode={attn_mode!r}; "
+                    "cross attention has no shared position axis for a causal prefix scan."
+                )
+            if float(attn_softcap or 0.0) != 0.0:
+                raise ValueError(
+                    f"Attention.mechanism='linear' does not implement attn_softcap="
+                    f"{attn_softcap!r}; soft-capping is a softmax logit transform."
+                )
         self.dim = dim
         self.n_heads = n_heads
         self.n_kv_heads = n_kv_heads
@@ -189,6 +288,7 @@ class Attention(nn.Module):
         self.n_rep = n_heads // n_kv_heads
         self.rope_mode = rope_mode
         self.mask_type = mask_type
+        self.mechanism = mechanism
         self.attn_mode = attn_mode
         #: False only for the intentionally non-causal 'bidirectional' mask.  Exposed so
         #: a caller/trainer can assert that it is training a causal LM.
@@ -241,7 +341,20 @@ class Attention(nn.Module):
             q = ((qf * cos[:, :, :seq_len, :]) + (_rotate_half(qf) * sin[:, :, :seq_len, :])).to(x.dtype)
             k = ((kf * cos[:, :, :kv_len, :]) + (_rotate_half(kf) * sin[:, :, :kv_len, :])).to(x.dtype)
 
-        if self.attn_softcap > 0:
+        if self.mechanism == "linear":
+            # Causal linear attention (ELU+1 feature map, chunked scan).  K/V must cover
+            # the same position axis as Q: a causal prefix scan has no cross-attention
+            # variant (refused in __init__, re-checked here for a direct forward call).
+            if kv_len != seq_len:
+                raise ValueError(
+                    f"Attention.mechanism='linear' needs kv_len == seq_len, got "
+                    f"{kv_len} != {seq_len}."
+                )
+            if self.n_rep > 1:
+                k = k.repeat_interleave(self.n_rep, dim=1)
+                v = v.repeat_interleave(self.n_rep, dim=1)
+            out = _causal_linear_attention(q, k, v)
+        elif self.attn_softcap > 0:
             # Gemma-2 style logit soft-capping: tanh(score/cap)*cap keeps logits bounded.
             if self.n_rep > 1:
                 k = k.repeat_interleave(self.n_rep, dim=1)
@@ -724,6 +837,7 @@ class SDPA_Core(nn.Module):
     def __init__(
         self,
         mask_type: str = "causal",
+        mechanism: str = "sdpa",
         scale: float = 0.0,
         n_heads: int = 1,
         n_kv_heads: int | None = None,
@@ -739,8 +853,21 @@ class SDPA_Core(nn.Module):
     ) -> None:
         super().__init__()
         _require_supported("SDPA_Core", "mask_type", mask_type, _ALLOWED_SDPA_MASK_TYPE, _REASONS_SDPA_MASK_TYPE)
+        _require_supported("SDPA_Core", "mechanism", mechanism, _ALLOWED_SDPA_MECHANISM, _REASONS_SDPA_MECHANISM)
         _require_supported("SDPA_Core", "rope_mode", rope_mode, _ALLOWED_SDPA_ROPE_MODE, _REASONS_SDPA_ROPE_MODE)
+        if mechanism == "linear":
+            if mask_type != "causal":
+                raise ValueError(
+                    f"SDPA_Core.mechanism='linear' does not implement mask_type={mask_type!r}; "
+                    "the only supported mask for the linear mechanism is 'causal'."
+                )
+            if float(attn_softcap or 0.0) != 0.0:
+                raise ValueError(
+                    f"SDPA_Core.mechanism='linear' does not implement attn_softcap="
+                    f"{attn_softcap!r}; soft-capping is a softmax logit transform."
+                )
         self.mask_type = mask_type
+        self.mechanism = mechanism
         self.is_causal = mask_type != "bidirectional"
         self.scale = scale if scale is not None and scale > 0 else None
         self.n_heads = max(1, int(n_heads))
@@ -815,7 +942,19 @@ class SDPA_Core(nn.Module):
             q_h = ((qf * cos[:, :, :seq_len, :]) + (_rotate_half(qf) * sin[:, :, :seq_len, :])).to(q_h.dtype)
             k_h = ((kf * cos[:, :, :kv_len, :]) + (_rotate_half(kf) * sin[:, :, :kv_len, :])).to(k_h.dtype)
 
-        if self.attn_softcap > 0:
+        if self.mechanism == "linear":
+            # Same kernel as Attention.mechanism='linear' (one implementation): the
+            # causal prefix needs Q and K/V on the same position axis.
+            if kv_len != seq_len:
+                raise ValueError(
+                    f"SDPA_Core.mechanism='linear' needs kv_len == seq_len, got "
+                    f"{kv_len} != {seq_len}."
+                )
+            if n_rep > 1:
+                k_h = k_h.repeat_interleave(n_rep, dim=1)
+                v_h = v_h.repeat_interleave(n_rep, dim=1)
+            out = _causal_linear_attention(q_h, k_h, v_h)
+        elif self.attn_softcap > 0:
             # Gemma-2 style logit soft-capping: tanh(score/cap)*cap keeps logits bounded.
             if n_rep > 1:
                 k_h = k_h.repeat_interleave(n_rep, dim=1)
@@ -1069,6 +1208,7 @@ def _emit_module_init(
     if node.type == "Attention":
         prof = resolve_profile(blueprint.global_config.target_profile)
         mask_type = str(p.get("mask_type", "causal"))
+        mechanism = str(p.get("mechanism", "sdpa"))
         # A deliberately non-causal module is labelled in the generated source, so a
         # reviewer of model.py sees it without consulting the blueprint.
         causal_note = _non_causal_note("Attention", p)
@@ -1076,6 +1216,7 @@ def _emit_module_init(
             f"self.{nid} = Attention(dim={int(p['dim'])}, n_heads={int(p['n_heads'])}, "
             f"n_kv_heads={int(p['n_kv_heads'])}, max_seq_len={max_seq}, "
             f"rope_mode={p.get('rope_mode', 'self')!r}, mask_type={mask_type!r}, "
+            f"mechanism={mechanism!r}, "
             f"attn_mode={str(p.get('attn_mode', 'self'))!r}, "
             f"value_residual={bool(p.get('value_residual', False))}, "
             f"lambda_init={float(p.get('lambda_init', 1.0))}, "
@@ -1183,9 +1324,10 @@ def _emit_module_init(
         dim = int(p.get("dim", 0) or 0)
         rope_base = float(p.get("rope_base", 10000.0))
         mask_type = str(p.get("mask_type", "causal"))
+        mechanism = str(p.get("mechanism", "sdpa"))
         causal_note = _non_causal_note("SDPA_Core", p)
         return (
-            f"self.{nid} = SDPA_Core(mask_type={mask_type!r}, "
+            f"self.{nid} = SDPA_Core(mask_type={mask_type!r}, mechanism={mechanism!r}, "
             f"scale={float(p.get('scale', 0.0))}, n_heads={n_heads}, n_kv_heads={n_kv_heads}, "
             f"rope_mode={rope_mode!r}, max_seq_len={max_seq}, window_size={window_size}, "
             f"qk_norm={qk_norm}, attn_softcap={attn_softcap}, value_residual={value_residual}, "
@@ -2128,6 +2270,10 @@ def assert_exportable(blueprint: ArchBlueprint) -> None:
                         label=label,
                     )
                 )
+            for issue in combination_errors(
+                node.type, node.params, node_id=node.id, subgraph_id=subgraph_id
+            ):
+                problems.append(issue.message)
     if problems:
         raise ValueError(
             "Cannot export an operator configuration the generated code does not "

@@ -35,6 +35,15 @@ Status meanings
 
 ``ANY_OTHER`` stands for "any value not explicitly listed for this parameter"; it is how
 an open-ended parameter (a free-text string) is closed into a total function.
+
+Two things are not a single-value question and are therefore checked separately:
+
+* **cross-parameter combinations** (:func:`combination_errors`), e.g. the linear
+  attention mechanism only implements the causal mask; a ``mechanism='linear'`` +
+  ``mask_type='sliding_window'`` node is refused instead of silently running causal
+  linear attention as if the window had been honoured;
+* the **legacy alias** ``mask_type='linear_attn'``, which is migrated on load with a
+  visible message rather than reinterpreted (:data:`LEGACY_LINEAR_MASK`).
 """
 
 from __future__ import annotations
@@ -45,6 +54,18 @@ from typing import Any, Iterable, Mapping
 
 #: Sentinel matching any value that is not explicitly listed for a parameter.
 ANY_OTHER = "<other>"
+
+#: The legacy ``Attention.mask_type`` value that used to mean "some linear attention".
+#: It is **not** a mask any more: the loader migrates it to
+#: ``mechanism='linear'`` + ``mask_type='causal'`` with a visible deprecation message,
+#: and the exported runtime refuses it with the replacement in the text.  Kept in this
+#: module so the literal lives in exactly one place.
+LEGACY_LINEAR_MASK = "linear_attn"
+
+#: Default chunk size ``C`` of the generated linear-attention scan (the emitted
+#: ``_LINEAR_ATTN_CHUNK``).  Kept here so the FLOPs estimator and the codegen state the
+#: same block size; a test asserts the two cannot drift.
+LINEAR_ATTN_CHUNK = 64
 
 
 class CapabilityStatus(str, Enum):
@@ -189,11 +210,11 @@ _TABLE: tuple[Capability, ...] = (
     _row(
         "Attention",
         "mask_type",
-        "linear_attn",
+        LEGACY_LINEAR_MASK,
         NOT_IMPLEMENTED,
-        "No codegen implementation exists. Before RC2 this value fell through to a "
-        "non-causal full attention (is_causal=False), i.e. the operator silently computed "
-        "something else; the inspector used to offer it.",
+        "Deprecated alias, not a mask. The loader migrates it to mechanism='linear' + "
+        "mask_type='causal' with a visible deprecation message; a bare value that reaches "
+        "codegen is refused here instead of being reinterpreted.",
     ),
     _row(
         "Attention",
@@ -202,6 +223,37 @@ _TABLE: tuple[Capability, ...] = (
         NOT_IMPLEMENTED,
         "Only the enumerated masks are implemented; an unknown mask_type used to fall "
         "through to full (non-causal) attention.",
+    ),
+    _row(
+        "Attention",
+        "mechanism",
+        "sdpa",
+        SUPPORTED,
+        "Default: softmax attention through torch.nn.functional.scaled_product_attention "
+        "(the O(T^2) kernel, causal or banded as mask_type says).",
+    ),
+    _row(
+        "Attention",
+        "mechanism",
+        "linear",
+        SUPPORTED,
+        "Causal linear attention with the ELU+1 feature map, computed as a chunked scan "
+        "(intra-chunk via a small C x C triangle, inter-chunk via a running D x D state); "
+        "per-token cost is O(D*head_dim), never O(S*D), and no S x S tensor is built.",
+        caveat=(
+            "Only mask_type='causal' (and attn_mode='self', attn_softcap=0) is implemented. "
+            "The scan accumulates in fp32; bf16/fp16 only affect the projection matmuls. "
+            "Verified on CPU (fp32/bf16/fp16), RTX 4070 sm_89 and V100 sm_70; sm_75/sm_80/"
+            "sm_90/MPS and sequences longer than the tested 4096 are unverified."
+        ),
+    ),
+    _row(
+        "Attention",
+        "mechanism",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'sdpa' and 'linear' exist; an unknown mechanism would otherwise fall through "
+        "to whichever attention the else branch happens to implement.",
     ),
     _row(
         "Attention",
@@ -277,9 +329,11 @@ _TABLE: tuple[Capability, ...] = (
     _row(
         "SDPA_Core",
         "mask_type",
-        "linear_attn",
+        LEGACY_LINEAR_MASK,
         NOT_IMPLEMENTED,
-        "No codegen implementation; it used to fall through to non-causal full attention.",
+        "Deprecated alias, not a mask. The loader migrates it to mechanism='linear' + "
+        "mask_type='causal' with a visible deprecation message; a bare value that reaches "
+        "codegen is refused here instead of being reinterpreted.",
     ),
     _row(
         "SDPA_Core",
@@ -288,6 +342,35 @@ _TABLE: tuple[Capability, ...] = (
         NOT_IMPLEMENTED,
         "Only the enumerated masks are implemented; an unknown value used to become "
         "non-causal full attention.",
+    ),
+    _row(
+        "SDPA_Core",
+        "mechanism",
+        "sdpa",
+        SUPPORTED,
+        "Default: softmax attention through torch.nn.functional.scaled_dot_product_attention.",
+    ),
+    _row(
+        "SDPA_Core",
+        "mechanism",
+        "linear",
+        SUPPORTED,
+        "Causal linear attention with the ELU+1 feature map, chunked scan, O(D*head_dim) "
+        "per token; q/k/v must cover the same sequence length.",
+        caveat=(
+            "Only mask_type='causal' (and attn_softcap=0) is implemented; the scan "
+            "accumulates in fp32. Verified on CPU (fp32/bf16/fp16), RTX 4070 sm_89 and "
+            "V100 sm_70; sm_75/sm_80/sm_90/MPS and sequences longer than the tested 4096 "
+            "are unverified."
+        ),
+    ),
+    _row(
+        "SDPA_Core",
+        "mechanism",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'sdpa' and 'linear' exist; an unknown mechanism would otherwise fall through "
+        "to softmax attention silently.",
     ),
     _row(
         "SDPA_Core",
@@ -819,7 +902,8 @@ def validate_params(
 
     ``NOT_IMPLEMENTED`` -> ``error`` (the compile must fail), ``EXPERIMENTAL`` and
     ``INEFFECTIVE`` -> ``warn`` (documented, not silent), ``SUPPORTED`` / ``UNEXPOSED``
-    -> no diagnostic.
+    -> no diagnostic.  Cross-parameter combination errors (e.g. a linear mechanism under
+    a mask it does not implement) are appended as ``error`` diagnostics too.
     """
     diagnostics: list[ParamDiagnostic] = []
     label = _node_label(node_type, node_id, subgraph_id)
@@ -848,6 +932,9 @@ def validate_params(
                 status=row.status,
             )
         )
+    diagnostics.extend(
+        combination_errors(node_type, params, node_id=node_id, subgraph_id=subgraph_id)
+    )
     return diagnostics
 
 
@@ -862,6 +949,101 @@ def unsupported_params(
         row = lookup(node_type, parameter, params[parameter])
         if row is not None and row.status is NOT_IMPLEMENTED:
             out.append((parameter, params[parameter], row))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Cross-parameter combinations
+# ---------------------------------------------------------------------------
+#: The parameters that describe a *different* operator than ``mechanism='linear'``.
+#: Each entry is ``(parameter, supported_value, why)``.
+_LINEAR_MECHANISM_CONSTRAINTS: dict[str, tuple[tuple[str, str, str], ...]] = {
+    "Attention": (
+        (
+            "mask_type",
+            "causal",
+            "the chunked scan computes the causal prefix only (a sliding window or a "
+            "bidirectional sum would be a different operator)",
+        ),
+        (
+            "attn_mode",
+            "self",
+            "a causal prefix scan needs the query and key/value streams to share one "
+            "position axis; cross attention has no such axis",
+        ),
+        (
+            "attn_softcap",
+            "0",
+            "soft-capping is a softmax logit transform; linear attention has no logits",
+        ),
+    ),
+    "SDPA_Core": (
+        (
+            "mask_type",
+            "causal",
+            "the chunked scan computes the causal prefix only (a sliding window or a "
+            "bidirectional sum would be a different operator)",
+        ),
+        (
+            "attn_softcap",
+            "0",
+            "soft-capping is a softmax logit transform; linear attention has no logits",
+        ),
+    ),
+}
+
+
+def combination_errors(
+    node_type: str,
+    params: Mapping[str, Any],
+    *,
+    node_id: str = "",
+    subgraph_id: str | None = None,
+) -> list[ParamDiagnostic]:
+    """Refuse parameter *combinations* the implementation does not honour.
+
+    A per-value registry cannot express "``mask_type='sliding_window'`` is fine for
+    SDPA but not for linear attention".  These checks close that gap: each one names
+    the parameter, its value, the value that would be supported and the reason, and is
+    an ``error`` so the compiler, the exporter, the Wind Tunnel and the exported
+    runtime all refuse instead of silently running a different operator.
+    """
+    constraints = _LINEAR_MECHANISM_CONSTRAINTS.get(str(node_type))
+    if not constraints:
+        return []
+    mechanism = str(params.get("mechanism", "sdpa"))
+    if mechanism != "linear":
+        return []
+    label = _node_label(node_type, node_id, subgraph_id)
+    out: list[ParamDiagnostic] = []
+    for parameter, supported, why in constraints:
+        if parameter not in params:
+            continue
+        raw = params[parameter]
+        if parameter == "attn_softcap":
+            try:
+                ok = float(raw or 0.0) == 0.0
+            except (TypeError, ValueError):
+                ok = False
+        else:
+            ok = str(raw) == supported
+        if ok:
+            continue
+        out.append(
+            ParamDiagnostic(
+                node_id=node_id,
+                subgraph_id=subgraph_id,
+                level="error",
+                message=(
+                    f"{label}: mechanism='linear' does not implement {parameter}={raw!r}; "
+                    f"the only supported value for this mechanism is {parameter}={supported!r}. "
+                    f"Reason: {why}. Refusing instead of silently ignoring the setting."
+                ),
+                parameter=parameter,
+                value=raw,
+                status=NOT_IMPLEMENTED,
+            )
+        )
     return out
 
 
@@ -887,9 +1069,11 @@ class RuntimeGuard:
 #: from :data:`CAPABILITIES`, so the exported code cannot drift from the audit.
 _GUARD_SPECS: tuple[tuple[str, str, str, str, str], ...] = (
     ("_ALLOWED_ATTENTION_MASK_TYPE", "Attention", "mask_type", "Attention", "Attention"),
+    ("_ALLOWED_ATTENTION_MECHANISM", "Attention", "mechanism", "Attention", "Attention"),
     ("_ALLOWED_ATTENTION_ATTN_MODE", "Attention", "attn_mode", "Attention", "Attention"),
     ("_ALLOWED_ATTENTION_ROPE_MODE", "Attention", "rope_mode", "Attention", "Attention"),
     ("_ALLOWED_SDPA_MASK_TYPE", "SDPA_Core", "mask_type", "SDPA_Core", "SDPA_Core"),
+    ("_ALLOWED_SDPA_MECHANISM", "SDPA_Core", "mechanism", "SDPA_Core", "SDPA_Core"),
     ("_ALLOWED_SDPA_ROPE_MODE", "SDPA_Core", "rope_mode", "SDPA_Core", "SDPA_Core"),
     ("_ALLOWED_CHUNK_METHOD", "Chunk", "method", "Chunk", "Chunk"),
     ("_ALLOWED_UNCHUNK_METHOD", "Unchunk", "method", "Unchunk", "Unchunk"),
@@ -981,6 +1165,8 @@ OPEN_PARAMETER_NOTES: dict[str, str] = {
     "checks positivity. There is no MLA_Latent node type in this build: the latent path "
     "is MLA's absorbed KV cache, not a separate operator/parameter.",
     "SwiGLU": "dim/mult/mod_capacity are numeric; routing_mode is a closed set above.",
+    "Attention": "dim/n_heads/n_kv_heads/window_size/rope_base/attn_softcap/lambda_init "
+    "are numeric/boolean; mask_type/mechanism/attn_mode/rope_mode are closed sets above.",
     "MoE": "Routing is data-dependent, not an enum: top_k/num_experts are numeric and "
     "_moe_validate_config enforces 0 < top_k <= num_experts; the router is the learned "
     "gate. tests/test_parameter_behaviour.py proves top_k changes the expert assignment.",
@@ -1004,8 +1190,8 @@ OPEN_PARAMETER_NOTES: dict[str, str] = {
     "RoPE": "n_heads/rope_base are numeric.",
     "LearnableParam": "shape is numeric; init is a closed set above.",
     "SDPA_Core": "scale/n_heads/n_kv_heads/window_size/qk_norm/attn_softcap/"
-    "value_residual/lambda_init/dim/rope_base are numeric/boolean; mask_type and "
-    "rope_mode are closed sets above.",
+    "value_residual/lambda_init/dim/rope_base are numeric/boolean; mask_type, mechanism "
+    "and rope_mode are closed sets above.",
     "Scan_Core": "mode is a closed set above; chunk_size/decay_min are not exposed.",
     "TensorWrangle": "init_code/forward_code are arbitrary Python (escape hatch); "
     "inputs/outputs/output_shapes are structural. Nothing here is silently substituted: "
@@ -1212,6 +1398,25 @@ def render_audit_markdown() -> str:
             "",
             "Codegen never reads `param_scope`: parameter sharing is controlled by",
             "`share_weights` / `inner_layers` / the `weight_binding` block.",
+            "",
+            "## Cross-parameter refusals",
+            "",
+            "Some combinations are not a single-value question.  They are refused with the",
+            "parameter, the value, the supported value and the reason (never silently",
+            "ignored):",
+            "",
+            "| Node type | When | Parameter | Must be | Why |",
+            "|---|---|---|---|---|",
+        ]
+    )
+    for node_type, constraints in _LINEAR_MECHANISM_CONSTRAINTS.items():
+        for parameter, supported, why in constraints:
+            lines.append(
+                f"| `{node_type}` | `mechanism='linear'` | `{parameter}` | "
+                f"`{supported}` | {_md(why)} |"
+            )
+    lines.extend(
+        [
             "",
             "## Causality labelling",
             "",
