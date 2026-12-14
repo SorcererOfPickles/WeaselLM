@@ -39,31 +39,15 @@ jobs:
         run: |
           python -c "import weasellm, weasellm.ui.app; print('import ok')"
 
-      # DearPyGui renders through OpenGL.  On a runner without a GPU it must go through
-      # Mesa's software rasteriser, and Xvfb needs a 24-bit screen (the default depth can
-      # fail to create a GL context, which aborts the process instead of raising).
-      - name: Run full regression suite (headless X, software GL)
+      # Every test that does NOT need a real GL viewport runs here and must pass.
+      # Real-viewport tests live in the `gui` job: they drive DearPyGui's OpenGL backend,
+      # and on a GPU-less runner that backend can segfault (SIGSEGV cannot be caught by
+      # pytest), which used to turn the whole workflow red without telling us anything.
+      - name: Regression suite (no real viewport required)
         env:
-          LIBGL_ALWAYS_SOFTWARE: "1"
-          GALLIUM_DRIVER: llvmpipe
-          MESA_GL_VERSION_OVERRIDE: "3.3"
-        run: |
-          xvfb-run -a -s "-screen 0 1920x1080x24" \
-            python -m pytest -q -ra --durations=20 2>&1 | tee pytest.log
-          exit ${PIPESTATUS[0]}
-
-      # Fallback: if the software GL path still dies inside the driver (SIGSEGV cannot be
-      # caught by pytest), re-run without the real-viewport tests so the rest of the
-      # suite still produces a signal instead of a core dump.
-      - name: Regression suite without real viewports (driver fallback)
-        if: failure()
-        env:
-          LIBGL_ALWAYS_SOFTWARE: "1"
-          GALLIUM_DRIVER: llvmpipe
           WEASELLM_SKIP_VIEWPORT_TESTS: "1"
         run: |
-          xvfb-run -a -s "-screen 0 1920x1080x24" \
-            python -m pytest -q -ra 2>&1 | tee pytest_noviewport.log
+          python -m pytest -q -ra --durations=20 2>&1 | tee pytest.log
           exit ${PIPESTATUS[0]}
 
       - name: Show the failing tests in the run summary
@@ -83,4 +67,49 @@ jobs:
           path: |
             pytest.log
             .pytest_cache
+          if-no-files-found: ignore
+
+  # Informational: real-viewport DearPyGui tests under a software GL stack.  Kept separate
+  # and non-blocking because a driver-level crash there says nothing about the product
+  # logic; the job still uploads its log so a human can see what the GPU-less runner did.
+  gui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: System libraries for DearPyGui (+ Mesa software GL)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1 libglib2.0-0 libxkbcommon0 libx11-6 libxext6 libxrender1 \
+            libgl1-mesa-dri libglx-mesa0 mesa-utils
+
+      - name: Install dependencies (CPU)
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy
+          pip install -e ".[dev,ui]"
+
+      - name: Real-viewport tests (best effort)
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+          MESA_GL_VERSION_OVERRIDE: "3.3"
+        run: |
+          xvfb-run -a -s "-screen 0 1920x1080x24" \
+            python -m pytest -q -ra -k "viewport or file_browser or canvas_input" 2>&1 | tee pytest-gui.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Upload GUI log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-gui-log
+          path: pytest-gui.log
           if-no-files-found: ignore
