@@ -17,6 +17,7 @@ from weasellm.registry.nodes import (
     l3_migration_hint,
     l3_scope_owners,
     resolve_l3_override_key,
+    resolve_node_ports,
 )
 from weasellm.schema import ArchBlueprint, EdgeDef, NodeDef
 
@@ -400,6 +401,21 @@ class AddComb(nn.Module):
             self.alpha = nn.Parameter(torch.tensor(1.0))
 
     def forward(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        if tuple(a.shape) != tuple(b.shape):
+            # The only intentional broadcast is a 1-D bias vector: [B, T, D] + [D].
+            # Everything else (e.g. [B, T, D] + [B, T/4, D] from a mis-bound
+            # Chunk/Unchunk) must fail loudly instead of being broadcast silently.
+            bias_broadcast = (
+                (a.dim() == 1 and tuple(a.shape) == (b.shape[-1],))
+                or (b.dim() == 1 and tuple(b.shape) == (a.shape[-1],))
+            )
+            if not bias_broadcast:
+                raise RuntimeError(
+                    "Add operand shapes differ: "
+                    f"{tuple(a.shape)} vs {tuple(b.shape)}; Add requires equal shapes "
+                    "(only the explicit [B, T, D] + [D] bias broadcast is supported). "
+                    "This usually means a Chunk/Unchunk restored the wrong sequence length."
+                )
         if self.mode == "weighted":
             return a + self.alpha * b
         return a + b
@@ -1179,6 +1195,127 @@ def _subgraph_has_value_residual(
     return False
 
 
+def _format_chunk_domain(stack: tuple[str, ...]) -> str:
+    """Human-readable Chunk nesting stack for compile-time diagnostics."""
+    return " -> ".join(stack) if stack else "the un-chunked (root) sequence"
+
+
+def _bind_chunk_unchunk(
+    nodes: list[NodeDef],
+    edges: list[EdgeDef],
+    order: list[str],
+    blueprint: ArchBlueprint | None,
+    scope: str,
+) -> dict[str, str]:
+    """Bind every ``Unchunk`` to the ``Chunk`` whose captured ``orig_len`` it restores.
+
+    The old codegen kept a single ``last_chunk_id`` and reused it for every later
+    ``Unchunk`` (or trusted the hand-typed ``source_chunk`` name).  That is wrong as
+    soon as two Chunks nest: the last Chunk seen is not necessarily the one a given
+    Unchunk unwinds, so a nested PHOTON model sliced its output back to the *inner*
+    chunk length and changed the sequence length of the model.
+
+    This walks the graph topologically carrying a per-port *stack* of active Chunk
+    ids, exactly like a parser carrying its open brackets:
+
+    * ``Chunk``    pushes itself onto the stack of its output;
+    * ``Unchunk``  pops the top of the stack of its input and binds to that Chunk;
+    * every other node only transports the stack, and a multi-input node (``Add``,
+      cross-attention ``q``/``kv``, ``Concat``, ``Repeat`` inputs, ...) requires all
+      of its inputs to live in the same nesting domain.
+
+    Because the stack is attached to *ports* rather than to a global counter,
+    independent parallel branches cannot interfere: each branch carries its own copy
+    of the stack.  Nesting is LIFO: ``chunk1 -> chunk2 -> ... -> unchunk2 ->
+    unchunk1`` binds ``unchunk2 -> chunk2`` and ``unchunk1 -> chunk1``.
+
+    Returns ``{unchunk_node_id: chunk_node_id}``.  Raises ``ValueError`` with the
+    offending node ids when a Chunk has no matching Unchunk, an Unchunk has no
+    upstream Chunk, or a node mixes two different Chunk nesting domains.
+    """
+    node_map = {n.id: n for n in nodes}
+    subgraphs = blueprint.subgraphs if blueprint is not None else {}
+    producer_by_target: dict[str, str] = {e.target: e.source for e in edges}
+    #: "node_id:port" -> stack of Chunk node ids enclosing that tensor.
+    stack_at_port: dict[str, tuple[str, ...]] = {}
+    binding: dict[str, str] = {}
+    matched_chunks: set[str] = set()
+
+    for nid in order:
+        node = node_map[nid]
+        in_ports, out_ports = resolve_node_ports(node, subgraphs)
+        port_stacks: list[tuple[str, tuple[str, ...]]] = []
+        for port in in_ports:
+            target = f"{nid}:{port}"
+            source = producer_by_target.get(target)
+            if source is None:
+                raise ValueError(
+                    f"Chunk/Unchunk length binding failed in {scope}: node '{nid}' "
+                    f"({node.type}) has no incoming edge on its '{port}' input, so its "
+                    "sequence-length domain cannot be determined."
+                )
+            src_node, _, src_port = source.partition(":")
+            if src_node == "in":
+                # A graph input starts a fresh, un-chunked sequence.  A Chunk/Unchunk
+                # pair that straddles a Repeat/subgraph boundary cannot share an
+                # orig_len variable across two generated forward functions; the graph
+                # that owns the Unchunk must also own its Chunk.
+                stack: tuple[str, ...] = ()
+            else:
+                if source not in stack_at_port:
+                    raise ValueError(
+                        f"Chunk/Unchunk length binding failed in {scope}: input '{port}' of "
+                        f"node '{nid}' reads '{source}', which was not produced by an earlier "
+                        "node in the acyclic order (cycle or malformed edge)."
+                    )
+                stack = stack_at_port[source]
+            port_stacks.append((port, stack))
+
+        if port_stacks:
+            domain = port_stacks[0][1]
+            for port, other in port_stacks[1:]:
+                if other != domain:
+                    raise ValueError(
+                        f"Chunk/Unchunk length domains disagree at node '{nid}' "
+                        f"({node.type}) in {scope}: input '{port_stacks[0][0]}' is in "
+                        f"[{_format_chunk_domain(domain)}] but input '{port}' is in "
+                        f"[{_format_chunk_domain(other)}]. A node may not combine tensors "
+                        "from different Chunk nesting levels; insert an Unchunk (or move "
+                        "the residual Add) so both operands live in the same domain."
+                    )
+        else:
+            domain = ()
+
+        if node.type == "Chunk":
+            out_domain = domain + (nid,)
+        elif node.type == "Unchunk":
+            if not domain:
+                raise ValueError(
+                    f"Unchunk '{nid}' in {scope} has no matching upstream Chunk: its input "
+                    "lives in the un-chunked sequence, so there is no captured orig_len to "
+                    "restore. Add a Chunk on the path that feeds this Unchunk (a Chunk and "
+                    "its Unchunk must be in the same graph scope)."
+                )
+            chunk_id = domain[-1]
+            binding[nid] = chunk_id
+            matched_chunks.add(chunk_id)
+            out_domain = domain[:-1]
+        else:
+            out_domain = domain
+
+        for port in out_ports:
+            stack_at_port[f"{nid}:{port}"] = out_domain
+
+    unmatched = [n.id for n in nodes if n.type == "Chunk" and n.id not in matched_chunks]
+    if unmatched:
+        raise ValueError(
+            f"Chunk(s) {unmatched} in {scope} have no matching Unchunk. Every Chunk must be "
+            "unwound by an Unchunk in the same graph so the model can restore the original "
+            "sequence length; add the missing Unchunk, or remove the unused Chunk."
+        )
+    return binding
+
+
 def _emit_forward_lines(
     nodes: list[NodeDef],
     edges: list[EdgeDef],
@@ -1191,6 +1328,11 @@ def _emit_forward_lines(
     v_anchor_expr: str | None = None,
 ) -> list[str]:
     node_map = {n.id: n for n in nodes}
+    # Structural Chunk -> Unchunk binding: every Unchunk slices back to the length
+    # captured by the Chunk it actually unwinds (LIFO under nesting, isolated across
+    # parallel branches).  Built from the DAG, never from node names or source_chunk.
+    scope_label = f"graph '{subgraph_id}'" if subgraph_id is not None else "the root graph"
+    chunk_binding = _bind_chunk_unchunk(nodes, edges, order, blueprint, scope_label)
     # Map target "node_id:port" -> source expression
     src_expr_by_target: dict[str, str] = {}
     for e in edges:
@@ -1201,7 +1343,6 @@ def _emit_forward_lines(
             src_expr_by_target[e.target] = f"v_{_safe_ident(s_node)}_{_safe_ident(s_port)}"
 
     lines: list[str] = ["_aux_list: list = []"]
-    last_chunk_id: str | None = None
     for nid in order:
         node = node_map[nid]
         snid = _safe_ident(nid)
@@ -1219,28 +1360,26 @@ def _emit_forward_lines(
             arg = src_expr_by_target[f"{nid}:x"]
             lines.append(f"_chunk_in_{snid} = {arg}")
             lines.append(f"v_{snid}_out, _orig_len_{snid} = self.{snid}(_chunk_in_{snid})")
-            last_chunk_id = snid
         elif node.type == "Unchunk":
             arg = src_expr_by_target[f"{nid}:x"]
-            src_chunk = str(node.params.get("source_chunk", "")) or (last_chunk_id or "")
-            if src_chunk:
-                sc = _safe_ident(src_chunk)
-                lines.append(f"v_{snid}_out = self.{snid}({arg}, orig_len=_orig_len_{sc})")
-                if bool(node.params.get("intra_chunk_ar", False)):
-                    # Find the downstream Repeat encoder fed by this Chunk node via DAG edges (no name hardcoding)
-                    enc_var = arg
-                    for e_def in edges:
-                        if e_def.source.split(":", 1)[0] == src_chunk:
-                            tgt_id = e_def.target.split(":", 1)[0]
-                            if tgt_id in node_map and node_map[tgt_id].type == "Repeat":
-                                enc_var = f"v_{_safe_ident(tgt_id)}_out"
-                                break
-                    lines.append(f"if self.training and v_{snid}_out.device.type != 'meta':")
-                    lines.append(f"    _aux_list.append(F.mse_loss(_unit_rms(v_{snid}_out), _unit_rms(_chunk_in_{sc}.detach())))")
-                    lines.append(f"    if {enc_var}.shape[1] > 1:")
-                    lines.append(f"        _aux_list.append(F.mse_loss(_unit_rms({enc_var}[:, :-1]), _unit_rms(v_{sc}_out[:, 1:].detach())))")
-            else:
-                lines.append(f"v_{snid}_out = self.{snid}({arg})")
+            # The DAG walk guarantees a binding (it raises above otherwise); the
+            # hand-typed source_chunk is advisory and deliberately not consulted.
+            chunk_id = chunk_binding[nid]
+            sc = _safe_ident(chunk_id)
+            lines.append(f"v_{snid}_out = self.{snid}({arg}, orig_len=_orig_len_{sc})")
+            if bool(node.params.get("intra_chunk_ar", False)):
+                # Find the downstream Repeat encoder fed by this Chunk node via DAG edges (no name hardcoding)
+                enc_var = arg
+                for e_def in edges:
+                    if e_def.source.split(":", 1)[0] == chunk_id:
+                        tgt_id = e_def.target.split(":", 1)[0]
+                        if tgt_id in node_map and node_map[tgt_id].type == "Repeat":
+                            enc_var = f"v_{_safe_ident(tgt_id)}_out"
+                            break
+                lines.append(f"if self.training and v_{snid}_out.device.type != 'meta':")
+                lines.append(f"    _aux_list.append(F.mse_loss(_unit_rms(v_{snid}_out), _unit_rms(_chunk_in_{sc}.detach())))")
+                lines.append(f"    if {enc_var}.shape[1] > 1:")
+                lines.append(f"        _aux_list.append(F.mse_loss(_unit_rms({enc_var}[:, :-1]), _unit_rms(v_{sc}_out[:, 1:].detach())))")
         elif node.type == "Attention":
             l3_key = (
                 resolve_l3_override_key(blueprint, subgraph_id, node.id)
@@ -2077,8 +2216,14 @@ def generate_pytorch(blueprint: ArchBlueprint, dag: CompiledDAG) -> GeneratedArt
         '    raise RuntimeError(f"labels contain token id {_max_id} but this model vocabulary'
         ' is {_vocab}; pass a matching tokenizer or raise vocab_size")'
     )
+    fwd_lines.append("if shift_logits.size(1) == 0:")
+    # seq_len == 1 has no next-token pair.  F.cross_entropy over an empty batch
+    # returns NaN; a differentiable zero keeps the loss/gradients finite as the
+    # Chunk/Unchunk contract (including length 1) promises.
+    fwd_lines.append("    ce_loss = shift_logits.sum() * 0.0")
+    fwd_lines.append("else:")
     fwd_lines.append(
-        "ce_loss = F.cross_entropy(shift_logits.reshape(-1, shift_logits.size(-1)), shift_labels.reshape(-1))"
+        "    ce_loss = F.cross_entropy(shift_logits.reshape(-1, shift_logits.size(-1)), shift_labels.reshape(-1))"
     )
     aux_coef = float(blueprint.global_config.aux_loss_coef)
     fwd_lines.append(f"total_aux = (sum(_aux_list) * {aux_coef}) if _aux_list else ce_loss.new_zeros(())")

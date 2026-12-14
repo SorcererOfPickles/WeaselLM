@@ -151,6 +151,32 @@ def _format_shape(shape: TensorShape) -> str:
     return "[" + ", ".join(parts) + "]"
 
 
+def _add_shapes_compatible(a: TensorShape, b: TensorShape) -> bool:
+    """True for equal shapes and the one explicitly supported Add broadcast.
+
+    ``Add`` is a residual merge: operands must describe the same [B, T, D] signal.
+    The only broadcast codegen implements on purpose is a 1-D bias vector
+    ``[D]`` added to a ``[B, T, D]`` tensor (in either argument order).  Anything else
+    -- notably two different symbolic sequence lengths hiding a Chunk/Unchunk bug --
+    is a compile-time diagnostic, never a silent torch broadcast.
+    """
+    if _shapes_equal(a, b):
+        return True
+    if len(a) == 1 and len(b) >= 2:
+        return a[0] == b[-1]
+    if len(b) == 1 and len(a) >= 2:
+        return b[0] == a[-1]
+    return False
+
+
+def _add_shape_mismatch_message(a: TensorShape, b: TensorShape) -> str:
+    return (
+        f"Add shape mismatch: {_format_shape(a)} vs {_format_shape(b)}. "
+        "Add requires equal shapes (only the explicit [B, T, D] + [D] bias broadcast "
+        "is supported); equal symbolic lengths can still hide a Chunk/Unchunk orig_len bug."
+    )
+
+
 # ---------------------------------------------------------------------------
 # TensorWrangle (L3 escape hatch) accounting lives in the registry
 # (``weasellm.registry.nodes.parse_wrangle_init_params``) so the audit report and
@@ -250,8 +276,8 @@ def _emit_inert_param_diagnostics(
                         subgraph_id=subgraph_id,
                         level="warn",
                         message=(
-                            "Unchunk.source_chunk only wires orig_len; "
-                            "it is not emitted as a constructor argument"
+                            "Unchunk.source_chunk is advisory only; the compiler binds each "
+                            "Unchunk to the Chunk it unwinds structurally from the DAG"
                         ),
                     )
                 )
@@ -478,13 +504,13 @@ def _infer_graph(
             if node.type == "Add":
                 edge_a = incoming_by_target.get(f"{nid}:a")
                 edge_b = incoming_by_target.get(f"{nid}:b")
-                if edge_a and edge_b and not _shapes_equal(edge_a[1], edge_b[1]):
+                if edge_a and edge_b and not _add_shapes_compatible(edge_a[1], edge_b[1]):
                     diagnostics.append(
                         LintDiagnostic(
                             node_id=nid,
                             subgraph_id=subgraph_id,
                             level="error",
-                            message=f"Add shape mismatch: {_format_shape(edge_a[1])} vs {_format_shape(edge_b[1])}",
+                            message=_add_shape_mismatch_message(edge_a[1], edge_b[1]),
                         )
                     )
 
@@ -793,16 +819,16 @@ def _infer_graph(
             edge_a = incoming_by_target.get(f"{nid}:a")
             edge_b = incoming_by_target.get(f"{nid}:b")
             if edge_a and edge_b:
-                if not _shapes_equal(edge_a[1], edge_b[1]):
+                if not _add_shapes_compatible(edge_a[1], edge_b[1]):
                     diagnostics.append(
                         LintDiagnostic(
                             node_id=nid,
                             subgraph_id=subgraph_id,
                             level="error",
-                            message=f"Add shape mismatch: {_format_shape(edge_a[1])} vs {_format_shape(edge_b[1])}",
+                            message=_add_shape_mismatch_message(edge_a[1], edge_b[1]),
                         )
                     )
-                out_shapes["out"] = edge_a[1]
+                out_shapes["out"] = edge_a[1] if len(edge_a[1]) >= len(edge_b[1]) else edge_b[1]
             elif edge_a:
                 out_shapes["out"] = edge_a[1]
             elif edge_b:
