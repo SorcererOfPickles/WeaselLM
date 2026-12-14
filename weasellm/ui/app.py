@@ -1771,6 +1771,43 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 parent="wt_results_group", color=tokens["text_secondary"], wrap=380,
             )
 
+        # Mixture-of-Depths: target capacity is a schedule knob, NOT the compute ratio.
+        # Show every layer's measured rate next to its target and its FLOPs effect.
+        mod_block = result.get("mod") or {}
+        mod_layers = mod_block.get("per_layer") or []
+        if mod_layers:
+            dpg.add_text(
+                "MoD PER-LAYER ACTIVATION (measured; target capacity is not the compute ratio)",
+                parent="wt_results_group", color=tokens["accent"], wrap=380,
+            )
+            for row in mod_layers:
+                target = row.get("target_capacity")
+                actual = row.get("actual_rate")
+                target_txt = f"{float(target):.1%}" if isinstance(target, (int, float)) else "N/A"
+                actual_txt = f"{float(actual):.4%}" if isinstance(actual, (int, float)) else "N/A"
+                flops = row.get("actual_flops_per_token")
+                flops_txt = f" | {int(flops):,} FLOPs/tok" if isinstance(flops, (int, float)) else ""
+                dpg.add_text(
+                    f"  {row.get('name', '?')}: target {target_txt} / measured {actual_txt}{flops_txt}",
+                    parent="wt_results_group", color=tokens["text_secondary"], wrap=380,
+                )
+            mean_rate = mod_block.get("mean_actual_rate")
+            ratio = mod_block.get("target_to_actual_ratio")
+            if isinstance(mean_rate, (int, float)):
+                dpg.add_text(
+                    f"  mean measured {float(mean_rate):.2%}"
+                    + (
+                        f" | actual/target compute ratio {float(ratio):.2f}x"
+                        if isinstance(ratio, (int, float))
+                        else ""
+                    ),
+                    parent="wt_results_group", color=tokens["accent"], wrap=380,
+                )
+            dpg.add_text(
+                "  " + str(mod_block.get("caveat") or ""),
+                parent="wt_results_group", color=tokens["text_secondary"], wrap=380,
+            )
+
         def _fmt(value, spec: str, fallback: str = "N/A") -> str:
             if value is None:
                 return fallback

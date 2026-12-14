@@ -11,11 +11,24 @@ from weasellm.schema import ArchBlueprint, EdgeDef, LintDiagnostic, NodeDef
 
 @dataclass
 class CompiledDAG:
-    """Topologically sorted node orders for root graph and subgraphs plus residual depth."""
+    """Topologically sorted node orders for root graph and subgraphs plus residual depth.
+
+    Two depths, both explicit:
+
+    * ``total_residual_layers`` -- **physical** depth: the number of distinct residual
+      stages the graph owns.  A fully-tied loop (1 block executed N times) is depth 1.
+    * ``execution_residual_layers`` -- **execution** depth: the number of residual
+      stages actually executed per forward.  The same tied loop is depth N.
+
+    They differ exactly when a ``Repeat`` executes its subgraph more than it owns it
+    (``times``/``inner_layers``).  Parameter counts follow the physical depth, FLOPs and
+    the residual-init scale follow the execution depth.
+    """
 
     root_order: list[str]
     subgraph_orders: dict[str, list[str]]
     total_residual_layers: int
+    execution_residual_layers: int
     diagnostics: list[LintDiagnostic]
 
 
@@ -145,6 +158,39 @@ def _count_residual_layers(
                 total += phys_count * max(1, inner)
             else:
                 total += phys_count
+    return total
+
+
+def _count_execution_layers(
+    nodes: list[NodeDef],
+    blueprint: ArchBlueprint,
+    visited: set[str] | None = None,
+) -> int:
+    """Residual stages executed per forward, with every Repeat fully expanded.
+
+    A ``Repeat`` executes its subgraph ``times`` times; when weights are shared and
+    ``inner_layers > 1`` it executes that many distinct blocks per iteration, so the
+    execution count is ``times * inner_layers``.  Nested repeats multiply the same way.
+    """
+    if visited is None:
+        visited = set()
+    total = 0
+    for node in nodes:
+        if node.type != "Repeat":
+            continue
+        sg_id = str(node.params.get("subgraph", ""))
+        times = max(1, _numeric_int(node.params.get("times", 1), 1))
+        inner_layers = max(1, _numeric_int(node.params.get("inner_layers", 1), 1))
+        exec_count = times * (inner_layers if bool(node.params.get("share_weights", False)) else 1)
+        if sg_id in blueprint.subgraphs and sg_id not in visited:
+            inner = _count_execution_layers(
+                blueprint.subgraphs[sg_id].nodes,
+                blueprint,
+                visited | {sg_id},
+            )
+            total += exec_count * max(1, inner)
+        else:
+            total += exec_count
     return total
 
 
@@ -301,10 +347,12 @@ def analyze_dag(blueprint: ArchBlueprint) -> CompiledDAG:
 
     root_order = _kahn_sort(blueprint.graph.nodes, blueprint.graph.edges, diagnostics, subgraph_id=None)
     total_layers = max(1, _count_residual_layers(blueprint.graph.nodes, blueprint))
+    execution_layers = max(1, _count_execution_layers(blueprint.graph.nodes, blueprint))
 
     return CompiledDAG(
         root_order=root_order,
         subgraph_orders=subgraph_orders,
         total_residual_layers=total_layers,
+        execution_residual_layers=execution_layers,
         diagnostics=diagnostics,
     )

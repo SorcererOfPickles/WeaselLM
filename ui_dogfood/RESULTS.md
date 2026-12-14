@@ -1,6 +1,6 @@
 # GUI dogfood raw results
 
-git: `3aa8ce82171cb4aeb10164fba1a216e53bf164fc`  |  duration: 27.1s
+git: `46b6e0861ea90f239b55eedbfb30b222e11a5be3`  |  duration: 27.4s
 
 ## 1. Blank project -> L0 Graph Edit — **PASS**
 layers: Callback
@@ -109,6 +109,7 @@ layers: Callback
 - [PASS] MoD export verified
 - [PASS] emitted code contains the MoD wrapper
 - [PASS] MoD wrapper carries the configured capacity
+- [PASS] MoD wrapper names the causal routing mode (never legacy)
 
 ## 7. Undo / redo / save / close / reload — **PASS**
 layers: Callback
@@ -150,8 +151,13 @@ layers: Callback
 - [PASS] JSONL carries measured validation metrics (one final record per run)
 - [PASS] wind tunnel reported a measured MoD activation rate
 - [PASS] state.mod_actual_rate captured the measured rate
+- [PASS] wind tunnel printed per-layer MoD activation rates
+- [PASS] state captured per-layer MoD rates (target capacity is not the compute ratio)
+- [PASS] last_run.json persists the per-layer Mixture-of-Depths activation
 - [PASS] ledger ACTUAL cell shows the measured rate
 - [PASS] ledger no longer reports ACTUAL as N/A
+- [PASS] ledger lists per-layer MoD activation (target vs measured)
+- [PASS] ledger states that target capacity is not the compute ratio
 - [PASS] non-synthetic run really used the local corpus
 - [PASS] export action verified the model
 - [PASS] export target is the saved project package

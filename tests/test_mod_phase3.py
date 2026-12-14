@@ -27,7 +27,13 @@ from weasellm.schema import (
 
 def test_mod_wrapper_legacy_rates():
     inner = nn.Linear(8, 8, bias=False)
-    mod = MoDWrapper(inner, dim=8, capacity=0.5)
+    # The default must be the causal mode: 'legacy' is now an explicit inference-only
+    # choice (its full-sequence top-k leaks future tokens during training).
+    default_mod = MoDWrapper(inner, dim=8, capacity=0.5)
+    assert default_mod.routing_mode == "causal_threshold"
+    assert default_mod.last_target_rate == 0.5
+
+    mod = MoDWrapper(inner, dim=8, capacity=0.5, routing_mode="legacy")
     assert mod.routing_mode == "legacy"
     assert mod.last_target_rate == 0.5
 
@@ -87,7 +93,12 @@ def test_mod_wrapper_causal_threshold_empty_mask():
 
 
 def test_emit_module_init_routing_mode():
-    n_leg = NodeDef(id="ffn_leg", type="SwiGLU", params={"dim": 64, "mod_capacity": 0.5})
+    n_leg = NodeDef(
+        id="ffn_leg",
+        type="SwiGLU",
+        params={"dim": 64, "mod_capacity": 0.5, "routing_mode": "legacy"},
+    )
+    n_default = NodeDef(id="ffn_default", type="SwiGLU", params={"dim": 64, "mod_capacity": 0.5})
     n_ct = NodeDef(
         id="ffn_ct",
         type="SwiGLU",
@@ -96,12 +107,18 @@ def test_emit_module_init_routing_mode():
     bp = ArchBlueprint(
         meta=ArchMeta(name="test_mod"),
         global_config=GlobalConfig(d_model=64, vocab_size=128, max_seq_len=32),
-        graph=GraphDef(nodes=[n_leg, n_ct], edges=[]),
+        graph=GraphDef(nodes=[n_leg, n_default, n_ct], edges=[]),
     )
     s_leg = _emit_module_init(n_leg, bp)
+    s_default = _emit_module_init(n_default, bp)
     s_ct = _emit_module_init(n_ct, bp)
-    assert "routing_mode=" not in s_leg
+    # The mode is always named, even when it is the default: a reviewer of model.py must
+    # never have to know a distant class default to see how tokens are routed.
+    assert "routing_mode='legacy'" in s_leg
+    assert "INFERENCE-ONLY" in s_leg
+    assert "routing_mode='causal_threshold'" in s_default
     assert "routing_mode='causal_threshold'" in s_ct
+    assert "INFERENCE-ONLY" not in s_default
 
 
 def test_mod_registry_and_repeat_attention_lint():

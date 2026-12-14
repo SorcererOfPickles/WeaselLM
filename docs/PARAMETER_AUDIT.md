@@ -21,7 +21,7 @@ exported module's own `__init__`, and never offered by the editor.
 | `INEFFECTIVE` | 3 | accepted but never read by codegen (documented, not silently ignored) |
 | **capability rows** | **69** | audited enum-like values |
 
-Closed value sets: **22** `(node type, parameter)` pairs across **13** node types; 47 explicitly enumerated values plus the `any other value` rows that close each set. `135` audit rows cover every parameter of the 25 registered node types.
+Closed value sets: **22** `(node type, parameter)` pairs across **13** node types; 47 explicitly enumerated values plus the `any other value` rows that close each set. `136` audit rows cover every parameter of the 25 registered node types.
 
 ## What each status does
 
@@ -152,10 +152,11 @@ drift from the registry's own defaults.
 | Parameter | Value | Status | Default | Reason |
 |---|---|---|---|---|
 | `dim` | `(numeric/boolean)` | `SUPPORTED` | `$d_model` (= 1024) | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
+| `mod_capacity` | `(numeric/boolean)` | `SUPPORTED` | 1.0 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `mult` | `(numeric/boolean)` | `SUPPORTED` | 2.6667 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
-| `routing_mode` | `legacy` | `SUPPORTED` | (not a registry default) | MoD router on the FFN: static top-k in training, EMA threshold in eval. |
-| `routing_mode` | `causal_threshold` | `SUPPORTED` | (not a registry default) | MoD router on the FFN: per-token causal threshold, no top-k. |
-| `routing_mode` | `any other value` | `NOT_IMPLEMENTED` | (not a registry default) | Only 'legacy' and 'causal_threshold' exist; any other value behaved as causal_threshold silently. |
+| `routing_mode` | `legacy` | `SUPPORTED` | 'causal_threshold' | MoD router on the FFN: static top-k over the whole sequence in training, EMA threshold in eval. Leaks future tokens during training (the top-k ranks every token, including future ones); refused by export/Wind Tunnel. **Caveat:** Not causal in training: the router ranks all T tokens before selecting, so an earlier token's gate depends on later tokens. Inference-time experimentation only; export and the Wind Tunnel refuse it with the node/param/value named. |
+| `routing_mode` | `causal_threshold` | `SUPPORTED` | 'causal_threshold' | MoD router on the FFN: per-token causal threshold, no top-k. Default; strictly causal on a training path. |
+| `routing_mode` | `any other value` | `NOT_IMPLEMENTED` | 'causal_threshold' | Only 'legacy' and 'causal_threshold' exist; any other value behaved as causal_threshold silently. |
 
 ### `MoE`
 
@@ -198,13 +199,13 @@ drift from the registry's own defaults.
 | `mod_scope` | `ffn_only` | `EXPERIMENTAL` | 'block' | The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. **Caveat:** Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters. |
 | `mod_scope` | `any other value` | `NOT_IMPLEMENTED` | 'block' | Only 'block' and 'ffn_only' exist; any other value emitted no MoD wrapper at all (a silent no-op). |
 | `param_scope` | `any other value` | `INEFFECTIVE` | 'per_layer' | Codegen never reads param_scope: parameter sharing is controlled by share_weights / inner_layers / the weight_binding block. |
+| `routing_mode` | `legacy` | `SUPPORTED` | 'causal_threshold' | Training uses a static top-k over the whole sequence; eval uses the EMA threshold. The top-k is computed from every token's score, so future tokens decide which earlier tokens are processed: training-time leakage, refused by export/Wind Tunnel. **Caveat:** Not causal in training: the router ranks all 40 (or T) tokens before selecting, so token i's gate depends on tokens > i (measured prefix-logit error 0.412273 vs 8.05e-7 for causal_threshold). Kept only for explicit, labelled inference-time experimentation; generate_pytorch/export refuse it on a training path. |
+| `routing_mode` | `causal_threshold` | `SUPPORTED` | 'causal_threshold' | Every token whose score exceeds the causal EMA threshold is processed (no top-k). This is the default: each token's gate depends on that token only, so the MoD wrapper is strictly causal on a training path. |
+| `routing_mode` | `any other value` | `NOT_IMPLEMENTED` | 'causal_threshold' | Only 'legacy' and 'causal_threshold' exist; any other value behaved as causal_threshold silently. |
 | `scalable` | `(numeric/boolean)` | `SUPPORTED` | True | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `share_weights` | `(numeric/boolean)` | `SUPPORTED` | False | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `subgraph` | `(numeric/boolean)` | `SUPPORTED` | '' | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `times` | `(numeric/boolean)` | `SUPPORTED` | `$n_layers` (= 16) | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
-| `routing_mode` | `legacy` | `SUPPORTED` | (not a registry default) | Training uses a static top-k over each sequence; eval uses the EMA threshold. |
-| `routing_mode` | `causal_threshold` | `SUPPORTED` | (not a registry default) | Every token whose score exceeds the causal EMA threshold is processed (no top-k). |
-| `routing_mode` | `any other value` | `NOT_IMPLEMENTED` | (not a registry default) | Only 'legacy' and 'causal_threshold' exist; any other value behaved as causal_threshold silently. |
 
 ### `Chunk`
 
@@ -355,7 +356,7 @@ drift from the registry's own defaults.
 | `capacity` | `(numeric/boolean)` | `SUPPORTED` | 0.5 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `dim` | `(numeric/boolean)` | `SUPPORTED` | `$d_model` (= 1024) | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `residual_inner` | `(numeric/boolean)` | `SUPPORTED` | True | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
-| `routing_mode` | `(numeric/boolean)` | `SUPPORTED` | 'legacy' | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
+| `routing_mode` | `(numeric/boolean)` | `SUPPORTED` | 'causal_threshold' | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 
 ## Node types without a closed value set
 

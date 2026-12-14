@@ -67,6 +67,20 @@ LEGACY_LINEAR_MASK = "linear_attn"
 #: same block size; a test asserts the two cannot drift.
 LINEAR_ATTN_CHUNK = 64
 
+#: Default Mixture-of-Depths routing mode for every generated wrapper.
+#:
+#: ``causal_threshold`` is the only mode that is safe on an autoregressive training
+#: path: each token's gate is a function of that token alone.  The former default,
+#: ``legacy``, computes the top-k over the *whole* sequence, so the scores of future
+#: tokens decide which *earlier* tokens are processed -- training-time leakage.  This
+#: constant is the single source of truth for the registry defaults, the generated
+#: ``MoDWrapper`` default and the codegen fallback; ``legacy`` stays available only for
+#: explicit, labelled inference-time experimentation and is refused by export/Wind Tunnel.
+DEFAULT_MOD_ROUTING_MODE = "causal_threshold"
+
+#: MoD routing modes that use only the current token (safe on an LM training path).
+CAUSAL_MOD_ROUTING_MODES = frozenset({"causal_threshold"})
+
 
 class CapabilityStatus(str, Enum):
     """Support status of one ``(node type, parameter, value)`` triple."""
@@ -618,14 +632,24 @@ _TABLE: tuple[Capability, ...] = (
         "routing_mode",
         "legacy",
         SUPPORTED,
-        "Training uses a static top-k over each sequence; eval uses the EMA threshold.",
+        "Training uses a static top-k over the whole sequence; eval uses the EMA threshold. "
+        "The top-k is computed from every token's score, so future tokens decide which "
+        "earlier tokens are processed: training-time leakage, refused by export/Wind Tunnel.",
+        caveat=(
+            "Not causal in training: the router ranks all 40 (or T) tokens before selecting, "
+            "so token i's gate depends on tokens > i (measured prefix-logit error 0.412273 "
+            "vs 8.05e-7 for causal_threshold). Kept only for explicit, labelled inference-time "
+            "experimentation; generate_pytorch/export refuse it on a training path."
+        ),
     ),
     _row(
         "Repeat",
         "routing_mode",
         "causal_threshold",
         SUPPORTED,
-        "Every token whose score exceeds the causal EMA threshold is processed (no top-k).",
+        "Every token whose score exceeds the causal EMA threshold is processed (no top-k). "
+        "This is the default: each token's gate depends on that token only, so the MoD "
+        "wrapper is strictly causal on a training path.",
     ),
     _row(
         "Repeat",
@@ -649,14 +673,22 @@ _TABLE: tuple[Capability, ...] = (
         "routing_mode",
         "legacy",
         SUPPORTED,
-        "MoD router on the FFN: static top-k in training, EMA threshold in eval.",
+        "MoD router on the FFN: static top-k over the whole sequence in training, EMA "
+        "threshold in eval. Leaks future tokens during training (the top-k ranks every "
+        "token, including future ones); refused by export/Wind Tunnel.",
+        caveat=(
+            "Not causal in training: the router ranks all T tokens before selecting, so an "
+            "earlier token's gate depends on later tokens. Inference-time experimentation "
+            "only; export and the Wind Tunnel refuse it with the node/param/value named."
+        ),
     ),
     _row(
         "SwiGLU",
         "routing_mode",
         "causal_threshold",
         SUPPORTED,
-        "MoD router on the FFN: per-token causal threshold, no top-k.",
+        "MoD router on the FFN: per-token causal threshold, no top-k. Default; strictly "
+        "causal on a training path.",
     ),
     _row(
         "SwiGLU",

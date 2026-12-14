@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from weasellm.compiler.dag import CompiledDAG
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.registry.capabilities import (
+    CAUSAL_MOD_ROUTING_MODES,
+    DEFAULT_MOD_ROUTING_MODE,
     LINEAR_ATTN_CHUNK,
     non_causal_reasons,
     validate_params,
@@ -58,6 +60,26 @@ class ModuleStat:
         )
 
 
+@dataclass(frozen=True)
+class ModLayerStat:
+    """One emitted ``MoDWrapper``, reported as a *target* (schedule knob) + a FLOPs basis.
+
+    ``target_capacity`` is what the blueprint asks for; it is **not** the activation rate
+    the model will actually route (measured per layer by the Wind Tunnel, and shown in
+    ``last_run.json`` / the results panel).  ``inner_params`` is the unique parameter count
+    of the wrapped module when the ledger knows it exactly (``None`` for a block-scope
+    wrapper, whose inner graph is counted by shape inference per instance); the bench uses
+    ``2 * inner_params`` as the per-token MACs basis for the measured effect.
+    """
+
+    module: str
+    target_capacity: float
+    scope: str
+    inner_params: int | None
+    flops_dense: int
+    flops_at_target: int
+
+
 @dataclass
 class LedgerSummary:
     """Split parameter, FLOPs, and memory ledger separating Body from Embed/Head."""
@@ -69,6 +91,12 @@ class LedgerSummary:
     flops_per_token: int = 0
     weights_fp16_mb: float = 0.0
     weights_q4_mb: float = 0.0
+    #: Physical residual depth (distinct block sets) and execution depth (block
+    #: executions per forward, loops expanded).  Equal unless a Repeat loops.
+    physical_depth: int = 0
+    execution_depth: int = 0
+    #: One row per emitted MoDWrapper, in graph order, at target capacity.
+    mod_layers: list[ModLayerStat] = field(default_factory=list)
     # K/V cache actually allocated by the runtime: always the full context length
     # (rolled/rolling KV cache is not implemented, so sliding windows do NOT shrink it).
     kv_cache_32k_gb: float = 0.0
@@ -651,7 +679,46 @@ def _infer_graph(
                     ledger.active_body_params += ab_p
                     ledger.embed_head_params += eh_p
             if spec.estimate_flops is not None:
-                ledger.flops_per_token += spec.estimate_flops(eff_p, ctx)
+                node_flops = spec.estimate_flops(eff_p, ctx)
+                ledger.flops_per_token += node_flops
+                if node.type == "SwiGLU" and float(eff_p.get("mod_capacity", 1.0)) < 1.0:
+                    # FFN-only MoD charges ONE router per SwiGLU instance, and its FLOPs
+                    # are estimated at the *target* capacity, which is not the measured
+                    # activation rate.  Record one row per emitted wrapper (the same count
+                    # the runtime reports: `param_mult` wrapper instances), so the ledger
+                    # and the per-layer Wind-Tunnel table line up.
+                    cap = float(eff_p["mod_capacity"])
+                    dim_f = int(eff_p.get("dim", blueprint.global_config.d_model))
+                    d_ff = int(round(dim_f * float(eff_p.get("mult", 2.6667))))
+                    ffn_params = 3 * dim_f * d_ff
+                    dense_flops = int(round(2 * ffn_params * eff_flops_mult * s_scale))
+                    at_target = int(round(dense_flops * ctx.active_scale * cap))
+                    label = f"{subgraph_id or 'root'}.{nid}"
+                    # ``param_mult`` is the number of module instances the enclosing
+                    # Repeat executes/owns (times/times*inner_layers); it matches codegen.
+                    instances = max(1, int(param_mult))
+                    for index in range(instances):
+                        row_label = label if instances == 1 else f"{label}[{index}]"
+                        ledger.mod_layers.append(
+                            ModLayerStat(
+                                module=row_label,
+                                target_capacity=cap,
+                                scope="ffn_only",
+                                inner_params=int(ffn_params),
+                                flops_dense=dense_flops,
+                                flops_at_target=at_target,
+                            )
+                        )
+                    ledger.mark(
+                        label,
+                        "flops",
+                        StatValue.estimated(
+                            int(node_flops),
+                            f"MoD target capacity {cap:.1%}: the FLOPs are the target, not "
+                            "the measured activation rate (reported per layer by the Wind "
+                            "Tunnel; actual compute = dense x measured rate)",
+                        ),
+                    )
             if (
                 node.type in ("Attention", "SDPA_Core")
                 and str(eff_p.get("mechanism", "sdpa")) == "linear"
@@ -910,7 +977,30 @@ def _infer_graph(
                         sg_in[port] = e[1]
                 mod_cap = float(p.get("mod_capacity", 1.0))
                 mod_scope = str(p.get("mod_scope", "block"))
+                routing_mode = str(p.get("routing_mode", DEFAULT_MOD_ROUTING_MODE))
                 dim_r = int(blueprint.global_config.d_model)
+                if mod_cap < 1.0 and mod_scope == "ffn_only":
+                    # The Repeat schedules every SwiGLU wrapper of this subgraph, so its
+                    # routing_mode governs them.  Never override a node-level choice in
+                    # silence: say so and keep the Repeat's value (codegen does the same).
+                    for sn in sg.nodes:
+                        if sn.type != "SwiGLU" or "routing_mode" not in sn.params:
+                            continue
+                        own = str(sn.params.get("routing_mode"))
+                        if own != routing_mode:
+                            diagnostics.append(
+                                LintDiagnostic(
+                                    node_id=sn.id,
+                                    subgraph_id=sg_name,
+                                    level="warn",
+                                    message=(
+                                        f"SwiGLU '{sn.id}' sets routing_mode={own!r}, but Repeat "
+                                        f"'{nid}' schedules it with mod_scope='ffn_only' and "
+                                        f"routing_mode={routing_mode!r}; the Repeat's value is "
+                                        "what the generated wrapper receives."
+                                    ),
+                                )
+                            )
                 # A full-tie loop owns one extra RMSNorm (``<id>_loop_norm``); codegen
                 # inserts it for loop_norm=True, inner_layers>1 or dynamic_t.
                 use_loop_norm = bool(p.get("loop_norm", inner_layers > 1 or bool(p.get("dynamic_t", False))))
@@ -967,6 +1057,41 @@ def _infer_graph(
                     semantics=semantics,
                 )
                 out_shapes.update(sg_out)
+                if mod_cap < 1.0 and mod_scope == "block":
+                    # One wrapper per scheduled block execution.  The ledger's FLOPs for
+                    # the whole block were charged at the *target* capacity; record the
+                    # dense counterpart so the measured rate can be applied per layer.
+                    block_flops = int(ledger.flops_per_token - flops_before)
+                    # Instance count mirrors codegen: non-shared loops own `times`
+                    # wrappers, a tied loop owns one per inner layer.
+                    instances = max(1, int(round(child_param_mult / max(1, param_mult))))
+                    per_instance = int(round(block_flops / instances)) if instances else block_flops
+                    dense_per_instance = (
+                        int(round(per_instance / mod_cap)) if mod_cap > 0 else per_instance
+                    )
+                    label = f"{subgraph_id or 'root'}.{nid}"
+                    for index in range(instances):
+                        row_label = label if instances == 1 else f"{label}[{index}]"
+                        ledger.mod_layers.append(
+                            ModLayerStat(
+                                module=row_label,
+                                target_capacity=mod_cap,
+                                scope="block",
+                                inner_params=None,
+                                flops_dense=dense_per_instance,
+                                flops_at_target=per_instance,
+                            )
+                        )
+                    ledger.mark(
+                        label,
+                        "flops",
+                        StatValue.estimated(
+                            block_flops,
+                            f"MoD target capacity {mod_cap:.1%}: the FLOPs are the target, not "
+                            "the measured activation rate (reported per layer by the Wind "
+                            "Tunnel; actual compute = dense x measured rate)",
+                        ),
+                    )
 
         elif node.type == "Chunk":
             k = int(p.get("chunk_size", 4))
@@ -1191,11 +1316,55 @@ def _duplicate_input_edge_diagnostics(blueprint: ArchBlueprint) -> list[LintDiag
     return diagnostics
 
 
+def _mod_causality_diagnostics(blueprint: ArchBlueprint) -> list[LintDiagnostic]:
+    """Warn about an explicit leaky MoD router (``routing_mode='legacy'``).
+
+    The migration upgrades a *missing* routing_mode; an explicit ``legacy`` is never
+    rewritten, but it must not be silent either: this warning names the node and says
+    that export/Wind Tunnel refuse it.  Emitted from the static analysis every time the
+    blueprint is recomputed, so the GUI ledger and the CLI both show it.
+    """
+    diagnostics: list[LintDiagnostic] = []
+    for scope, graph in [
+        (None, blueprint.graph),
+        *[(sid, sg) for sid, sg in blueprint.subgraphs.items()],
+        *[(f"L3:{lid}", sg) for lid, sg in blueprint.l3_graphs.items()],
+    ]:
+        for node in graph.nodes:
+            if node.type not in ("Repeat", "SwiGLU"):
+                continue
+            try:
+                if float(node.params.get("mod_capacity", 1.0)) >= 1.0:
+                    continue
+            except (TypeError, ValueError):
+                continue
+            mode = str(node.params.get("routing_mode", DEFAULT_MOD_ROUTING_MODE))
+            if mode in CAUSAL_MOD_ROUTING_MODES:
+                continue
+            diagnostics.append(
+                LintDiagnostic(
+                    node_id=node.id,
+                    subgraph_id=scope,
+                    level="warn",
+                    message=(
+                        f"{node.type} '{node.id}': routing_mode={mode!r} computes the MoD "
+                        "top-k over the whole sequence, so future tokens decide which earlier "
+                        "tokens are processed (training-time leakage). Export and the Wind "
+                        "Tunnel refuse it; set routing_mode='causal_threshold' to train, or "
+                        "keep 'legacy' as an explicitly labelled inference-only experiment."
+                    ),
+                )
+            )
+    return diagnostics
+
+
 def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> InferenceResult:
     """Infer symbolic tensor shapes along topological order and compute split ledger."""
     edge_shapes: dict[str, TensorShape] = {}
     diagnostics: list[LintDiagnostic] = list(dag.diagnostics)
     ledger = LedgerSummary()
+    ledger.physical_depth = int(dag.total_residual_layers)
+    ledger.execution_depth = int(dag.execution_residual_layers)
 
     root_in = {
         port: [SymbolicDim(axis="B"), SymbolicDim(axis="S")]
@@ -1238,6 +1407,7 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
     # Parameters that no code path consumes are flagged once per blueprint definition,
     # and every enum-like value is checked against the single capability registry.
     _emit_capability_diagnostics(blueprint, diagnostics, semantics)
+    diagnostics.extend(_mod_causality_diagnostics(blueprint))
 
     if blueprint.l3_graphs:
         # Bare (legacy) keys shared by several scopes are ignored by codegen; say so

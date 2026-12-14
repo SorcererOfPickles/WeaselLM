@@ -374,6 +374,75 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
         dpg.add_text(f"  Baseline Match:     d={b.d_model}, L={b.n_layers}, Body={b.body_params:,}", parent=parent_tag)
 
     dpg.add_separator(parent=parent_tag)
+    # Depth semantics, stated once for every model: physical blocks vs executed stages,
+    # the deduplicated parameter count, and the FLOPs that scale with execution depth.
+    dpg.add_text(
+        f"DEPTH physical={lf.physical_depth} block(s) | execution={lf.execution_depth} stage(s) | "
+        f"unique params={lf.total_params:,} | execution FLOPs/token={lf.flops_per_token:,}",
+        parent=parent_tag,
+        wrap=380,
+        color=get_tokens()["text_secondary"],
+    )
+    if mod_cap is not None:
+        # Target capacity is a schedule knob; each layer's measured rate is the compute.
+        dpg.add_text(
+            (
+                "MoD per-layer activation (target capacity vs measured rate):"
+                if is_en()
+                else "MoD 逐层激活（目标容量 vs 实测激活率）:"
+            ),
+            parent=parent_tag,
+            color=get_tokens()["accent"],
+        )
+        details = list(getattr(state, "mod_layer_details", []) or [])
+        rates = list(getattr(state, "mod_layer_rates", []) or [])
+        if details:
+            for index, row in enumerate(details):
+                target = row.get("target_capacity")
+                actual = row.get("actual_rate")
+                target_txt = f"{float(target):.1%}" if isinstance(target, (int, float)) else "N/A"
+                actual_txt = f"{float(actual):.4%}" if isinstance(actual, (int, float)) else "N/A"
+                flops = row.get("actual_flops_per_token")
+                flops_txt = f" | FLOPs/token {int(flops):,}" if isinstance(flops, (int, float)) else ""
+                dpg.add_text(
+                    f"  {row.get('name', f'layer {index + 1}')}: target {target_txt} / measured {actual_txt}{flops_txt}",
+                    parent=parent_tag,
+                    wrap=380,
+                    color=get_tokens()["text_secondary"],
+                )
+        elif rates:
+            dpg.add_text(
+                "  " + ", ".join(f"{rate:.4%}" for rate in rates),
+                parent=parent_tag,
+                wrap=380,
+                color=get_tokens()["text_secondary"],
+            )
+        else:
+            dpg.add_text(
+                (
+                    "  N/A (run the Wind Tunnel to measure each layer)"
+                    if is_en()
+                    else "  N/A（运行风洞后逐层实测）"
+                ),
+                parent=parent_tag,
+                wrap=380,
+                color=get_tokens()["text_secondary"],
+            )
+        dpg.add_text(
+            (
+                "  Caveat: target capacity is NOT the compute ratio; with causal_threshold "
+                "per-layer rates vary (measured 3.125%-98.4375%, mean 49.02% in review). "
+                "Actual MoD FLOPs = dense x measured rate."
+                if is_en()
+                else "  注意：目标容量不等于实际计算比例；causal_threshold 下各层激活率差异很大"
+                "（评审实测 3.125%-98.4375%，均值 49.02%）。实际 MoD FLOPs = dense × 实测激活率。"
+            ),
+            parent=parent_tag,
+            wrap=380,
+            color=get_tokens()["accent"],
+        )
+
+    dpg.add_separator(parent=parent_tag)
     coverage = static_coverage_lines(lf)
     if coverage:
         dpg.add_text(

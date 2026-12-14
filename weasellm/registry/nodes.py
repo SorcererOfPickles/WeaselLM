@@ -17,6 +17,7 @@ from weasellm.schema import (
 )
 
 from weasellm.registry.capabilities import (
+    DEFAULT_MOD_ROUTING_MODE,
     LINEAR_ATTN_CHUNK,
     NOT_IMPLEMENTED,
     validate_params as validate_capability_params,
@@ -930,6 +931,102 @@ def _repeat_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
     return 0
 
 
+#: Upper bound on a weight-shared loop's execution depth (``Repeat.times`` and the
+#: generated ``num_loops`` override).  One execution is a full sequential pass over the
+#: block set, so 1024 is already far beyond a useful model; the bound exists to turn a
+#: typo into a named diagnostic/error instead of a runaway job.  Documented in SPEC.md.
+MAX_LOOP_DEPTH = 1024
+
+
+def _validate_loop_depth(node_id: str, name: str, raw: Any, subgraph_id: str | None) -> list[dict[str, Any]]:
+    """Validate a loop-depth value (``times`` or a runtime ``num_loops``).
+
+    ``1 <= depth <= MAX_LOOP_DEPTH`` and integral is the whole contract: 0/negative would
+    execute the block zero times (no logits), a non-integer would be truncated silently,
+    and an unbounded value can only be a typo.
+    """
+    if isinstance(raw, bool):
+        return [
+            {
+                "node_id": node_id,
+                "subgraph_id": subgraph_id,
+                "level": "error",
+                "message": f"Repeat {name} must be an integer in [1, {MAX_LOOP_DEPTH}], got {raw!r} (bool)",
+            }
+        ]
+    if isinstance(raw, float):
+        if not raw.is_integer():
+            return [
+                {
+                    "node_id": node_id,
+                    "subgraph_id": subgraph_id,
+                    "level": "error",
+                    "message": (
+                        f"Repeat {name} must be an integer in [1, {MAX_LOOP_DEPTH}], got "
+                        f"{raw!r}; a fractional loop depth would be truncated silently"
+                    ),
+                }
+            ]
+        raw = int(raw)
+    if isinstance(raw, str):
+        if raw.startswith("$"):
+            # Unresolved ``$var``: the compiler resolves it before this runs; validating
+            # the literal would report a false error on a raw blueprint.
+            return []
+        try:
+            raw = int(raw.strip())
+        except ValueError:
+            return [
+                {
+                    "node_id": node_id,
+                    "subgraph_id": subgraph_id,
+                    "level": "error",
+                    "message": (
+                        f"Repeat {name} must be an integer in [1, {MAX_LOOP_DEPTH}], got "
+                        f"{raw!r} (not an integer)"
+                    ),
+                }
+            ]
+    try:
+        depth = int(raw)
+    except (TypeError, ValueError):
+        return [
+            {
+                "node_id": node_id,
+                "subgraph_id": subgraph_id,
+                "level": "error",
+                "message": (
+                    f"Repeat {name} must be an integer in [1, {MAX_LOOP_DEPTH}], got {raw!r}"
+                ),
+            }
+        ]
+    if depth < 1:
+        return [
+            {
+                "node_id": node_id,
+                "subgraph_id": subgraph_id,
+                "level": "error",
+                "message": (
+                    f"Repeat {name} ({depth}) must be >= 1: a loop must execute its block "
+                    "at least once"
+                ),
+            }
+        ]
+    if depth > MAX_LOOP_DEPTH:
+        return [
+            {
+                "node_id": node_id,
+                "subgraph_id": subgraph_id,
+                "level": "error",
+                "message": (
+                    f"Repeat {name} ({depth}) exceeds MAX_LOOP_DEPTH={MAX_LOOP_DEPTH}: each "
+                    "execution is a full pass over the block set"
+                ),
+            }
+        ]
+    return []
+
+
 def _repeat_validate_config(
     node_id: str, p: dict[str, Any], subgraph_id: str | None
 ) -> list[dict[str, Any]]:
@@ -943,16 +1040,12 @@ def _repeat_validate_config(
                 "message": "Repeat subgraph must be non-empty",
             }
         ]
-    times = int(p.get("times", 1))
-    if times <= 0:
-        return [
-            {
-                "node_id": node_id,
-                "subgraph_id": subgraph_id,
-                "level": "error",
-                "message": f"Repeat times ({times}) must be > 0",
-            }
-        ]
+    for name in ("times", "inner_layers"):
+        if name not in p:
+            continue
+        issues = _validate_loop_depth(node_id, name, p[name], subgraph_id)
+        if issues:
+            return issues
     return []
 
 
@@ -1580,7 +1673,17 @@ _RAW_NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         category="FFN",
         inputs=("x",),
         outputs=("out",),
-        default_params={"dim": "$d_model", "mult": 2.6667},
+        default_params={
+            "dim": "$d_model",
+            "mult": 2.6667,
+            # MoD wrapper knobs, exposed here so the inspector can set them on the FFN
+            # itself (Repeat(mod_scope='ffn_only') propagates its own values to every
+            # SwiGLU of the block).  The routing mode default is the causal one: the old
+            # 'legacy' top-k leaked future tokens and was silently applied because this
+            # parameter was absent from the defaults.
+            "mod_capacity": 1.0,
+            "routing_mode": DEFAULT_MOD_ROUTING_MODE,
+        },
         milestone="M0",
         infer_shape=_swiglu_infer_shape,
         count_params=_swiglu_count_params,
@@ -1652,6 +1755,10 @@ _RAW_NODE_REGISTRY: dict[NodeType, NodeSpec] = {
             # the inspector only renders parameters that already exist on the node.
             "mod_capacity": 1.0,
             "mod_scope": "block",
+            # Governs every MoD wrapper this Repeat schedules, including the per-SwiGLU
+            # wrappers of an ffn_only subgraph.  'causal_threshold' is the only mode that
+            # is safe on an autoregressive training path.
+            "routing_mode": DEFAULT_MOD_ROUTING_MODE,
         },
         milestone="M0",
         infer_shape=_repeat_infer_shape,
@@ -1883,7 +1990,7 @@ _RAW_NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         default_params={
             "dim": "$d_model",
             "capacity": 0.5,
-            "routing_mode": "legacy",
+            "routing_mode": DEFAULT_MOD_ROUTING_MODE,
             "residual_inner": True,
         },
         milestone="M1",

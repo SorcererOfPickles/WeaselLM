@@ -193,24 +193,17 @@ def _residual_signature(blueprint: ArchBlueprint) -> tuple[int, tuple[int, ...]]
     return root_adds, tuple(sorted(per_block))
 
 
-def _execution_depth(blueprint: ArchBlueprint) -> int:
-    depth = 0
-    for node in blueprint.graph.nodes:
-        if node.type != "Repeat":
-            continue
-        times = node.params.get("times", 1)
-        if isinstance(times, bool):
-            continue
-        if isinstance(times, (int, float)):
-            depth += int(times)
-        elif isinstance(times, str):
-            # The inspector stores free-text params as strings; a literal "2" is a
-            # real depth of 2, not 0.  ``$vars`` are resolved before this runs.
-            try:
-                depth += int(times.strip())
-            except ValueError:
-                continue
-    return depth
+def _depth_pair(blueprint: ArchBlueprint) -> tuple[int, int]:
+    """``(physical, execution)`` residual depth from the compiler's own DAG analysis.
+
+    Physical depth counts distinct block sets (a fully-tied loop is 1); execution depth
+    counts block executions per forward (the same loop is ``times``).  Using
+    ``analyze_dag`` here keeps the fidelity report and the ledger from disagreeing.
+    """
+    from weasellm.compiler.dag import analyze_dag
+
+    dag = analyze_dag(blueprint)
+    return int(dag.total_residual_layers), int(dag.execution_residual_layers)
 
 
 def _binding_text(semantics) -> str:
@@ -250,6 +243,9 @@ def build_proxy_fidelity_report(blueprint: ArchBlueprint) -> dict:
     residual_before = f"{list(original_per_block)} per block, {original_root_adds} at root"
     residual_after = f"{list(proxy_per_block)} per block, {proxy_root_adds} at root"
 
+    original_physical, original_execution = _depth_pair(original)
+    proxy_physical, proxy_execution = _depth_pair(proxy)
+
     oc, pc = original.global_config, proxy.global_config
     rows = [
         _fidelity_row("topology", "Graph topology", topology_before, topology_after),
@@ -267,10 +263,16 @@ def build_proxy_fidelity_report(blueprint: ArchBlueprint) -> dict:
             _ratio_text(pc.n_heads, pc.n_kv_heads),
         ),
         _fidelity_row(
+            "physical_depth",
+            "Physical depth",
+            str(original_physical),
+            str(proxy_physical),
+        ),
+        _fidelity_row(
             "depth",
             "Execution depth",
-            str(_execution_depth(original)),
-            str(_execution_depth(proxy)),
+            str(original_execution),
+            str(proxy_execution),
         ),
         _fidelity_row(
             "vocabulary", "Vocabulary", str(original_sem.vocab_size), str(proxy_sem.vocab_size)
@@ -431,6 +433,10 @@ class AppState:
         self.wheel_zoom_mode: bool = False
         #: Measured MoD activation rate from a wind-tunnel run (None = never measured).
         self.mod_actual_rate: float | None = None
+        #: Per-layer measured rates (one per emitted MoDWrapper, graph order) and the
+        #: full rows (target capacity + FLOPs effect) from the run's summary.
+        self.mod_layer_rates: list[float] = []
+        self.mod_layer_details: list[dict] = []
         # Wind Tunnel lifecycle + last summary, rendered by the results panel.
         self.wt_status: str = WT_IDLE
         self.wt_result: dict | None = None
@@ -1732,6 +1738,24 @@ class AppState:
         unsupported = self.unsupported_operator_configuration()
         if unsupported:
             return unsupported
+        # A leaky Mixture-of-Depths router is a *training* defect, not a design choice:
+        # the Wind Tunnel trains, so 'legacy' is refused here unconditionally (no opt-in).
+        from weasellm.compiler.codegen import mod_causality_findings
+
+        leaky = mod_causality_findings(self.blueprint)
+        if leaky:
+            lines = [
+                f"  - {item['type']} `{item['node']}` @{item['scope']}: "
+                f"{item['parameter']}={item['value']!r} — {item['reason']}"
+                for item in leaky
+            ]
+            return (
+                "无法运行风洞：Mixture-of-Depths 的 routing_mode='legacy' 会在训练中泄漏未来 token"
+                " / Wind Tunnel refused: leaky Mixture-of-Depths routing\n"
+                + "\n".join(lines)
+                + "\n改为 routing_mode='causal_threshold'（新模型默认值）后再训练。"
+                " / Use routing_mode='causal_threshold' (the default for new models) to train."
+            )
         # Non-causal operators are allowed in design/export, but the Wind Tunnel is an
         # autoregressive comparison: refuse unless the experiment was explicitly opted in.
         non_causal = self.non_causal_configuration()
@@ -1821,6 +1845,10 @@ class AppState:
             "causal": bool((summary or {}).get("causal", not non_causal.get("active"))),
             "non_causal_label": non_causal.get("label"),
             "non_causal": non_causal,
+            # Per-layer measured Mixture-of-Depths activation + its compute effect.  The
+            # target capacity is kept *next to* (not instead of) the measured rate: with
+            # causal_threshold a target of 50% can produce 3.125%-98.4375% per layer.
+            "mod_activation": self._mod_activation_payload(summary),
             "equal_tokens": bool((summary or {}).get("equal_tokens", self.wt_equal_tokens)),
             "controls": {
                 "device": self.wt_device,
@@ -1839,6 +1867,50 @@ class AppState:
             "fidelity": fidelity,
             "error": self.wt_error,
             "log_path": str(self.bench_log_path) if self.bench_log_path is not None else None,
+        }
+
+    def _mod_activation_payload(self, summary: dict | None) -> dict:
+        """Per-layer MoD activation record for ``last_run.json``.
+
+        Source of truth is the run's own summary (written by bench.py from the model's
+        measured masks).  When an older run has no ``mod`` block but this session parsed
+        the per-layer stdout line, those rates are reported with ``source="stdout"``;
+        a run without any MoD wrapper reports ``active: false``.
+        """
+        block = (summary or {}).get("mod")
+        if isinstance(block, dict) and block.get("per_layer"):
+            payload = dict(block)
+            payload["source"] = "bench_summary"
+            payload["active"] = True
+            return payload
+        if self.mod_layer_rates:
+            return {
+                "active": True,
+                "source": "stdout",
+                "routing_mode": None,
+                "per_layer": list(self.mod_layer_details)
+                or [{"name": f"layer {i + 1}", "actual_rate": r} for i, r in enumerate(self.mod_layer_rates)],
+                "mean_actual_rate": sum(self.mod_layer_rates) / len(self.mod_layer_rates),
+                "mean_target_capacity": None,
+                "target_to_actual_ratio": None,
+                "compute_effect": None,
+                "caveat": (
+                    "Target capacity is a schedule knob, not the compute ratio; each layer's "
+                    "rate is measured independently."
+                ),
+            }
+        return {
+            "active": False,
+            "source": None,
+            "per_layer": [],
+            "mean_actual_rate": None,
+            "mean_target_capacity": None,
+            "target_to_actual_ratio": None,
+            "compute_effect": None,
+            "caveat": (
+                "No Mixture-of-Depths wrapper in this run; target capacity and measured "
+                "activation are both N/A."
+            ),
         }
 
     def write_wind_tunnel_results(self, status: str | None = None) -> Path | None:
@@ -1892,6 +1964,18 @@ class AppState:
         self.wt_out_dir = path.parent.parent
         self.wt_result = summary
         self.wt_result_origin = WT_RESULT_DISK
+        # Per-layer MoD numbers travel with the persisted record (never only in stdout).
+        mod_block = payload.get("mod_activation")
+        if isinstance(mod_block, dict) and mod_block.get("per_layer"):
+            self.mod_layer_details = list(mod_block["per_layer"])
+            rates = [
+                float(row.get("actual_rate", 0.0))
+                for row in mod_block["per_layer"]
+                if isinstance(row, dict)
+            ]
+            if rates:
+                self.mod_layer_rates = rates
+                self.mod_actual_rate = sum(rates) / len(rates)
         loaded_at = payload.get("finished_at") or payload.get("started_at")
         if not loaded_at:
             try:
@@ -1987,6 +2071,8 @@ class AppState:
         self.bench_eta_text = "[Smoke Test] 风洞启动中，预计约 5-15 秒..." if self.wt_synthetic else "风洞启动中..."
         # B9: a new run has not measured anything yet; never show a stale rate.
         self.mod_actual_rate = None
+        self.mod_layer_rates = []
+        self.mod_layer_details = []
         self.wt_status = WT_RUNNING
         self.wt_result = None
         self.wt_result_origin = None
@@ -2099,6 +2185,27 @@ class AppState:
                 return value
         return None
 
+    @staticmethod
+    def parse_mod_layer_rates(text: str) -> list[float]:
+        """Per-layer measured activation rates from ``mod_layer_rates=a,b,c``.
+
+        With ``causal_threshold`` every token is gated independently, so a single
+        aggregate rate hides layers that route 3% and layers that route 98%.  The bench
+        prints one rate per emitted MoDWrapper; the panel shows all of them.
+        """
+        match = re.search(r"mod_layer_rates=([0-9.,eE+-]+)", text or "")
+        if match is None:
+            return []
+        rates: list[float] = []
+        for raw in match.group(1).split(","):
+            try:
+                value = float(raw)
+            except ValueError:
+                continue
+            if 0.0 <= value <= 1.0:
+                rates.append(value)
+        return rates
+
     def poll_wind_tunnel(self, force: bool = False) -> bool:
         # Only ingest the log while a run is actually active.  After a refusal (Lite,
         # L3 literal dims, missing tokenizer/bench.py) no run exists, so re-reading a
@@ -2125,6 +2232,14 @@ class AppState:
                     self.wt_result_origin = WT_RESULT_SESSION
                     self.wt_result_loaded_at = None
                     self.wt_result_from_session = False
+                    mod_block = rec.get("mod") or {}
+                    if isinstance(mod_block, dict) and mod_block.get("per_layer"):
+                        self.mod_layer_details = list(mod_block["per_layer"])
+                        self.mod_layer_rates = [
+                            float(row.get("actual_rate", 0.0))
+                            for row in mod_block["per_layer"]
+                            if isinstance(row, dict)
+                        ]
                     continue
                 if rec.get("model") == "Proxy":
                     self.proxy_steps.append(float(len(self.proxy_steps) + 1))
@@ -2147,6 +2262,16 @@ class AppState:
             measured = self.parse_mod_active_rate(out)
             if measured is not None:
                 self.mod_actual_rate = measured
+            layer_rates = self.parse_mod_layer_rates(out)
+            if layer_rates:
+                # Keep the per-layer numbers even when the run wrote no JSONL summary
+                # (the aggregate is still shown, the breakdown is not lost).
+                self.mod_layer_rates = layer_rates
+                if not self.mod_layer_details:
+                    self.mod_layer_details = [
+                        {"name": f"layer {i + 1}", "actual_rate": rate}
+                        for i, rate in enumerate(layer_rates)
+                    ]
             self.last_log = raw_log if raw_log.startswith("[Smoke Test]") else f"[Smoke Test] {raw_log}"
             returncode = int(self.bench_proc.returncode or 0)
             self.wt_returncode = returncode

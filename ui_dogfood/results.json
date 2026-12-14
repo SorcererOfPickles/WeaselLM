@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-14T02:04:34.789484+00:00",
-  "git_sha": "3aa8ce82171cb4aeb10164fba1a216e53bf164fc",
-  "duration_s": 27.1,
+  "generated_at": "2026-12-14T03:19:58.011958+00:00",
+  "git_sha": "46b6e0861ea90f239b55eedbfb30b222e11a5be3",
+  "duration_s": 27.4,
   "viewport": "1680x1000",
   "workflows": [
     {
@@ -228,7 +228,7 @@
         {
           "label": "Repeat references the block created by the GUI action",
           "ok": true,
-          "evidence": "params={'subgraph': 'block_1', 'times': '$n_layers', 'share_weights': False, 'inner_layers': 1, 'param_scope': 'per_layer', 'scalable': True, 'mod_capacity': 1.0, 'mod_scope': 'block'}"
+          "evidence": "params={'subgraph': 'block_1', 'times': '$n_layers', 'share_weights': False, 'inner_layers': 1, 'param_scope': 'per_layer', 'scalable': True, 'mod_capacity': 1.0, 'mod_scope': 'block', 'routing_mode': 'causal_threshold'}"
         },
         {
           "label": "chain edges wired through the GUI link callback",
@@ -253,7 +253,7 @@
         {
           "label": "blank -> new block -> Repeat -> connect exports successfully",
           "ok": true,
-          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.4 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.3 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
         },
         {
           "label": "Repeat deleted",
@@ -421,7 +421,7 @@
         {
           "label": "L2 attention panel shows the head counts read-only",
           "ok": true,
-          "evidence": "L2 texts=['linear_attn 不可选（NOT_IMPLEMENTED）：No codegen implementation exists. Before RC2 this value fell through to a non-causal full attention (is_causal=False), i.e. the operator silently computed something else; the inspector used to offer it.', '注意力头数 n_heads = 8    |    KV 分组头数 n_kv_heads = 4（L1 可编辑，此处只读）', '工作原理科普：注意力模块如何“读懂上下文”？', '• 注意力模块会让句子里的每个词去“回头看”前面的词，找出最相关的信息并加权汇总，从而理解代词指代与前后文逻辑。', '• 切换到「局部滑窗」可大幅降低超长文本的显存占用；开启「QK 数值稳压」则能让深层网络训练更平稳、不易梯度爆炸。', '• 「双向注意力」是非因果实验选项：它会让 token 看到未来，只适合编码器/前缀模块，导出时会给出警告。']"
+          "evidence": "L2 texts=[\"linear_attn 不可选（NOT_IMPLEMENTED）：Deprecated alias, not a mask. The loader migrates it to mechanism='linear' + mask_type='causal' with a visible deprecation message; a bare value that reaches codegen is refused here instead of being reinterpreted.\", '注意力头数 n_heads = 8    |    KV 分组头数 n_kv_heads = 4（L1 可编辑，此处只读）', '工作原理科普：注意力模块如何“读懂上下文”？', '• 注意力模块会让句子里的每个词去“回头看”前面的词，找出最相关的信息并加权汇总，从而理解代词指代与前后文逻辑。', '• 切换到「局部滑窗」可大幅降低超长文本的显存占用；开启「QK 数值稳压」则能让深层网络训练更平稳、不易梯度爆炸。', '• 「双向注意力」是非因果实验选项：它会让 token 看到未来，只适合编码器/前缀模块，导出时会给出警告。']"
         }
       ],
       "notes": [
@@ -529,12 +529,12 @@
         {
           "label": "head-override L3 conversion is offered (not silently disabled)",
           "ok": true,
-          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x0000016B2AA08A40>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
+          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x000001C9522D2660>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
         },
         {
           "label": "head-override L3 export verifies (no reshape crash)",
           "ok": true,
-          "evidence": "last_dry_run_ok=True; log='已导出到 C:\\\\Users\\\\Zian Xu\\\\weasellm_exports\\n导出完成 (0.0 s)\\n校验通过 (2.1 s)\\nDRY-RUN OK: logits shape=(2, 16, 32000)'"
+          "evidence": "last_dry_run_ok=True; log='已导出到 C:\\\\Users\\\\Zian Xu\\\\weasellm_exports\\n导出完成 (0.0 s)\\n校验通过 (2.2 s)\\nDRY-RUN OK: logits shape=(2, 16, 32000)'"
         },
         {
           "label": "K/V projections use literal widths that match SDPA_Core",
@@ -544,7 +544,7 @@
         {
           "label": "SDPA_Core inherits the node head counts",
           "ok": true,
-          "evidence": "sdpa={'mask_type': 'causal', 'window_size': 512, 'scale': 0.0, 'dim': 256, 'n_heads': 4, 'n_kv_heads': 1, 'rope_mode': 'self', 'rope_base': 10000.0, 'attn_softcap': 0.0, 'qk_norm': False, 'value_residual': False, 'lambda_init': 1.0}"
+          "evidence": "sdpa={'mask_type': 'causal', 'mechanism': 'sdpa', 'window_size': 512, 'scale': 0.0, 'dim': 256, 'n_heads': 4, 'n_kv_heads': 1, 'rope_mode': 'self', 'rope_base': 10000.0, 'attn_softcap': 0.0, 'qk_norm': False, 'value_residual': False, 'lambda_init': 1.0}"
         },
         {
           "label": "exported head-override model runs a real forward pass",
@@ -584,7 +584,7 @@
         {
           "label": "convert button is enabled",
           "ok": true,
-          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x0000016B2AA085E0>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
+          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x000001C9522D27A0>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
         },
         {
           "label": "L3 graph is custom after conversion",
@@ -604,7 +604,7 @@
         {
           "label": "L3 node param stored",
           "ok": true,
-          "evidence": "{'mask_type': 'causal', 'window_size': 512, 'scale': 0.0, 'dim': '$d_model', 'n_heads': '$n_heads', 'n_kv_heads': '$n_kv_heads', 'rope_mode': 'self', 'rope_base': 10000.0, 'attn_softcap': 12.5, 'qk_norm': False, 'value_residual': False, 'lambda_init': 1.0}"
+          "evidence": "{'mask_type': 'causal', 'mechanism': 'sdpa', 'window_size': 512, 'scale': 0.0, 'dim': '$d_model', 'n_heads': '$n_heads', 'n_kv_heads': '$n_kv_heads', 'rope_mode': 'self', 'rope_base': 10000.0, 'attn_softcap': 12.5, 'qk_norm': False, 'value_residual': False, 'lambda_init': 1.0}"
         },
         {
           "label": "export after the L3 edit succeeded",
@@ -619,7 +619,7 @@
         {
           "label": "emitted code carries the edited L3 param",
           "ok": true,
-          "evidence": "class SDPA_Core(nn.Module):;         self.sdpa = SDPA_Core(mask_type='causal', scale=0.0, n_heads=16, n_kv_heads=4, rope_mode='self', max_seq_len=4096, window_size=512, qk_norm=False, attn_softcap=12.5, value_residual=False, lambda_init=1.0, dim=1024, rope_base=10000.0)"
+          "evidence": "class SDPA_Core(nn.Module):;         self.sdpa = SDPA_Core(mask_type='causal', mechanism='sdpa', scale=0.0, n_heads=16, n_kv_heads=4, rope_mode='self', max_seq_len=4096, window_size=512, qk_norm=False, attn_softcap=12.5, value_residual=False, lambda_init=1.0, dim=1024, rope_base=10000.0)"
         },
         {
           "label": "materialised L3 graph took over codegen (no Attention module for attn)",
@@ -759,12 +759,12 @@
         {
           "label": "preset ships mod_capacity 0.5",
           "ok": true,
-          "evidence": "{'subgraph': 'llama_block', 'times': '$n_layers', 'share_weights': False, 'scalable': True, 'mod_capacity': 0.5, 'mod_scope': 'ffn_only'}"
+          "evidence": "{'subgraph': 'llama_block', 'times': '$n_layers', 'share_weights': False, 'scalable': True, 'mod_capacity': 0.5, 'mod_scope': 'ffn_only', 'routing_mode': 'causal_threshold'}"
         },
         {
           "label": "preset ships ffn_only scope",
           "ok": true,
-          "evidence": "{'subgraph': 'llama_block', 'times': '$n_layers', 'share_weights': False, 'scalable': True, 'mod_capacity': 0.5, 'mod_scope': 'ffn_only'}"
+          "evidence": "{'subgraph': 'llama_block', 'times': '$n_layers', 'share_weights': False, 'scalable': True, 'mod_capacity': 0.5, 'mod_scope': 'ffn_only', 'routing_mode': 'causal_threshold'}"
         },
         {
           "label": "L0 graph edit mode on",
@@ -774,7 +774,7 @@
         {
           "label": "inspector wrote mod_capacity",
           "ok": true,
-          "evidence": "{'subgraph': 'llama_block', 'times': '$n_layers', 'share_weights': False, 'scalable': True, 'mod_capacity': 0.25, 'mod_scope': 'ffn_only'}"
+          "evidence": "{'subgraph': 'llama_block', 'times': '$n_layers', 'share_weights': False, 'scalable': True, 'mod_capacity': 0.25, 'mod_scope': 'ffn_only', 'routing_mode': 'causal_threshold'}"
         },
         {
           "label": "ledger MoD TARGET reflects the new capacity",
@@ -789,7 +789,7 @@
         {
           "label": "MoD export verified",
           "ok": true,
-          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.4 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.5 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
         },
         {
           "label": "emitted code contains the MoD wrapper",
@@ -799,7 +799,12 @@
         {
           "label": "MoD wrapper carries the configured capacity",
           "ok": true,
-          "evidence": "MoDWrapper lines=['class MoDWrapper(nn.Module):', 'self.ffn = MoDWrapper(SwiGLU(dim=1024, mult=2.6667), 1024, 0.25, residual_inner=False)']"
+          "evidence": "MoDWrapper lines=[\"self.ffn = MoDWrapper(SwiGLU(dim=1024, mult=2.6667), 1024, 0.25, residual_inner=False, routing_mode='causal_threshold')\"]"
+        },
+        {
+          "label": "MoD wrapper names the causal routing mode (never legacy)",
+          "ok": true,
+          "evidence": "MoDWrapper lines=[\"self.ffn = MoDWrapper(SwiGLU(dim=1024, mult=2.6667), 1024, 0.25, residual_inner=False, routing_mode='causal_threshold')\"]"
         }
       ],
       "notes": [],
@@ -880,7 +885,7 @@
         {
           "label": "undo returned to the pre-edit project",
           "ok": true,
-          "evidence": "4 undos, hash=c51449c3f4e2 vs c51449c3f4e2"
+          "evidence": "4 undos, hash=84125fecac2a vs 84125fecac2a"
         },
         {
           "label": "undo count matches the four edits",
@@ -905,22 +910,22 @@
         {
           "label": "project file written",
           "ok": true,
-          "evidence": "project_path=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project\\dogfood_project.loom"
+          "evidence": "project_path=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project\\dogfood_project.loom"
         },
         {
           "label": "saved file is a .loom",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project\\dogfood_project.loom"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project\\dogfood_project.loom"
         },
         {
           "label": "the first save wrote a project package folder",
           "ok": true,
-          "evidence": "package=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project"
+          "evidence": "package=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project"
         },
         {
           "label": "the package folder became the export target",
           "ok": true,
-          "evidence": "export_dir=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project package=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project"
+          "evidence": "export_dir=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project package=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project"
         },
         {
           "label": "project is clean after save",
@@ -950,7 +955,7 @@
         {
           "label": "restored blueprint_hash equals the saved one",
           "ok": true,
-          "evidence": "5fb9a0f9bace3ad1 vs 5fb9a0f9bace3ad1"
+          "evidence": "64c7d7f07982061d vs 64c7d7f07982061d"
         },
         {
           "label": "restored ledger matches the saved ledger",
@@ -964,7 +969,7 @@
         }
       ],
       "notes": [
-        "Save uses the shared FileBrowserDialog: navigate -> name -> accept() wrote the project package C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project\\dogfood_project.loom (the .loom beside full_model/ and wind_tunnel/); no direct save_to_path shortcut."
+        "Save uses the shared FileBrowserDialog: navigate -> name -> accept() wrote the project package C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project\\dogfood_project.loom (the .loom beside full_model/ and wind_tunnel/); no direct save_to_path shortcut."
       ],
       "error": null
     },
@@ -1038,7 +1043,7 @@
         {
           "label": "wind tunnel finished",
           "ok": true,
-          "evidence": "log='p32 autocast=off grad_scaler=off capability=n/a | equal_tokens=True | autocast_verified=False\\nModel | Body Params | Total Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,318,656 (exact) | 6,367,232 (exact) | 16,046,064 (estimated) | 8.3045+-0.0000 | 4042.14 | n/a | 3795 | 256 | 0.07\\nLlamaBaseline | 5,359,680 (exact) | 6,015,040 (exact) | 61,837,440 (estimated) | 7.9296+-0.0000 | 2778.25 | n/a | 2569 | 256 | 0.10'"
+          "evidence": "log='49,088 target=393,408 actual=409,800\\n  enc2.0.ffn: target=37.5% actual=65.6250% (21/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=688,464\\n  enc2.1.ffn: target=37.5% actual=53.1250% (17/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=557,328\\n  enc2.2.ffn: target=37.5% actual=56.2500% (18/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=590,112\\n  enc2.3.ffn: target=37.5% actual=37.5000% (12/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=393,408'"
         },
         {
           "label": "wind tunnel produced loss points",
@@ -1048,7 +1053,7 @@
         {
           "label": "wind-tunnel log exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project\\wind_tunnel\\bench_log.jsonl"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project\\wind_tunnel\\bench_log.jsonl"
         },
         {
           "label": "metrics were emitted",
@@ -1058,7 +1063,7 @@
         {
           "label": "val_ppl produced for both models",
           "ok": true,
-          "evidence": "run output tail='p32 autocast=off grad_scaler=off capability=n/a | equal_tokens=True | autocast_verified=False\\nModel | Body Params | Total Params | FLOPs/tok | Val Loss (mean+-std) | Val PPL | Peak VRAM (MB) | Throughput (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,318,656 (exact) | 6,367,232 (exact) | 16,046,064 (estimated) | 8.3045+-0.0000 | 4042.14 | n/a | 3795 | 256 | 0.07\\nLlamaBaseline | 5,359,680 (exact) | 6,015,040 (exact) | 61,837,440 (estimated) | 7.9296+-0.0000 | 2778.25 | n/a | 2569 | 256 | 0.10'; record keys=['compare_label', 'compare_mode', 'device', 'dtype', 'equal_tokens', 'event', 'execution', 'flops_basis', 'flops_match', 'match_error', 'match_mode', 'mode', 'models', 'seeds', 'vocab_size']"
+          "evidence": "run output tail='49,088 target=393,408 actual=409,800\\n  enc2.0.ffn: target=37.5% actual=65.6250% (21/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=688,464\\n  enc2.1.ffn: target=37.5% actual=53.1250% (17/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=557,328\\n  enc2.2.ffn: target=37.5% actual=56.2500% (18/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=590,112\\n  enc2.3.ffn: target=37.5% actual=37.5000% (12/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=393,408'; record keys=['causal', 'compare_label', 'compare_mode', 'device', 'dtype', 'equal_tokens', 'event', 'execution', 'flops_basis', 'flops_match', 'match_error', 'match_mode', 'mod', 'mode', 'models', 'non_causal', 'non_causal_label', 'seeds', 'vocab_size']"
         },
         {
           "label": "per-step JSONL carries the training loss",
@@ -1068,17 +1073,32 @@
         {
           "label": "JSONL carries measured validation metrics (one final record per run)",
           "ok": true,
-          "evidence": "val_records=2 keys=['compare_label', 'compare_mode', 'device', 'dtype', 'equal_tokens', 'event', 'execution', 'flops_basis', 'flops_match', 'match_error', 'match_mode', 'mode', 'models', 'seeds', 'vocab_size']"
+          "evidence": "val_records=2 keys=['causal', 'compare_label', 'compare_mode', 'device', 'dtype', 'equal_tokens', 'event', 'execution', 'flops_basis', 'flops_match', 'match_error', 'match_mode', 'mod', 'mode', 'models', 'non_causal', 'non_causal_label', 'seeds', 'vocab_size']"
         },
         {
           "label": "wind tunnel reported a measured MoD activation rate",
           "ok": true,
-          "evidence": "run output tail=' (s)\\nProxy | 5,318,656 (exact) | 6,367,232 (exact) | 16,046,064 (estimated) | 8.3045+-0.0000 | 4042.14 | n/a | 3795 | 256 | 0.07\\nLlamaBaseline | 5,359,680 (exact) | 6,015,040 (exact) | 61,837,440 (estimated) | 7.9296+-0.0000 | 2778.25 | n/a | 2569 | 256 | 0.10'"
+          "evidence": "run output tail='arget=393,408 actual=557,328\\n  enc2.2.ffn: target=37.5% actual=56.2500% (18/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=590,112\\n  enc2.3.ffn: target=37.5% actual=37.5000% (12/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=393,408'"
         },
         {
           "label": "state.mod_actual_rate captured the measured rate",
           "ok": true,
           "evidence": "state.mod_actual_rate=0.4875"
+        },
+        {
+          "label": "wind tunnel printed per-layer MoD activation rates",
+          "ok": true,
+          "evidence": "run output tail='/token dense=1,049,088 target=393,408 actual=688,464\\n  enc2.1.ffn: target=37.5% actual=53.1250% (17/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=557,328\\n  enc2.2.ffn: target=37.5% actual=56.2500% (18/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=590,112\\n  enc2.3.ffn: target=37.5% actual=37.5000% (12/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=393,408'"
+        },
+        {
+          "label": "state captured per-layer MoD rates (target capacity is not the compute ratio)",
+          "ok": true,
+          "evidence": "state.mod_layer_rates=[0.351562, 0.617188, 0.546875, 0.390625, 0.65625, 0.53125, 0.5625, 0.375]"
+        },
+        {
+          "label": "last_run.json persists the per-layer Mixture-of-Depths activation",
+          "ok": true,
+          "evidence": "last_run=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project\\wind_tunnel\\last_run.json"
         },
         {
           "label": "ledger ACTUAL cell shows the measured rate",
@@ -1091,59 +1111,69 @@
           "evidence": "ledger tail=[\"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\", \"  [WARN] Chunk node 'chunk2': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a multiple of chunk_size; the flag is never read, so False does not disable padding.\", \"  [WARN] Unchunk node 'unchunk2': source_chunk='chunk2' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: Advisory only: the compiler binds each Unchunk to the Chunk it unwinds, structurally from the DAG (LIFO under nesting), never from this name.\", \"  [WARN] Unchunk node 'unchunk1': source_chunk='chunk1' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: Advisory only: the compiler binds each Unchunk to "
         },
         {
+          "label": "ledger lists per-layer MoD activation (target vs measured)",
+          "ok": true,
+          "evidence": "ledger tail=['  llama_block.ffn [flops] ≈6,292,224 — MoD target capacity 37.5%: the FLOPs are the target, not the measured activation rate (reported per layer by the Wind Tunnel; actual compute = dense x measured rate)', '静态体检 (6)', '  [WARN] attn: window=64 but KV cache still allocated at full context length (no rolling cache)', \"  [WARN] Chunk node 'chunk1': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a multiple of chunk_size; the flag is never read, so False does not disable padding.\", \"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\", \"  [WARN] Chunk node 'chunk2': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a mu"
+        },
+        {
+          "label": "ledger states that target capacity is not the compute ratio",
+          "ok": true,
+          "evidence": "ledger tail=['  llama_block.ffn [flops] ≈6,292,224 — MoD target capacity 37.5%: the FLOPs are the target, not the measured activation rate (reported per layer by the Wind Tunnel; actual compute = dense x measured rate)', '静态体检 (6)', '  [WARN] attn: window=64 but KV cache still allocated at full context length (no rolling cache)', \"  [WARN] Chunk node 'chunk1': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a multiple of chunk_size; the flag is never read, so False does not disable padding.\", \"  [WARN] Repeat node 'enc1': mod_scope='ffn_only' is experimental. supported values are: 'block', 'ffn_only'. Reason: The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. Caveat: Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters.\", \"  [WARN] Chunk node 'chunk2': pad_to_multiple='True' is accepted but has no effect. The parameter is never read by codegen; no value changes the computation. Reason: The emitted Chunk always pads with F.pad to a mu"
+        },
+        {
           "label": "non-synthetic run really used the local corpus",
           "ok": true,
-          "evidence": "log='put (tok/s) | Effective Tokens | Elapsed (s)\\nProxy | 5,318,656 (exact) | 6,367,232 (exact) | 16,046,064 (estimated) | 8.3045+-0.0000 | 4042.14 | n/a | 3795 | 256 | 0.07\\nLlamaBaseline | 5,359,680 (exact) | 6,015,040 (exact) | 61,837,440 (estimated) | 7.9296+-0.0000 | 2778.25 | n/a | 2569 | 256 | 0.10'"
+          "evidence": "log='32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=557,328\\n  enc2.2.ffn: target=37.5% actual=56.2500% (18/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=590,112\\n  enc2.3.ffn: target=37.5% actual=37.5000% (12/32 tokens) FLOPs/token dense=1,049,088 target=393,408 actual=393,408'"
         },
         {
           "label": "export action verified the model",
           "ok": true,
-          "evidence": "已导出到 C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project\n导出完成 (0.0 s)\n校验通过 (2.4 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "已导出到 C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project\n导出完成 (0.0 s)\n校验通过 (2.4 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
         },
         {
           "label": "export target is the saved project package",
           "ok": true,
-          "evidence": "export_dir=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project project_path=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project\\dogfood_project.loom"
+          "evidence": "export_dir=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project project_path=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project\\dogfood_project.loom"
         },
         {
           "label": "the package folder holds the .loom next to the export bundle",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project\\dogfood_project.loom missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project\\dogfood_project.loom missing"
         },
         {
           "label": "bundle contains full_model/model.py",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project\\full_model\\model.py missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project\\full_model\\model.py missing"
         },
         {
           "label": "bundle contains full_model/config.json",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project\\full_model\\config.json missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project\\full_model\\config.json missing"
         },
         {
           "label": "bundle contains wind_tunnel/bench.py",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project\\wind_tunnel\\bench.py missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project\\wind_tunnel\\bench.py missing"
         },
         {
           "label": "bundle contains wind_tunnel/model_proxy.py",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project\\wind_tunnel\\model_proxy.py missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project\\wind_tunnel\\model_proxy.py missing"
         },
         {
           "label": "bundle contains wind_tunnel/baseline_spec.json",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project\\wind_tunnel\\baseline_spec.json missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project\\wind_tunnel\\baseline_spec.json missing"
         },
         {
           "label": "bundle contains architecture.json",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_ixk3quks\\dogfood_project\\architecture.json missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_nk3tqv8y\\dogfood_project\\architecture.json missing"
         },
         {
           "label": "exported bench.py --dry-run passes",
           "ok": true,
-          "evidence": "rc=0 out='[wind tunnel] requested device=auto dtype=fp32\\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\\n[wind tunnel] compare mode=body equal_tokens=True\\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.3721\\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n'"
+          "evidence": "rc=0 out='[wind tunnel] requested device=auto dtype=fp32\\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\\n[wind tunnel] compare mode=body equal_tokens=True\\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.5235\\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n'"
         }
       ],
       "notes": [
@@ -1160,6 +1190,6 @@
     "manifest": null,
     "loom": null
   },
-  "bench_dry_run": "[wind tunnel] requested device=auto dtype=fp32\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\n[wind tunnel] compare mode=body equal_tokens=True\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.3721\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a",
+  "bench_dry_run": "[wind tunnel] requested device=auto dtype=fp32\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\n[wind tunnel] compare mode=body equal_tokens=True\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.5235\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a",
   "failed": []
 }

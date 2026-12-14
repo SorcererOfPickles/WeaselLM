@@ -230,3 +230,45 @@ class LintDiagnostic(BaseModel):
 - **M1 (Full Compiler Core & Rigorous Ledger)：** 补全 `DimExpr` 多轴代数、完整拆分账本（Body/Embed/FLOPs）、DAG Fuzz 测试与 ZIP/目录导出。
 - **M2 (DearPyGui Open-Source Desktop Studio)：** 搭建独立原生窗口（High-DPI + CJK 字体）、`dpg.node_editor` 交互画布（Undo/Redo、多选对齐、Subgraph 标签页）、属性检查器、实时账本与 Linter 标红、subprocess `--dry-run` 与风洞实时 `dpg.plot` 曲线。
 - **M3 (Experimental Primitives & Presets)：** 补齐 `Chunk`/`Unchunk`（masked mean + `orig_len` 显式流转）、Cross-Attention、`MoE`（函数式 `aux_loss`），交付 `Looped` 与 `PHOTON` 预设并通过全套等价性与风洞验证。
+
+---
+
+## 8. Depth / Routing Semantics (normative)
+
+The full reference is [`docs/LOOP_AND_MOD_SEMANTICS.md`](docs/LOOP_AND_MOD_SEMANTICS.md);
+the four rules below are normative and are enforced by tests.
+
+1. **MoD routing (`MoDWrapper.routing_mode`)**
+   - Default and generated value: `"causal_threshold"` (`DEFAULT_MOD_ROUTING_MODE`).
+     Codegen always emits `routing_mode=...` explicitly, including for FFN-only MoD,
+     where the `Repeat`'s mode is propagated to every `SwiGLU` wrapper it schedules.
+   - `"legacy"` (full-sequence top-k) leaks future tokens during training. Old
+     blueprints without the parameter are **migrated** to `causal_threshold` with a
+     visible warning; an explicit `legacy` value is refused by `export_blueprint` and by
+     the Wind Tunnel (node/parameter/value/reason named). It survives only behind
+     `weasellm build --allow-legacy-mod-inference`, and the generated source labels every
+     such wrapper `INFERENCE-ONLY`.
+   - Regression: `tests/test_mod_causality_regression.py` — perturbing the last of 40
+     tokens leaves the earlier logits **bit-identical (`0.0`)** for the full model and
+     the Wind Tunnel proxy in train mode.
+2. **MoE gating.** `top_k == 1` keeps the selected expert's **raw** softmax
+   probability (a renormalised single gate is constant → the router got ~4e-12 of
+   gradient); `top_k > 1` normalises over the selected top-k (sums to 1), unchanged.
+   Regression: `tests/test_moe_router_gradient.py`.
+3. **Loop depth.** Four quantities are distinct and reported by the ledger, the exported
+   `config.json` (`depth` block), the Wind Tunnel fidelity report and the docs:
+   **physical depth** (distinct block sets; a fully-tied loop is 1), **execution depth**
+   (`times × inner_layers`), **unique parameter count** (loops/ties never multiply it)
+   and **execution FLOPs** (scales with execution depth). `num_loops` must be an integer
+   in `[1, 1024]`; `0`, negatives, booleans and non-integers raise `ValueError` in the
+   generated model, and `Repeat.times`/`inner_layers` are lint errors. Residual-output
+   projections are initialised by `0.02 / sqrt(2 × execution_depth)` (previously the
+   physical depth, which was wrong for loops). Regression:
+   `tests/test_loop_depth_semantics.py`.
+4. **MoD capacity is a target, not compute.** `capacity` is a schedule knob; with
+   `causal_threshold` the measured per-layer activation rate varies (3.125 %–98.4375 %,
+   mean 49.02 % at a 50 % target). The ledger marks MoD FLOPs as estimated at the
+   target; `bench.py` measures and reports every layer's rate and FLOPs effect, stores
+   them in `wind_tunnel/last_run.json` (`mod_activation`) and the results panel renders
+   them. Actual MoD FLOPs = dense × measured rate. Regression:
+   `tests/test_mod_capacity_reporting.py`.

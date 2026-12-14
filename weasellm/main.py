@@ -38,12 +38,22 @@ from weasellm.schema import ArchBlueprint
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 
-def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = False) -> None:
-    """Compile a blueprint and write full_model + wind_tunnel artifacts to out_dir."""
+def export_blueprint(
+    blueprint: ArchBlueprint,
+    out_dir: Path,
+    make_zip: bool = False,
+    allow_legacy_mod: bool = False,
+) -> None:
+    """Compile a blueprint and write full_model + wind_tunnel artifacts to out_dir.
+
+    ``allow_legacy_mod=True`` is the explicit **inference-only** opt-in for the leaky
+    Mixture-of-Depths ``routing_mode='legacy'`` router (every wrapper is labelled in the
+    generated source); the default refuses it on this training export path.
+    """
     # Legacy operator parameters are migrated *on a copy* first and every rewrite is
-    # reported: an old project carrying the deprecated linear-mask alias keeps working,
-    # and the proxy (generated from the same blueprint) cannot disagree with the full
-    # model.
+    # reported: an old project carrying the deprecated linear-mask alias (or an old MoD
+    # node with no routing_mode) keeps working, and the proxy (generated from the same
+    # blueprint) cannot disagree with the full model.
     export_bp, migrations = migrate_legacy_blueprint(blueprint)
     for diagnostic in migrations:
         print(f"[weasellm] WARNING: {diagnostic.message}")
@@ -59,7 +69,9 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
         msgs = [f"- {d.message}" for d in errors + wb_errors]
         raise ValueError("Cannot export an invalid blueprint:\n" + "\n".join(msgs))
     inf_full = infer_shapes_and_ledger(res_full.blueprint, dag_full)
-    art_full = generate_pytorch(res_full.blueprint, dag_full)
+    art_full = generate_pytorch(
+        res_full.blueprint, dag_full, allow_legacy_mod=allow_legacy_mod, ledger=inf_full.ledger
+    )
     semantics_full = derive_model_semantics(
         res_full.blueprint,
         binding_plan=wb_plan,
@@ -85,7 +97,9 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
     proxy_bp = build_proxy_blueprint(export_bp)
     dag_proxy = analyze_dag(proxy_bp)
     inf_proxy = infer_shapes_and_ledger(proxy_bp, dag_proxy)
-    art_proxy = generate_pytorch(proxy_bp, dag_proxy)
+    art_proxy = generate_pytorch(
+        proxy_bp, dag_proxy, allow_legacy_mod=allow_legacy_mod, ledger=inf_proxy.ledger
+    )
     semantics_proxy = derive_model_semantics(
         proxy_bp,
         binding_plan=resolve_weight_bindings(proxy_bp),
@@ -106,6 +120,15 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
     spec_payload["proxy_flops_per_token"] = int(inf_proxy.ledger.flops_per_token)
     spec_payload["proxy_body_params"] = int(inf_proxy.ledger.active_body_params)
     spec_payload["proxy_total_params"] = int(inf_proxy.ledger.total_params)
+    # Depth semantics of the *executed* model: a fully-tied loop owns one physical block
+    # set but executes it `times` times, so the two depths (and the FLOPs that scale with
+    # the execution depth) must travel with the bundle instead of being assumed equal.
+    spec_payload["depth"] = {
+        "physical_residual_layers": int(dag_proxy.total_residual_layers),
+        "execution_residual_layers": int(dag_proxy.execution_residual_layers),
+        "unique_params": int(inf_proxy.ledger.total_params),
+        "flops_per_token": int(inf_proxy.ledger.flops_per_token),
+    }
     # Equal-FLOPs runs solve their baseline against ``proxy_flops_per_token`` with the
     # same ledger estimator; ``max_seq_len`` is the context length that estimator uses
     # for the quadratic attention term, and ``flops_basis`` records the accounting.
@@ -142,6 +165,12 @@ def export_blueprint(blueprint: ArchBlueprint, out_dir: Path, make_zip: bool = F
                     zf.write(f, f.relative_to(out_dir.parent))
 
     print(f"Exported WeaselLM bundle to {out_dir}")
+    print(
+        f"  Depth | Physical: {dag_full.total_residual_layers} block set(s) | "
+        f"Execution: {dag_full.execution_residual_layers} residual stage(s) | "
+        f"Unique params: {inf_full.ledger.total_params:,} | "
+        f"Execution FLOPs/token: {inf_full.ledger.flops_per_token:,}"
+    )
     print(
         f"  Full  | Total: {format_params(inf_full.ledger.total_params)} ({inf_full.ledger.total_params:,}) | "
         f"Body: {format_params(inf_full.ledger.body_params)} | "
@@ -211,6 +240,13 @@ def main() -> None:
     build_p.add_argument("target", help="Preset name ('llama', 'looped', 'photon') or path to architecture.json")
     build_p.add_argument("--out", type=Path, default=Path("weasellm_export"), help="Output directory")
     build_p.add_argument("--zip", action="store_true", help="Also package exported directory as .zip")
+    build_p.add_argument(
+        "--allow-legacy-mod-inference",
+        action="store_true",
+        help="INFERENCE ONLY: accept the leaky Mixture-of-Depths routing_mode='legacy' "
+        "router (full-sequence top-k, future-token leakage). Refused by default; the "
+        "generated source labels every legacy wrapper INFERENCE-ONLY.",
+    )
 
     sub.add_parser("ui", help="Launch DearPyGui native desktop studio")
 
@@ -238,7 +274,12 @@ def main() -> None:
         else:
             bp = ArchBlueprint.model_validate_json(Path(args.target).read_text(encoding="utf-8"))
         try:
-            export_blueprint(bp, args.out, make_zip=args.zip)
+            export_blueprint(
+                bp,
+                args.out,
+                make_zip=args.zip,
+                allow_legacy_mod=bool(args.allow_legacy_mod_inference),
+            )
         except ValueError as exc:
             raise SystemExit(f"weasellm: {exc}")
     elif args.command in ("ui", None):

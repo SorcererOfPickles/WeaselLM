@@ -628,14 +628,25 @@ def evaluate_model(
     val_batches: list[torch.Tensor],
     device: torch.device,
     execution: ExecutionPlan | None = None,
+    layer_report: list[dict] | None = None,
 ) -> tuple[float, float]:
+    """Validation loss/PPL plus the measured per-layer MoD activation rates.
+
+    ``layer_report`` (optional list) receives one row per ``MoDWrapper``:
+    ``{name, target_capacity, routing_mode, inner_params, dense_flops_per_token,
+    target_flops_per_token, actual_flops_per_token, active_tokens, total_tokens,
+    actual_rate}``.  The target capacity is a *schedule knob*, not the compute ratio, so
+    both the target and the measured per-layer rate are reported.
+    """
     plan = execution or _plan_for_device(device)
     model.eval()
     total_ce_loss = 0.0
     total_valid_tokens = 0
 
-    mod_modules = [m for m in model.modules() if type(m).__name__ == "MoDWrapper"]
+    mod_modules = [(name, m) for name, m in model.named_modules() if type(m).__name__ == "MoDWrapper"]
     mod_active_counts = [0, 0]
+    per_layer_counts: dict[str, list[int]] = {name: [0, 0] for name, _m in mod_modules}
+    name_by_id = {id(m): name for name, m in mod_modules}
     hooks = []
     if mod_modules:
         def _mod_hook(mod, inputs):
@@ -646,10 +657,16 @@ def evaluate_model(
                 with torch.no_grad():
                     score = torch.sigmoid(mod.router(x)).squeeze(-1)
                     mask = score >= mod.ema_threshold
-                    mod_active_counts[0] += int(mask.sum().item())
-                    mod_active_counts[1] += int(mask.numel())
+                    active = int(mask.sum().item())
+                    total = int(mask.numel())
+                    mod_active_counts[0] += active
+                    mod_active_counts[1] += total
+                    name = name_by_id.get(id(mod))
+                    if name is not None:
+                        per_layer_counts[name][0] += active
+                        per_layer_counts[name][1] += total
 
-        for m in mod_modules:
+        for _name, m in mod_modules:
             hooks.append(m.register_forward_pre_hook(_mod_hook))
 
     try:
@@ -680,8 +697,40 @@ def evaluate_model(
     val_ce_loss = total_ce_loss / max(1, total_valid_tokens)
     val_ppl = math.exp(min(20.0, val_ce_loss))
     if mod_modules:
-        mod_routing_mode = "ema_threshold"
+        modes = sorted({str(getattr(m, "routing_mode", "unknown")) for _name, m in mod_modules})
+        mod_routing_mode = modes[0] if len(modes) == 1 else "mixed(" + ",".join(modes) + ")"
         mod_active_rate = f"{(mod_active_counts[0] / max(1, mod_active_counts[1])):.4f}"
+        # Per-layer rates: the measured fraction of tokens each wrapper actually ran.
+        rates = [
+            per_layer_counts[name][0] / max(1, per_layer_counts[name][1])
+            for name, _m in mod_modules
+        ]
+        print("mod_layer_rates=" + ",".join(f"{rate:.6f}" for rate in rates))
+        print(
+            "mod_layer_capacities="
+            + ",".join(f"{float(m.capacity):.6f}" for _name, m in mod_modules)
+        )
+        if layer_report is not None:
+            for (name, m), rate in zip(mod_modules, rates):
+                inner_params = int(sum(p.numel() for p in m.inner.parameters()))
+                dense = 2 * inner_params
+                target_capacity = float(m.capacity)
+                layer_report.append(
+                    {
+                        "name": name,
+                        "routing_mode": str(getattr(m, "routing_mode", "unknown")),
+                        "target_capacity": target_capacity,
+                        "actual_rate": float(rate),
+                        "active_tokens": int(per_layer_counts[name][0]),
+                        "total_tokens": int(per_layer_counts[name][1]),
+                        # FLOPs basis: 2 MACs per parameter of the wrapped module per token.
+                        "flops_basis": "2 * inner module params per token (router/attention excluded)",
+                        "inner_params": inner_params,
+                        "dense_flops_per_token": dense,
+                        "target_flops_per_token": int(round(dense * target_capacity)),
+                        "actual_flops_per_token": int(round(dense * rate)),
+                    }
+                )
     else:
         mod_routing_mode = "N/A"
         mod_active_rate = "N/A"
@@ -781,7 +830,10 @@ def train_one_run(
     elapsed_s = max(1e-6, time.perf_counter() - t0)
     tokens_per_sec = effective_tokens / elapsed_s
     peak_vram_mb = (torch.cuda.max_memory_allocated(device) / (1024**2)) if device.type == "cuda" else None
-    val_loss, val_ppl = evaluate_model(model, val_batches, device, execution=plan)
+    layer_report: list[dict] = []
+    val_loss, val_ppl = evaluate_model(
+        model, val_batches, device, execution=plan, layer_report=layer_report
+    )
     if val_batches:
         # B7: the JSONL used to carry per-step training losses only, so the GUI could
         # never chart or persist validation quality.  Append one final summary record
@@ -814,6 +866,7 @@ def train_one_run(
         "elapsed_s": elapsed_s,
         "tokens_per_sec": tokens_per_sec,
         "peak_vram_mb": peak_vram_mb,
+        "mod_layers": layer_report,
         "execution": plan.report(),
     }
 
@@ -1016,7 +1069,46 @@ def _resolve_scalar(value, variables: dict):
     return value
 
 
-def _execution_depth(architecture: dict, proxy: bool) -> int:
+def _depth_of_graph(nodes: list[dict], subgraphs: dict, variables: dict, proxy: bool, ratio: float,
+                    physical: bool, visited: set[str] | None = None) -> int:
+    """Recursive physical/execution depth of one graph (Repeat expanded per mode).
+
+    * physical depth: distinct block sets (a fully-tied loop counts ``inner_layers``, not T)
+    * execution depth: block executions per forward (``times * inner_layers`` when tied)
+    """
+    visited = set() if visited is None else visited
+    total = 0
+    for node in nodes or []:
+        if node.get("type") != "Repeat":
+            continue
+        params = node.get("params") or {}
+        times = _resolve_scalar(params.get("times", 1), variables)
+        try:
+            times = int(times)
+        except (TypeError, ValueError):
+            times = 1
+        try:
+            inner_layers = max(1, int(_resolve_scalar(params.get("inner_layers", 1), variables)))
+        except (TypeError, ValueError):
+            inner_layers = 1
+        if proxy and bool(params.get("scalable", True)):
+            times = max(1, round(times * ratio))
+        tied = bool(params.get("share_weights", False))
+        count = max(1, inner_layers) if (tied and physical) else times * (inner_layers if tied else 1)
+        sg_id = str(params.get("subgraph", ""))
+        subgraph = subgraphs.get(sg_id) if sg_id else None
+        if subgraph is not None and sg_id not in visited:
+            inner = _depth_of_graph(
+                subgraph.get("nodes") or [], subgraphs, variables, proxy, ratio,
+                physical, visited | {sg_id},
+            )
+            total += count * max(1, inner)
+        else:
+            total += count
+    return total
+
+
+def _execution_depth(architecture: dict, proxy: bool, physical: bool = False) -> int:
     gc = architecture.get("global_config") or {}
     ps = gc.get("proxy_scale") or {}
     variables = {
@@ -1036,20 +1128,14 @@ def _execution_depth(architecture: dict, proxy: bool) -> int:
             }
         )
     ratio = float(ps.get("layer_ratio", 1.0))
-    total = 0
-    for node in (architecture.get("graph") or {}).get("nodes") or []:
-        if node.get("type") != "Repeat":
-            continue
-        params = node.get("params") or {}
-        times = _resolve_scalar(params.get("times", 1), variables)
-        try:
-            times = int(times)
-        except (TypeError, ValueError):
-            continue
-        if proxy and bool(params.get("scalable", True)):
-            times = max(1, round(times * ratio))
-        total += times
-    return total
+    return _depth_of_graph(
+        (architecture.get("graph") or {}).get("nodes") or [],
+        architecture.get("subgraphs") or {},
+        variables,
+        proxy,
+        ratio,
+        physical,
+    )
 
 
 def _residual_signature(architecture: dict) -> tuple[int, tuple[int, ...]]:
@@ -1153,6 +1239,12 @@ def build_fidelity_report(architecture: dict, baseline_spec: dict) -> dict:
         ),
         _fidelity_row(
             "gqa", "GQA grouping", _ratio_text(orig_heads, orig_kv), _ratio_text(proxy_heads, proxy_kv)
+        ),
+        _fidelity_row(
+            "physical_depth",
+            "Physical depth",
+            str(_execution_depth(architecture, False, physical=True)),
+            str(_execution_depth(architecture, True, physical=True)),
         ),
         _fidelity_row(
             "depth", "Execution depth", str(_execution_depth(architecture, False)), str(_execution_depth(architecture, True))
@@ -1520,6 +1612,69 @@ def _run(args: argparse.Namespace) -> None:
                 },
             ],
         }
+        mod_runs = [r for r in proxy_runs if r.get("mod_layers")]
+        if mod_runs:
+            # Per-layer measured activation rates + the compute each layer really did.
+            # The target capacity is a schedule knob, NOT the compute ratio: report both.
+            base_layers = mod_runs[0]["mod_layers"]
+            per_layer: list[dict] = []
+            for index, entry in enumerate(base_layers):
+                rates = [
+                    float(run["mod_layers"][index]["actual_rate"])
+                    for run in mod_runs
+                    if len(run.get("mod_layers") or []) > index
+                ]
+                if not rates:
+                    continue
+                per_layer.append(
+                    {
+                        **{k: v for k, v in entry.items() if k != "actual_rate"},
+                        "actual_rate": sum(rates) / len(rates),
+                        "actual_rate_per_seed": rates,
+                    }
+                )
+            mean_rate = sum(row["actual_rate"] for row in per_layer) / len(per_layer)
+            total_active = sum(int(row.get("active_tokens") or 0) for row in per_layer)
+            total_seen = sum(int(row.get("total_tokens") or 0) for row in per_layer)
+            token_weighted_rate = (total_active / total_seen) if total_seen else mean_rate
+            target_capacity = sum(row["target_capacity"] for row in per_layer) / len(per_layer)
+            dense_total = sum(int(row["dense_flops_per_token"]) for row in per_layer)
+            target_total = sum(int(row["target_flops_per_token"]) for row in per_layer)
+            actual_total = sum(int(row["actual_flops_per_token"]) for row in per_layer)
+            summary["mod"] = {
+                "routing_mode": per_layer[0].get("routing_mode"),
+                "per_layer": per_layer,
+                "mean_actual_rate": token_weighted_rate,
+                "mean_layer_rate": mean_rate,
+                "mean_target_capacity": target_capacity,
+                "target_to_actual_ratio": (token_weighted_rate / target_capacity) if target_capacity else None,
+                "min_actual_rate": min(row["actual_rate"] for row in per_layer),
+                "max_actual_rate": max(row["actual_rate"] for row in per_layer),
+                "compute_effect": {
+                    "basis": "2 * inner module params per token (routers/attention excluded)",
+                    "dense_flops_per_token": dense_total,
+                    "target_flops_per_token": target_total,
+                    "actual_flops_per_token": actual_total,
+                    "actual_over_target": (actual_total / target_total) if target_total else None,
+                },
+                # In equal-FLOPs mode the baseline was solved against the ledger's
+                # TARGET-capacity FLOPs.  With MoD the measured rate changes the proxy's
+                # actual compute, so state the measured effect next to the match instead
+                # of letting "equal FLOPs" imply equal measured compute.
+                "flops_comparison_note": (
+                    "the baseline was matched against the ledger's target-capacity FLOPs; "
+                    f"measured MoD compute is {actual_total:,} vs {target_total:,} at target "
+                    f"({actual_total / target_total:.1%})"
+                    if args.compare_mode == "flops" and target_total
+                    else None
+                ),
+                "caveat": (
+                    "Target capacity is a schedule knob, not the compute ratio: with "
+                    "causal_threshold each token is gated independently, so per-layer "
+                    "activation rates vary (the reviewer measured 3.125%-98.4375%, mean "
+                    "49.02%). Actual MoD FLOPs = dense x the measured per-layer rate."
+                ),
+            }
         _append_jsonl(args.log_jsonl, summary)
 
     def _fmt(vals: list[float]) -> str:
@@ -1584,6 +1739,30 @@ def _run(args: argparse.Namespace) -> None:
         f"{int(statistics.mean([r['effective_tokens'] for r in base_runs])):,} | "
         f"{statistics.mean([r['elapsed_s'] for r in base_runs]):.2f}"
     )
+    mod_layers = (proxy_runs[0].get("mod_layers") if proxy_runs else None) or []
+    if mod_layers:
+        print(
+            "MoD per-layer activation (measured): target capacity is a schedule knob, "
+            "not the compute ratio"
+        )
+        for row in mod_layers:
+            print(
+                f"  {row['name']}: target={row['target_capacity']:.1%} "
+                f"actual={row['actual_rate']:.4%} "
+                f"({row['active_tokens']}/{row['total_tokens']} tokens) "
+                f"FLOPs/token dense={row['dense_flops_per_token']:,} "
+                f"target={row['target_flops_per_token']:,} "
+                f"actual={row['actual_flops_per_token']:,}"
+            )
+        if args.compare_mode == "flops":
+            dense_total = sum(int(row["dense_flops_per_token"]) for row in mod_layers)
+            actual_total = sum(int(row["actual_flops_per_token"]) for row in mod_layers)
+            target_total = sum(int(row["target_flops_per_token"]) for row in mod_layers)
+            print(
+                "[wind tunnel] NOTE: the equal-FLOPs baseline was matched against the "
+                f"ledger's target-capacity FLOPs; measured MoD compute is {actual_total:,} "
+                f"vs {target_total:,} at target ({actual_total / max(1, target_total):.1%})."
+            )
 
 
 def _parse_args() -> argparse.Namespace:

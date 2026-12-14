@@ -8,7 +8,9 @@ import dearpygui.dearpygui as dpg
 
 from weasellm.hardware import PROFILE_SPECS, detect_hardware_profile, resolve_profile
 from weasellm.registry.capabilities import (
+    DEFAULT_MOD_ROUTING_MODE,
     CapabilityStatus,
+    capabilities_for,
     experimental_values,
     has_gui_enum,
     hidden_values,
@@ -49,8 +51,16 @@ def _option_notes(node_type: str, parameter: str) -> tuple[list[str], str]:
     for row in hidden:
         tag = "未实现" if row.status is CapabilityStatus.NOT_IMPLEMENTED else "不开放"
         tooltip.append(f"{row.value} — {tag} ({row.status.value}): {row.reason}")
-    for row in experimental_values(node_type, parameter):
+    experimental = experimental_values(node_type, parameter)
+    for row in experimental:
         tooltip.append(f"{row.value} — 实验性 (EXPERIMENTAL): {row.caveat}")
+    # A SUPPORTED value can still carry a caveat that the user must see before choosing
+    # it (e.g. the leaky MoD 'legacy' router).  Never hide that behind an experiment badge.
+    seen = {row.value for row in experimental}
+    for row in capabilities_for(node_type, parameter):
+        if row.value in seen or not row.caveat or not row.selectable:
+            continue
+        tooltip.append(f"{row.value} — {row.caveat}")
     if hidden:
         names = ", ".join(row.value for row in hidden)
         summary = f"不可选: {names}（{hidden[0].status.value}，悬停查看原因）"
@@ -310,6 +320,24 @@ def render_inspector_panel(
                     )
             elif isinstance(v, str):
                 dpg.add_input_text(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, str(a)))
+
+        # Visible warning, not just a combo tooltip: a leaky MoD router on an
+        # autoregressive path is a training defect, and export/Wind Tunnel will refuse it.
+        try:
+            mod_active = float(sel_node.params.get("mod_capacity", 1.0)) < 1.0
+        except (TypeError, ValueError):
+            mod_active = False
+        if mod_active:
+            mod_mode = str(sel_node.params.get("routing_mode", DEFAULT_MOD_ROUTING_MODE))
+            if mod_mode != DEFAULT_MOD_ROUTING_MODE:
+                dpg.add_text(
+                    f"⚠ routing_mode={mod_mode!r} leaks future tokens during training "
+                    "(full-sequence top-k). Export and the Wind Tunnel refuse it; "
+                    f"use routing_mode={DEFAULT_MOD_ROUTING_MODE!r} to train.",
+                    parent=parent_tag,
+                    wrap=340,
+                    color=(255, 120, 120),
+                )
 
         if sel_node.type in ("Linear", "RMSNorm", "SwiGLU", "Attention"):
             dpg.add_separator(parent=parent_tag)

@@ -1432,10 +1432,20 @@ def wf6_mod(gui: Gui, rec: Recording) -> None:
     rec.check("MoD export verified", st.last_dry_run_ok, log[-500:])
     code = (Path.home() / "weasellm_exports" / "full_model" / "model.py").read_text(encoding="utf-8")
     rec.check("emitted code contains the MoD wrapper", "MoDWrapper(" in code, "MoDWrapper( absent")
-    mod_lines = [ln.strip() for ln in code.splitlines() if "MoDWrapper(" in ln]
+    mod_lines = [
+        ln.strip() for ln in code.splitlines()
+        if "MoDWrapper(" in ln and not ln.strip().startswith("class ")
+    ]
     rec.check(
         "MoD wrapper carries the configured capacity",
         any("0.25" in ln for ln in mod_lines),
+        f"MoDWrapper lines={mod_lines}",
+    )
+    rec.check(
+        "MoD wrapper names the causal routing mode (never legacy)",
+        mod_lines
+        and all("routing_mode='causal_threshold'" in ln for ln in mod_lines)
+        and not any("routing_mode='legacy'" in ln for ln in mod_lines),
         f"MoDWrapper lines={mod_lines}",
     )
     gui.snap("06c_mod_export", rec)
@@ -1697,6 +1707,25 @@ def wf8_analysis_windtunnel_export(gui: Gui, rec: Recording, corpus: Path) -> di
         f"state.mod_actual_rate={measured_rate!r}",
     )
     measured_pct = int(round(float(measured_rate) * 100)) if measured_rate is not None else None
+    rec.check(
+        "wind tunnel printed per-layer MoD activation rates",
+        "mod_layer_rates=" in run_output,
+        f"run output tail={run_output[-400:]!r}",
+    )
+    rec.check(
+        "state captured per-layer MoD rates (target capacity is not the compute ratio)",
+        len(st.mod_layer_rates) >= 1
+        and all(0.0 <= float(rate) <= 1.0 for rate in st.mod_layer_rates),
+        f"state.mod_layer_rates={st.mod_layer_rates!r}",
+    )
+    last_run = Path(st.bench_log_path).parent / "last_run.json" if st.bench_log_path else None
+    rec.check(
+        "last_run.json persists the per-layer Mixture-of-Depths activation",
+        last_run is not None
+        and last_run.is_file()
+        and bool(json.loads(last_run.read_text(encoding="utf-8")).get("mod_activation", {}).get("per_layer")),
+        f"last_run={last_run}",
+    )
     ledger_texts = gui.ledger_texts()
     rec.check(
         "ledger ACTUAL cell shows the measured rate",
@@ -1707,6 +1736,16 @@ def wf8_analysis_windtunnel_export(gui: Gui, rec: Recording, corpus: Path) -> di
         "ledger no longer reports ACTUAL as N/A",
         not any("ACTUAL RATE = N/A" in txt for txt in ledger_texts),
         f"ledger tail={ledger_texts[-4:]}",
+    )
+    rec.check(
+        "ledger lists per-layer MoD activation (target vs measured)",
+        any(("MoD per-layer activation" in txt) or ("MoD 逐层激活" in txt) for txt in ledger_texts),
+        f"ledger tail={ledger_texts[-8:]}",
+    )
+    rec.check(
+        "ledger states that target capacity is not the compute ratio",
+        any(("target capacity is NOT the compute ratio" in txt) or ("目标容量不等于实际计算比例" in txt) for txt in ledger_texts),
+        f"ledger tail={ledger_texts[-8:]}",
     )
     rec.note(
         "B9 FIXED: poll_wind_tunnel parses mod_active_rate=<float> into state.mod_actual_rate (and the "

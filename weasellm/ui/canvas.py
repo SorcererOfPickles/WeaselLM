@@ -13,6 +13,7 @@ from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
+from weasellm.registry.capabilities import DEFAULT_MOD_ROUTING_MODE
 from weasellm.registry.nodes import NODE_REGISTRY, resolve_node_ports
 from weasellm.schema import ArchBlueprint, NodeType, SymbolicDim, TensorShape
 from weasellm.ui.i18n import is_en, t
@@ -1048,6 +1049,13 @@ def render_node_canvas(
                 if float(node.params.get("mod_capacity", 1.0)) < 1.0:
                     cap_val = float(node.params.get("mod_capacity", 1.0))
                     tech_badges.append((f"MoD TARGET {cap_val:.2f}", tok["accent"]))
+                    # The routing mode decides whether training is causal at all: label
+                    # it on the node instead of leaving it to the inspector.
+                    mod_mode = str(node.params.get("routing_mode", DEFAULT_MOD_ROUTING_MODE))
+                    if mod_mode == DEFAULT_MOD_ROUTING_MODE:
+                        tech_badges.append(("MoD CAUSAL", (164, 181, 121, 255)))
+                    else:
+                        tech_badges.append((f"MoD {mod_mode.upper()} (LEAK)", (255, 100, 100, 255)))
                 for b_txt, b_col in tech_badges:
                     with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Static):
                         dpg.add_text(b_txt, color=b_col)

@@ -39,7 +39,18 @@ from weasellm.ui.state import (
     wind_tunnel_failure_message,
 )
 
-FIDELITY_KEYS = ["topology", "residual", "head_dim", "gqa", "depth", "vocabulary", "binding"]
+FIDELITY_KEYS = [
+    "topology",
+    "residual",
+    "head_dim",
+    "gqa",
+    # Both depths are reported: a fully-tied loop keeps physical depth 1 while its
+    # execution depth is `times` (and only the execution depth changes under scaling).
+    "physical_depth",
+    "depth",
+    "vocabulary",
+    "binding",
+]
 
 
 # ---------------------------------------------------------------------------
