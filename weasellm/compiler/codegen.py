@@ -267,26 +267,56 @@ class RotaryEmbedding(nn.Module):
         self.base = float(base)
         self.set_base(base)
 
+    def _cache_dtype(self) -> torch.dtype:
+        """Dtype the non-persistent cache must track: the module's current dtype."""
+        for _name in ("cos_cached", "sin_cached", "inv_freq"):
+            _buffer = getattr(self, _name, None)
+            if isinstance(_buffer, torch.Tensor) and _buffer.is_floating_point():
+                return _buffer.dtype
+        return torch.float32
+
     def set_base(self, base: float) -> None:
         self.base = float(base)
         dev = self.inv_freq.device if hasattr(self, "inv_freq") else torch.device("cpu")
+        # Compute in float32, then cast once to the module's current dtype.  A
+        # low-precision cache therefore stores exactly the fp32 values rounded once,
+        # whether the dtype was applied before or after this rebuild, so checkpoint
+        # load order cannot change the restored logits.
+        dtype = self._cache_dtype()
         inv_freq = 1.0 / (self.base ** (torch.arange(0, self.head_dim, 2, device=dev).float() / self.head_dim))
-        self.register_buffer("inv_freq", inv_freq, persistent=False)
         t = torch.arange(self.max_seq_len, device=dev, dtype=torch.float32)
         freqs = torch.outer(t, inv_freq)
         emb = torch.cat((freqs, freqs), dim=-1)
-        self.register_buffer("cos_cached", emb.cos(), persistent=False)
-        self.register_buffer("sin_cached", emb.sin(), persistent=False)
+        self.register_buffer("inv_freq", inv_freq.to(dtype), persistent=False)
+        self.register_buffer("cos_cached", emb.cos().to(dtype), persistent=False)
+        self.register_buffer("sin_cached", emb.sin().to(dtype), persistent=False)
 
-    def forward(self, seq_len: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+    def _apply(self, fn, *args, **kwargs):
+        # ``.half()`` / ``.bfloat16()`` / ``.to(...)`` convert registered buffers
+        # blindly; rebuild the cache afterwards so it follows the module's new
+        # dtype/device (recomputing in fp32 then casting once is bit-identical to
+        # casting a fresh cache).  This keeps ``model.half(); load_state_dict(ckpt)``
+        # and ``load_state_dict(ckpt); model.half()`` on the same values.
+        super()._apply(fn, *args, **kwargs)
+        self.set_base(self.base)
+        return self
+
+    def forward(
+        self, seq_len: int, device: torch.device, dtype: torch.dtype | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         if seq_len > self.cos_cached.shape[0]:
             self.max_seq_len = seq_len
             self.set_base(self.base)
         if self.cos_cached.device != device:
-            self.cos_cached = self.cos_cached.to(device=device, dtype=torch.float32)
-            self.sin_cached = self.sin_cached.to(device=device, dtype=torch.float32)
+            self.cos_cached = self.cos_cached.to(device=device)
+            self.sin_cached = self.sin_cached.to(device=device)
             self.inv_freq = self.inv_freq.to(device=device)
-        return self.cos_cached[:seq_len].unsqueeze(0).unsqueeze(0), self.sin_cached[:seq_len].unsqueeze(0).unsqueeze(0)
+        cos = self.cos_cached[:seq_len].unsqueeze(0).unsqueeze(0)
+        sin = self.sin_cached[:seq_len].unsqueeze(0).unsqueeze(0)
+        if dtype is not None and cos.dtype != dtype:
+            cos = cos.to(dtype=dtype)
+            sin = sin.to(dtype=dtype)
+        return cos, sin
 
 
 class Attention(nn.Module):
@@ -389,7 +419,7 @@ class Attention(nn.Module):
             v_out = v.detach()
 
         if self.rope is not None:
-            cos, sin = self.rope(max(seq_len, kv_len), x.device)
+            cos, sin = self.rope(max(seq_len, kv_len), x.device, q.dtype)
             qf, kf = q.float(), k.float()
             q = ((qf * cos[:, :, :seq_len, :]) + (_rotate_half(qf) * sin[:, :, :seq_len, :])).to(x.dtype)
             k = ((kf * cos[:, :, :kv_len, :]) + (_rotate_half(kf) * sin[:, :, :kv_len, :])).to(x.dtype)
@@ -514,7 +544,7 @@ class MLA(nn.Module):
         past_len = kv_cache[0].shape[1] if kv_cache is not None else 0
         total_len = past_len + seq_len
 
-        cos_all, sin_all = self.rope(total_len, x.device)
+        cos_all, sin_all = self.rope(total_len, x.device, x.dtype)
         cos = cos_all[:, :, past_len:total_len, :]
         sin = sin_all[:, :, past_len:total_len, :]
 
@@ -1075,8 +1105,8 @@ class SDPA_Core(nn.Module):
                     head_dim,
                     max_seq_len=max(self.max_seq_len, seq_len, kv_len),
                     base=self.rope_base,
-                ).to(q_h.device)
-            cos, sin = self._rope(max(seq_len, kv_len), q_h.device)
+                ).to(device=q_h.device, dtype=q_h.dtype)
+            cos, sin = self._rope(max(seq_len, kv_len), q_h.device, q_h.dtype)
             qf, kf = q_h.float(), k_h.float()
             q_h = ((qf * cos[:, :, :seq_len, :]) + (_rotate_half(qf) * sin[:, :, :seq_len, :])).to(q_h.dtype)
             k_h = ((kf * cos[:, :, :kv_len, :]) + (_rotate_half(kf) * sin[:, :, :kv_len, :])).to(k_h.dtype)
@@ -1208,8 +1238,10 @@ class RoPENode(nn.Module):
         bsz, seq_len, dim = x.shape
         hd = dim // self.n_heads
         if self._rope is None or self._rope.head_dim != hd:
-            self._rope = RotaryEmbedding(hd, max_seq_len=max(self.max_seq_len, seq_len), base=self.base).to(x.device)
-        cos, sin = self._rope(seq_len, x.device)
+            self._rope = RotaryEmbedding(hd, max_seq_len=max(self.max_seq_len, seq_len), base=self.base).to(
+                device=x.device, dtype=x.dtype
+            )
+        cos, sin = self._rope(seq_len, x.device, x.dtype)
         xh = x.view(bsz, seq_len, self.n_heads, hd).transpose(1, 2).float()
         out = ((xh * cos) + (_rotate_half(xh) * sin)).to(x.dtype)
         return out.transpose(1, 2).contiguous().view(bsz, seq_len, dim)
@@ -2929,10 +2961,10 @@ def generate_pytorch(
         + "                _module = self.get_submodule(_name)\n"
         + "            except AttributeError:\n"
         + "                continue\n"
-        + "            # Skip setters when the base is already correct: re-running\n"
-        + "            # RotaryEmbedding.set_base would rebuild its non-persistent cos/sin\n"
-        + "            # caches in float32, perturbing an otherwise bit-identical .to(bf16)\n"
-        + "            # model.  Only an actual change re-applies the cache.\n"
+        + "            # Skip setters when the base is already correct: an unchanged base\n"
+        + "            # must not rebuild the non-persistent cos/sin caches (the rebuild\n"
+        + "            # preserves the module dtype, but skipping keeps restore cheap and\n"
+        + "            # bit-identical).  Only an actual change re-applies the cache.\n"
         + "            if isinstance(_module, SDPA_Core):\n"
         + "                if float(_module.rope_base) != float(_base):\n"
         + "                    _module.set_rope_base(float(_base))\n"

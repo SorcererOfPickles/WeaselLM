@@ -722,3 +722,142 @@ def test_standalone_custom_rope_checkpoint_key_and_load_unchanged(kind: str) -> 
     with torch.no_grad():
         restored = fresh(ids).detach().clone()
     assert torch.equal(expected, restored)
+
+
+# ---------------------------------------------------------------------------
+# 11. Low-precision RoPE cache follows the module dtype, independent of load order
+# ---------------------------------------------------------------------------
+def _rope_modules(model) -> list:
+    return [m for m in model.modules() if type(m).__name__ == "RotaryEmbedding"]
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
+@pytest.mark.parametrize("kind", SEVEN_KINDS)
+def test_low_precision_rope_cache_follows_model_and_load_order(
+    kind: str, dtype: torch.dtype, tmp_path: Path
+) -> None:
+    """Converting before or after ``load_state_dict`` must give identical logits.
+
+    Reviewer repro: custom base 1000 -> low-precision model -> save.  Loading into a
+    fresh instance *already* converted used to rebuild ``cos_cached``/``sin_cached``
+    in float32 (via the restore-time ``set_base``), changing the logits.  The cache
+    now follows the instance dtype on both conversion and ``set_base``.
+    """
+    ns, _source = _fresh_model(_small_bp(kind), f"rope_lowprec_{kind}")
+    torch.manual_seed(0)
+    model = ns["WeaselLMModel"]().eval()
+    model.set_rope_base(1000.0)
+    model = model.to(dtype)
+    ids = torch.randint(0, int(model.vocabulary()), (2, 8))
+    with torch.no_grad():
+        expected = model(ids).detach().clone()
+    ropes = _rope_modules(model)
+    assert ropes, f"{kind}: generated model has no RotaryEmbedding cache"
+    for rope in ropes:
+        assert rope.cos_cached.dtype == dtype and rope.sin_cached.dtype == dtype, (
+            f"{kind}/{dtype}: RoPE cache did not follow the model dtype: "
+            f"{rope.cos_cached.dtype} / {rope.sin_cached.dtype}"
+        )
+
+    checkpoint = tmp_path / f"rope_lowprec_{kind}_{dtype}.pt"
+    torch.save(model.state_dict(), checkpoint)
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+
+    convert_then_load = ns["WeaselLMModel"]().eval().to(dtype)
+    convert_then_load.load_state_dict(state, strict=True)
+    load_then_convert = ns["WeaselLMModel"]().eval()
+    load_then_convert.load_state_dict(state, strict=True)
+    load_then_convert = load_then_convert.to(dtype)
+
+    with torch.no_grad():
+        got_convert_then_load = convert_then_load(ids).detach().clone()
+        got_load_then_convert = load_then_convert(ids).detach().clone()
+    diff_a = (expected - got_convert_then_load).abs().max().item()
+    diff_b = (expected - got_load_then_convert).abs().max().item()
+    diff_ab = (got_convert_then_load - got_load_then_convert).abs().max().item()
+    assert torch.equal(expected, got_convert_then_load), (
+        f"{kind}/{dtype}: convert-then-load logits differ from pre-save, max|delta|={diff_a:.6g}"
+    )
+    assert torch.equal(expected, got_load_then_convert), (
+        f"{kind}/{dtype}: load-then-convert logits differ from pre-save, max|delta|={diff_b:.6g}"
+    )
+    assert torch.equal(got_convert_then_load, got_load_then_convert), (
+        f"{kind}/{dtype}: load order changed the logits, max|delta|={diff_ab:.6g}"
+    )
+    for fresh in (convert_then_load, load_then_convert):
+        for rope in _rope_modules(fresh):
+            assert rope.cos_cached.dtype == dtype and rope.sin_cached.dtype == dtype, (
+                f"{kind}/{dtype}: restored RoPE cache lost the instance dtype: "
+                f"{rope.cos_cached.dtype} / {rope.sin_cached.dtype}"
+            )
+
+
+def test_rope_cache_tracks_dtype_changes_after_construction() -> None:
+    ns, _source = _fresh_model(_small_bp("llama"), "rope_apply_dtype")
+    model = ns["WeaselLMModel"]().eval()
+    rope = _rope_modules(model)[0]
+    # Snapshot the exact fp32 cache to prove a dtype round-trip refreshes the values,
+    # not merely re-casts the already-rounded low-precision cache back up.
+    fp32_cache = rope.cos_cached.clone()
+    for convert in (torch.float16, torch.bfloat16, torch.float32):
+        model = model.to(dtype=convert)
+        assert rope.cos_cached.dtype == convert and rope.sin_cached.dtype == convert, (
+            f"to({convert}): cache dtype did not follow: "
+            f"{rope.cos_cached.dtype} / {rope.sin_cached.dtype}"
+        )
+        assert rope.inv_freq.dtype == convert
+    model = model.half()
+    assert rope.cos_cached.dtype == torch.float16 and rope.sin_cached.dtype == torch.float16
+    model = model.bfloat16()
+    assert rope.cos_cached.dtype == torch.bfloat16 and rope.sin_cached.dtype == torch.bfloat16
+    model = model.float()
+    assert rope.cos_cached.dtype == torch.float32 and rope.sin_cached.dtype == torch.float32
+    assert torch.equal(rope.cos_cached, fp32_cache), (
+        "float() kept bf16-rounded cache values instead of refreshing from the base"
+    )
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
+def test_set_rope_base_on_converted_model_preserves_cache_dtype(dtype: torch.dtype) -> None:
+    ns, _source = _fresh_model(_small_bp("llama"), "rope_setbase_dtype")
+    model = ns["WeaselLMModel"]().eval().to(dtype)
+    model.set_rope_base(1000.0)
+    for rope in _rope_modules(model):
+        assert rope.cos_cached.dtype == dtype and rope.sin_cached.dtype == dtype, (
+            f"{dtype}: set_rope_base rebuilt the cache in {rope.cos_cached.dtype}"
+        )
+    # Rebuild-then-convert and convert-then-rebuild must hold identical cache values.
+    rebuilt_then_converted = ns["WeaselLMModel"]().eval()
+    rebuilt_then_converted.set_rope_base(1000.0)
+    rebuilt_then_converted = rebuilt_then_converted.to(dtype)
+    for rebuilt, converted in zip(_rope_modules(model), _rope_modules(rebuilt_then_converted)):
+        assert torch.equal(rebuilt.cos_cached, converted.cos_cached)
+        assert torch.equal(rebuilt.sin_cached, converted.sin_cached)
+
+
+def test_lazy_rope_caches_follow_converted_module_and_dtype_changes() -> None:
+    from weasellm.compiler.codegen import _PREAMBLE
+
+    ns: dict = {}
+    exec(_PREAMBLE, ns)
+    sdpa = ns["SDPA_Core"](
+        dim=32, n_heads=4, n_kv_heads=4, rope_mode="self", rope_base=1000.0
+    ).to(torch.bfloat16)
+    q = torch.randn(1, 8, 32, dtype=torch.bfloat16)
+    k = torch.randn(1, 8, 32, dtype=torch.bfloat16)
+    v = torch.randn(1, 8, 32, dtype=torch.bfloat16)
+    with torch.no_grad():
+        out = sdpa(q, k, v)
+    assert out.dtype == torch.bfloat16
+    assert sdpa._rope.cos_cached.dtype == torch.bfloat16 and sdpa._rope.sin_cached.dtype == torch.bfloat16
+    sdpa = sdpa.float()
+    assert sdpa._rope.cos_cached.dtype == torch.float32 and sdpa._rope.sin_cached.dtype == torch.float32
+
+    rope = ns["RoPENode"](n_heads=2, max_seq_len=32, base=1000.0).to(torch.bfloat16)
+    x = torch.randn(1, 8, 16, dtype=torch.bfloat16)
+    with torch.no_grad():
+        y = rope(x)
+    assert y.dtype == torch.bfloat16
+    assert rope._rope.cos_cached.dtype == torch.bfloat16 and rope._rope.sin_cached.dtype == torch.bfloat16
+    rope = rope.float()
+    assert rope._rope.cos_cached.dtype == torch.float32 and rope._rope.sin_cached.dtype == torch.float32
