@@ -100,7 +100,25 @@ class ModelSemantics:
     layers: tuple[str, ...] = ()
     final_norm: tuple[str, ...] = ()
     extra_heads: tuple[str, ...] = ()
+    #: Physical residual depth: distinct residual stages owned by the graph (a
+    #: fully-tied loop owns one block set no matter how many execution passes it
+    #: runs).  This is the authoritative ``SEMANTICS["n_layers"]`` value and the
+    #: exported ``config.semantics.n_layers``.
     n_layers: int = 1
+    #: Design-time layer count (``global_config.n_layers``, the ``$n_layers``
+    #: variable).  For a loop / short Repeat expansion this legitimately differs
+    #: from ``n_layers``; it is exported as the top-level ``config.n_layers`` and
+    #: compared against the model's declared design depth, never against the
+    #: physical depth.
+    design_n_layers: int = 1
+    #: Attention head counts actually emitted by the graph.  ``None`` means the
+    #: graph uses more than one distinct (n_heads, n_kv_heads) pair, so there is no
+    #: single model-wide count to compare against the design-time config field.
+    n_heads: int | None = None
+    n_kv_heads: int | None = None
+    #: Design-time head counts from ``global_config`` (the top-level config fields).
+    design_n_heads: int = 0
+    design_n_kv_heads: int = 0
     vocab_size: int = 0
     d_model: int = 0
     tied: bool = False
@@ -124,6 +142,11 @@ class ModelSemantics:
             "final_norm": list(self.final_norm),
             "extra_heads": list(self.extra_heads),
             "n_layers": int(self.n_layers),
+            "design_n_layers": int(self.design_n_layers),
+            "n_heads": None if self.n_heads is None else int(self.n_heads),
+            "n_kv_heads": None if self.n_kv_heads is None else int(self.n_kv_heads),
+            "design_n_heads": int(self.design_n_heads),
+            "design_n_kv_heads": int(self.design_n_kv_heads),
             "vocab_size": int(self.vocab_size),
             "d_model": int(self.d_model),
             "tied": bool(self.tied),
@@ -336,6 +359,36 @@ def derive_model_semantics(
     declared_layers = blueprint.global_config.n_layers
     n_layers = int(total_layers) if total_layers is not None else int(declared_layers)
 
+    # The head counts that actually shape the emitted tensors.  A graph can override
+    # n_heads / n_kv_heads per Attention/MLA node, so collect the concrete pairs; a
+    # single pair is the model-wide semantic value, multiple pairs have no single
+    # value (None) and only the design-time fields are comparable.
+    head_pairs: set[tuple[int, int]] = set()
+    for graph in (
+        blueprint.graph,
+        *blueprint.subgraphs.values(),
+        *blueprint.l3_graphs.values(),
+    ):
+        for node in graph.nodes:
+            if node.type not in ("Attention", "MLA", "SDPA_Core"):
+                continue
+            try:
+                node_heads = int(node.params.get("n_heads", blueprint.global_config.n_heads))
+            except (TypeError, ValueError):
+                node_heads = int(blueprint.global_config.n_heads)
+            try:
+                node_kv = int(node.params.get("n_kv_heads", node_heads))
+            except (TypeError, ValueError):
+                node_kv = node_heads
+            head_pairs.add((node_heads, node_kv))
+    if len(head_pairs) == 1:
+        n_heads, n_kv_heads = next(iter(head_pairs))
+    elif not head_pairs:
+        n_heads = int(blueprint.global_config.n_heads)
+        n_kv_heads = int(blueprint.global_config.n_kv_heads)
+    else:
+        n_heads = n_kv_heads = None
+
     return ModelSemantics(
         embedding=embedding,
         head=head,
@@ -343,6 +396,11 @@ def derive_model_semantics(
         final_norm=final_norm,
         extra_heads=extra_heads,
         n_layers=max(1, n_layers),
+        design_n_layers=int(declared_layers),
+        n_heads=n_heads,
+        n_kv_heads=n_kv_heads,
+        design_n_heads=int(blueprint.global_config.n_heads),
+        design_n_kv_heads=int(blueprint.global_config.n_kv_heads),
         vocab_size=_node_vocab_size(
             node_map, head, embedding, blueprint.global_config.vocab_size
         ),

@@ -2369,6 +2369,10 @@ def _emit_semantics_block(semantics: ModelSemantics) -> str:
         "#:   extra_heads -- node id(s) of auxiliary heads such as MTP\n"
         "#:   param_roles -- node id -> embedding | head | extra_head | body\n"
         "#:   tied/tie_map-- weight-tied projections and their embedding source\n"
+        "#:   n_layers    -- PHYSICAL residual depth (distinct block sets; a tied loop is 1)\n"
+        "#:   design_n_layers -- design-time $n_layers declared by the blueprint\n"
+        "#:   n_heads/n_kv_heads -- actual attention head counts (None if the graph mixes them)\n"
+        "#:   design_n_heads/design_n_kv_heads -- design-time global_config head counts\n"
         f"SEMANTICS = {payload}\n\n\n" + _SEMANTICS_HELPERS
     )
 
@@ -3047,6 +3051,10 @@ def generate_pytorch(
     )
     sections.append(cli_footer)
 
+    # Top-level ``n_layers`` stays the DESIGN-TIME variable (``global_config.n_layers``,
+    # ``$n_layers``) for backward compatibility.  It is NOT the model's physical depth:
+    # the authoritative model semantics live under ``semantics`` (``semantics.n_layers``
+    # = physical residual depth) and the four depth quantities live under ``depth``.
     cfg_dict = blueprint.global_config.model_dump()
     # Canonical name of the generated model file in the bundle.  train_example.py
     # resolves the model by path (sibling model.py first, then this recorded name,
@@ -3075,7 +3083,10 @@ def generate_pytorch(
             "physical depth counts distinct blocks (one for a fully-tied loop); execution "
             "depth counts block executions (times x inner_layers per Repeat); unique "
             "params count every tensor once; flops_per_token scales with execution depth. "
-            "null means the caller did not pass the static ledger."
+            "null means the caller did not pass the static ledger. "
+            "The top-level n_layers field is the DESIGN-TIME $n_layers variable and may "
+            "legitimately differ from physical depth; semantics.n_layers is the physical "
+            "depth the model exposes and design_n_layers is the design-time value."
         ),
     }
     # The effective RoPE base of every rope-bearing node travels with the saved config,

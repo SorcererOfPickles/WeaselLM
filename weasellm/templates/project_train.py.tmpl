@@ -41,7 +41,23 @@ _SEMANTICS_KEYS = (
     "tied",
     "vocab_size",
     "d_model",
+    # Authoritative physical residual depth (a tied loop is 1).
     "n_layers",
+    # Design-time $n_layers (the top-level config n_layers field).
+    "design_n_layers",
+    "n_heads",
+    "n_kv_heads",
+    "design_n_heads",
+    "design_n_kv_heads",
+)
+
+#: Top-level config fields that are DESIGN-TIME declarations and the model-semantic
+#: field each must be compared against.  They are deliberately not compared against the
+#: physical model fields: a tied loop declares n_layers=8 while owning 1 physical block.
+_DESIGN_FIELDS = (
+    ("n_layers", "design_n_layers"),
+    ("n_heads", "design_n_heads"),
+    ("n_kv_heads", "design_n_kv_heads"),
 )
 
 
@@ -144,6 +160,8 @@ def check_config_compatible(module, model_path: Path, config: dict, config_path:
                 f"train.py: config {config_path.name} was exported for model file "
                 f"{recorded_name!r}, not {model_path.name!r} (incompatible config)."
             )
+    # The ``semantics`` block is authoritative: it is the exact payload the generated
+    # model exposes as ``SEMANTICS`` (physical n_layers, roles, vocab, d_model, tied, ...).
     cfg_sem = config.get("semantics")
     if isinstance(cfg_sem, dict):
         for key in _SEMANTICS_KEYS:
@@ -152,11 +170,56 @@ def check_config_compatible(module, model_path: Path, config: dict, config_path:
                     f"train.py: config {config_path.name} does not match {model_path.name}: "
                     f"semantics.{key} differs (config={cfg_sem[key]!r}, model={semantics[key]!r})."
                 )
-    for key in ("vocab_size", "d_model", "n_layers", "tied"):
+    # Top-level shape-defining fields that mean the same thing on both sides.  The
+    # top-level n_layers/n_heads/n_kv_heads are design-time declarations and are checked
+    # against the model's design fields in the loop below, never against the physical
+    # depth/count.
+    for key in ("vocab_size", "d_model", "tied"):
         if key in config and key in semantics and config[key] != semantics[key]:
             raise SystemExit(
                 f"train.py: config {config_path.name} does not match {model_path.name}: "
                 f"{key} differs (config={config[key]!r}, model={semantics[key]!r})."
+            )
+    # Design-time fields: a looped model legitimately has design != physical depth.
+    for cfg_key, sem_key in _DESIGN_FIELDS:
+        if cfg_key not in config or sem_key not in semantics:
+            continue
+        expected = semantics[sem_key]
+        if expected is None:
+            continue
+        if config[cfg_key] != expected:
+            raise SystemExit(
+                f"train.py: config {config_path.name} does not match {model_path.name}: "
+                f"{cfg_key} differs (config={config[cfg_key]!r}, model design={expected!r})."
+            )
+    # Legacy exported models predate the design_* fields.  For those, compare the
+    # top-level n_layers with the physical depth only when the config does not describe
+    # a looped design (config n_layers != semantics.n_layers).  The authoritative
+    # semantics.n_layers comparison above still guards the physical depth.
+    if (
+        "n_layers" in config
+        and "n_layers" in semantics
+        and "design_n_layers" not in semantics
+    ):
+        if not isinstance(cfg_sem, dict) or cfg_sem.get("n_layers") == config["n_layers"]:
+            if config["n_layers"] != semantics["n_layers"]:
+                raise SystemExit(
+                    f"train.py: config {config_path.name} does not match {model_path.name}: "
+                    f"n_layers differs (config={config['n_layers']!r}, model={semantics['n_layers']!r})."
+                )
+    # The depth block restates the physical depth; it must agree with the model too.
+    depth = config.get("depth")
+    if isinstance(depth, dict):
+        physical = depth.get("physical_residual_layers")
+        if (
+            physical is not None
+            and "n_layers" in semantics
+            and physical != semantics["n_layers"]
+        ):
+            raise SystemExit(
+                f"train.py: config {config_path.name} does not match {model_path.name}: "
+                f"depth.physical_residual_layers differs "
+                f"(config={physical!r}, model={semantics['n_layers']!r})."
             )
 
 
@@ -303,6 +366,14 @@ def main(argv=None) -> int:
         f"embedding={SEMANTICS['embedding']} head={SEMANTICS['head']} "
         f"layers={SEMANTICS['layers']} tied={SEMANTICS['tied']}"
     )
+    depth = config.get("depth")
+    if isinstance(depth, dict):
+        print(
+            f"depth: physical={SEMANTICS.get('n_layers')} "
+            f"design={SEMANTICS.get('design_n_layers', config.get('n_layers'))} "
+            f"execution={depth.get('execution_residual_layers')} "
+            f"unique_params={depth.get('unique_params')}"
+        )
     if run is not None:
         print(f"run={run['run_dir']}")
     final_loss = None
