@@ -17,6 +17,34 @@ When run from inside a project, every run is stored under
 ``runs/<model_id>/<run_id>/`` with an immutable ``architecture.json`` snapshot
 and a ``run.json`` record of the config and training parameters, so later model
 edits never rewrite history.  The generated model file itself is never touched.
+
+Pretraining on a text file, SFT on chat samples and greedy generation all work
+from this same entry.  They use the built-in UTF-8 byte-level tokenizer (ids
+0..255 are bytes, 256 is EOS, 0 also pads), so the exported model needs
+``vocab_size > 256``; otherwise the data/generation modes refuse explicitly.
+
+    # pretrain on a few paragraphs (blank-line separated; EOS after each paragraph)
+    python exports/train.py --model exports/m.py --data corpus.txt --steps 40 \
+        --tokenizer bytes --run-id pretrain
+
+    # SFT from the pretrain checkpoint; labels for prompt + padding are -100
+    python exports/train.py --model exports/m.py \
+        --load-checkpoint runs/<model_id>/pretrain/checkpoint.pt \
+        --sft-data chat.jsonl --steps 8 --seq-len 64 --run-id sft
+
+    # new process: greedy generation from the SFT checkpoint
+    python exports/train.py --model exports/m.py \
+        --load-checkpoint runs/<model_id>/sft/checkpoint.pt \
+        --generate --prompt "User: hi\nAssistant: " --seed 0 --max-new-tokens 32
+
+``--tokenizer`` also accepts a JSON descriptor
+(``{"type": "bytes", "byte_ids": 256, "eos_id": 256, "pad_id": 0}``); its contract
+is checked, so the same tokenizer file can be passed to every process.  SFT data
+is JSONL (or a JSON array) where each object is either
+``{"prompt": "...", "completion": "..."}`` or
+``{"messages": [{"role": "user", ...}, {"role": "assistant", ...}]}`` (the last
+message must be the assistant reply; everything before it is the masked prompt).
+The random-token mode without ``--data``/``--sft-data`` is unchanged.
 """
 from __future__ import annotations
 
@@ -322,6 +350,398 @@ def finish_run(run: dict | None, *, status: str, results: dict | None = None) ->
     )
 
 
+# ---------------------------------------------------------------------------
+# Built-in tokenizer and data formats
+# ---------------------------------------------------------------------------
+#: Byte-level tokenizer contract: ids 0..255 are raw UTF-8 bytes, 256 is EOS and
+#: 0 doubles as the padding id.  A model whose vocab_size is <= 256 cannot use it.
+BYTE_TOKENIZER = "bytes"
+BYTE_VOCAB = 256
+EOS_ID = 256
+PAD_ID = 0
+
+
+class ByteTokenizer:
+    """UTF-8 byte-level tokenizer built into this trainer (no extra files needed).
+
+    ``encode`` maps each UTF-8 byte to its numeric value (0..255) and ``eos_id``
+    is 256.  It is a plumbing-level tokenizer -- one token per byte, not a trained
+    BPE/word tokenizer -- so an exported model needs ``vocab_size > 256``.
+    """
+
+    name = BYTE_TOKENIZER
+    byte_ids = BYTE_VOCAB
+    eos_id = EOS_ID
+    pad_id = PAD_ID
+
+    def encode(self, text: str) -> list[int]:
+        return list(str(text).encode("utf-8"))
+
+    def decode(self, ids) -> str:
+        raw = bytes(int(i) for i in ids if 0 <= int(i) < BYTE_VOCAB)
+        return raw.decode("utf-8", errors="replace")
+
+    def info(self) -> dict:
+        return {
+            "type": self.name,
+            "byte_ids": self.byte_ids,
+            "eos_id": self.eos_id,
+            "pad_id": self.pad_id,
+        }
+
+
+def _require_byte_tokenizer_vocab(vocab_size: int, *, what: str) -> None:
+    if vocab_size <= EOS_ID:
+        raise SystemExit(
+            f"train.py: {what} uses the built-in byte-level tokenizer (ids 0..255, "
+            f"EOS={EOS_ID}); the model's vocab_size={vocab_size} is too small. "
+            f"Export the model with vocab_size >= {EOS_ID + 1}."
+        )
+
+
+def resolve_tokenizer(spec: str) -> ByteTokenizer:
+    """Return the built-in byte tokenizer; ``spec`` is ``bytes`` or a JSON file.
+
+    A JSON descriptor must agree with the built-in contract
+    (``{"type": "bytes", "byte_ids": 256, "eos_id": 256, "pad_id": 0}``), so the
+    same tokenizer file can be carried to every pretrain/SFT/generate process.
+    """
+    text = str(spec or BYTE_TOKENIZER).strip()
+    if text.lower() == BYTE_TOKENIZER:
+        return ByteTokenizer()
+    path = Path(text).expanduser()
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"train.py: cannot read tokenizer {path}: {exc}") from None
+        if not isinstance(data, dict) or str(data.get("type", "")).lower() != BYTE_TOKENIZER:
+            raise SystemExit(
+                f"train.py: tokenizer {path} must be a byte tokenizer "
+                '({"type": "bytes", ...}); only the built-in byte tokenizer is supported.'
+            )
+        byte_ids = int(data.get("byte_ids", data.get("vocab", BYTE_VOCAB)))
+        eos_id = int(data.get("eos_id", EOS_ID))
+        pad_id = int(data.get("pad_id", PAD_ID))
+        if byte_ids != BYTE_VOCAB or eos_id != EOS_ID or pad_id != PAD_ID:
+            raise SystemExit(
+                f"train.py: tokenizer {path} does not match the built-in byte tokenizer "
+                f"contract (byte_ids={BYTE_VOCAB}, eos_id={EOS_ID}, pad_id={PAD_ID})."
+            )
+        return ByteTokenizer()
+    raise SystemExit(
+        f"train.py: unsupported --tokenizer {spec!r}; use 'bytes' or a JSON tokenizer "
+        "descriptor with type='bytes'."
+    )
+
+
+def read_corpus_ids(path: Path, tokenizer: ByteTokenizer) -> list[int]:
+    """Tokenise a UTF-8 corpus; EOS after every blank-line-separated paragraph."""
+    if not path.is_file():
+        raise SystemExit(f"train.py: corpus not found: {path}")
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SystemExit(f"train.py: cannot read corpus {path} as UTF-8: {exc}") from None
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    if not paragraphs and text.strip():
+        paragraphs = [text.strip()]
+    ids: list[int] = []
+    for paragraph in paragraphs:
+        ids.extend(tokenizer.encode(paragraph))
+        ids.append(tokenizer.eos_id)
+    if len(ids) < 2:
+        raise SystemExit(f"train.py: corpus {path} is empty (no text tokens)")
+    return ids
+
+
+def pretrain_batches(ids, batch_size: int, seq_len: int, steps: int, seed: int):
+    """Deterministic random windows; labels are the ids (the model shifts them)."""
+    import torch
+
+    if len(ids) < seq_len + 1:
+        raise SystemExit(
+            f"train.py: corpus has {len(ids)} tokens, need at least seq_len+1="
+            f"{seq_len + 1}; lower --seq-len or use a larger corpus."
+        )
+    gen = torch.Generator().manual_seed(int(seed))
+    n_starts = len(ids) - seq_len + 1
+    for _ in range(int(steps)):
+        starts = torch.randint(0, n_starts, (int(batch_size),), generator=gen)
+        rows = [ids[int(s): int(s) + int(seq_len)] for s in starts.tolist()]
+        x = torch.tensor(rows, dtype=torch.long)
+        yield x, x
+
+
+def _chat_role_label(role: str) -> str:
+    labels = {"system": "System", "user": "User", "assistant": "Assistant"}
+    key = str(role).strip().lower()
+    if key not in labels:
+        raise SystemExit(f"train.py: unsupported chat role {role!r} (use user/assistant/system)")
+    return labels[key]
+
+
+def _sft_texts_from_object(obj, source: str) -> tuple[str, str]:
+    if not isinstance(obj, dict):
+        raise SystemExit(f"train.py: {source}: SFT sample must be a JSON object")
+    if "prompt" in obj or "completion" in obj:
+        prompt = obj.get("prompt")
+        completion = obj.get("completion")
+        if not isinstance(prompt, str) or not isinstance(completion, str):
+            raise SystemExit(f"train.py: {source}: 'prompt' and 'completion' must be strings")
+        return prompt, completion
+    messages = obj.get("messages")
+    if not isinstance(messages, list) or len(messages) < 2:
+        raise SystemExit(
+            f"train.py: {source}: SFT sample needs {{'messages': [user, assistant, ...]}} "
+            "or {'prompt': ..., 'completion': ...}"
+        )
+    if (
+        not isinstance(messages[-1], dict)
+        or str(messages[-1].get("role", "")).strip().lower() != "assistant"
+    ):
+        raise SystemExit(f"train.py: {source}: the last message must have role 'assistant'")
+    lines = []
+    for index, message in enumerate(messages[:-1]):
+        if not isinstance(message, dict):
+            raise SystemExit(f"train.py: {source}: message {index} must be an object")
+        content = message.get("content")
+        if not isinstance(content, str):
+            raise SystemExit(f"train.py: {source}: message {index} content must be a string")
+        lines.append(f"{_chat_role_label(message.get('role', ''))}: {content}")
+    final_content = messages[-1].get("content")
+    if not isinstance(final_content, str):
+        raise SystemExit(f"train.py: {source}: the assistant completion must be a string")
+    prompt = ("\n".join(lines) + "\n" if lines else "") + "Assistant: "
+    completion = final_content + "\n"
+    return prompt, completion
+
+
+def load_sft_samples(path: Path) -> list[dict]:
+    """Read JSONL (one object per line) or a JSON array of chat samples."""
+    if not path.is_file():
+        raise SystemExit(f"train.py: SFT data not found: {path}")
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SystemExit(f"train.py: cannot read SFT data {path} as UTF-8: {exc}") from None
+    stripped = text.strip()
+    if not stripped:
+        raise SystemExit(f"train.py: SFT data {path} is empty")
+    objects: list[tuple[str, object]] = []
+    if stripped.startswith("["):
+        try:
+            parsed = json.loads(stripped)
+        except ValueError as exc:
+            raise SystemExit(f"train.py: invalid JSON in {path}: {exc}") from None
+        if not isinstance(parsed, list) or not parsed:
+            raise SystemExit(f"train.py: SFT JSON {path} must be a non-empty array")
+        objects = [(f"{path}[{i}]", obj) for i, obj in enumerate(parsed)]
+    else:
+        for line_no, line in enumerate(text.splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                objects.append((f"{path}:{line_no}", json.loads(line)))
+            except ValueError as exc:
+                raise SystemExit(
+                    f"train.py: invalid JSON at {path}:{line_no}: {exc}"
+                ) from None
+        if not objects:
+            raise SystemExit(f"train.py: SFT data {path} has no samples")
+    samples = []
+    for source, obj in objects:
+        prompt, completion = _sft_texts_from_object(obj, source)
+        samples.append({"source": source, "prompt": prompt, "completion": completion})
+    return samples
+
+
+def build_sft_example(sample: dict, tokenizer: ByteTokenizer, seq_len: int, index: int) -> dict:
+    """Tokenise one chat sample; mask prompt and padding labels to -100.
+
+    The generated model expects ``labels`` aligned with ``ids`` and shifts them
+    internally (``labels[:, 1:]`` predicts ``logits[:, :-1]``).  Prompt tokens and
+    padding get -100; the assistant completion plus trailing EOS are real ids.
+    """
+    prompt_ids = tokenizer.encode(sample["prompt"])
+    completion_ids = tokenizer.encode(sample["completion"]) + [tokenizer.eos_id]
+    if not prompt_ids:
+        raise SystemExit(f"train.py: SFT sample {index} ({sample['source']}): prompt is empty")
+    if len(completion_ids) <= 1:
+        raise SystemExit(
+            f"train.py: SFT sample {index} ({sample['source']}): completion is empty"
+        )
+    total = len(prompt_ids) + len(completion_ids)
+    if total > seq_len:
+        raise SystemExit(
+            f"train.py: SFT sample {index} ({sample['source']}) has {total} tokens "
+            f"(prompt {len(prompt_ids)} + assistant {len(completion_ids)}), which exceeds "
+            f"--seq-len {seq_len}; raise --seq-len (or shorten the sample)."
+        )
+    pad_count = int(seq_len) - total
+    ids = list(prompt_ids) + list(completion_ids) + [tokenizer.pad_id] * pad_count
+    labels = [-100] * len(prompt_ids) + list(completion_ids) + [-100] * pad_count
+    return {
+        "index": int(index),
+        "source": sample["source"],
+        "ids": ids,
+        "labels": labels,
+        "prompt_tokens": len(prompt_ids),
+        "completion_tokens": len(completion_ids),
+        "prompt_masked": len(prompt_ids),
+        "pad_masked": pad_count,
+        "assistant_targets": len(completion_ids),
+    }
+
+
+def verify_sft_example(example: dict) -> dict:
+    """Assert prompt/pad labels are -100 and every assistant target is counted."""
+    ids = example["ids"]
+    labels = example["labels"]
+    prompt_n = example["prompt_masked"]
+    target_n = example["assistant_targets"]
+    pad_n = example["pad_masked"]
+    index = example["index"]
+    if len(ids) != len(labels) or len(ids) != prompt_n + target_n + pad_n:
+        raise AssertionError(f"SFT sample {index}: inconsistent ids/labels/mask lengths")
+    for pos in range(prompt_n):
+        if labels[pos] != -100:
+            raise AssertionError(
+                f"SFT sample {index}: prompt position {pos} label is {labels[pos]}, expected -100"
+            )
+    for pos in range(prompt_n, prompt_n + target_n):
+        if labels[pos] != ids[pos] or labels[pos] == -100:
+            raise AssertionError(
+                f"SFT sample {index}: assistant position {pos} label is {labels[pos]}, "
+                f"expected the token id {ids[pos]}"
+            )
+    for pos in range(prompt_n + target_n, len(ids)):
+        if labels[pos] != -100:
+            raise AssertionError(
+                f"SFT sample {index}: padding position {pos} label is {labels[pos]}, "
+                "expected -100"
+            )
+    # The model shifts labels[:, 1:] (position 0 has no prediction target).  The
+    # prompt is non-empty, so all assistant/EOS targets survive the shift.
+    counted = sum(1 for value in labels[1:] if value != -100)
+    if counted != target_n:
+        raise AssertionError(
+            f"SFT sample {index}: {counted} labels counted after shift, expected {target_n}"
+        )
+    return {
+        "index": index,
+        "prompt_masked": prompt_n,
+        "pad_masked": pad_n,
+        "assistant_targets": target_n,
+        "assistant_targets_counted": counted,
+    }
+
+
+def sft_batch_indices(sample_count: int, batch_size: int, steps: int, seed: int):
+    """Deterministic shuffled-epoch batches covering every SFT sample."""
+    import torch
+
+    gen = torch.Generator().manual_seed(int(seed))
+    order: list[int] = []
+    needed = int(batch_size) * int(steps)
+    while len(order) < needed:
+        order.extend(torch.randperm(int(sample_count), generator=gen).tolist())
+    for step in range(int(steps)):
+        yield order[step * int(batch_size): (step + 1) * int(batch_size)]
+
+
+def load_checkpoint_file(
+    model,
+    path: Path,
+    device,
+    semantics: dict,
+    tokenizer: ByteTokenizer | None = None,
+) -> dict:
+    """Load a state-dict checkpoint saved by this trainer; refuse shape mismatch."""
+    import torch
+
+    if not path.is_file():
+        raise SystemExit(f"train.py: checkpoint not found: {path}")
+    try:
+        payload = torch.load(path, map_location=device, weights_only=True)
+    except TypeError:
+        payload = torch.load(path, map_location=device)
+    if not isinstance(payload, dict):
+        raise SystemExit(f"train.py: checkpoint {path} is not a dictionary")
+    state = payload.get("model_state_dict")
+    if state is None:
+        state = payload.get("model")
+    if not isinstance(state, dict):
+        raise SystemExit(f"train.py: checkpoint {path} has no 'model_state_dict' state dict")
+    recorded = payload.get("semantics")
+    if isinstance(recorded, dict):
+        for key in ("vocab_size", "d_model", "n_layers", "n_heads", "n_kv_heads"):
+            if key in recorded and key in semantics and recorded[key] != semantics[key]:
+                raise SystemExit(
+                    f"train.py: checkpoint {path.name} does not match the model: "
+                    f"semantics.{key} differs (checkpoint={recorded[key]!r}, "
+                    f"model={semantics[key]!r})"
+                )
+    if tokenizer is not None:
+        recorded_tokenizer = payload.get("tokenizer")
+        if isinstance(recorded_tokenizer, dict):
+            recorded_type = str(recorded_tokenizer.get("type", "")).lower()
+            if recorded_type and recorded_type != tokenizer.name:
+                raise SystemExit(
+                    f"train.py: checkpoint {path.name} was trained with tokenizer "
+                    f"{recorded_type!r}, not {tokenizer.name!r}"
+                )
+    model.load_state_dict(state, strict=True)
+    return payload
+
+
+def generate_greedy(
+    model,
+    tokenizer: ByteTokenizer,
+    prompt: str,
+    max_new_tokens: int,
+    device,
+    max_seq_len: int | None = None,
+    seed: int = 0,
+):
+    """Greedy (argmax) autoregressive continuation; deterministic on a given device."""
+    import torch
+
+    prompt_ids = tokenizer.encode(prompt)
+    if not prompt_ids:
+        raise SystemExit("train.py: --prompt must contain at least one token")
+    if int(max_new_tokens) < 1:
+        raise SystemExit("train.py: --max-new-tokens must be >= 1")
+    if max_seq_len and len(prompt_ids) + int(max_new_tokens) > int(max_seq_len):
+        raise SystemExit(
+            f"train.py: prompt ({len(prompt_ids)} tokens) + --max-new-tokens "
+            f"({max_new_tokens}) exceeds the model max_seq_len={max_seq_len}; "
+            "lower --max-new-tokens or use a shorter prompt."
+        )
+    torch.manual_seed(int(seed))
+    model.eval()
+    ids = list(prompt_ids)
+    stopped = False
+    with torch.no_grad():
+        for _ in range(int(max_new_tokens)):
+            x = torch.tensor([ids], dtype=torch.long, device=device)
+            out = model.FORWARD(x)
+            logits = out[0] if isinstance(out, tuple) else out
+            next_id = int(torch.argmax(logits[0, -1].float()).item())
+            ids.append(next_id)
+            if next_id == tokenizer.eos_id:
+                stopped = True
+                break
+    generated = ids[len(prompt_ids):]
+    return {
+        "generated_token_ids": generated,
+        "generated_tokens": len(generated),
+        "continuation": tokenizer.decode(generated),
+        "full_text": tokenizer.decode(ids),
+        "stopped_on_eos": stopped,
+    }
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--model", default=None, help="path to the exported model .py")
@@ -337,7 +757,67 @@ def main(argv=None) -> int:
     parser.add_argument("--run-id", default=None, help="run id (default: timestamped)")
     parser.add_argument("--runs-dir", default=None, help="override the runs directory")
     parser.add_argument("--no-record", action="store_true", help="do not save a run record/checkpoint")
+    parser.add_argument(
+        "--data",
+        default=None,
+        help="UTF-8 text corpus for pretraining (blank-line-separated paragraphs; EOS after each)",
+    )
+    parser.add_argument(
+        "--sft-data",
+        default=None,
+        help="JSONL/JSON chat samples for SFT (prompt/completion or messages; prompt+pad masked)",
+    )
+    parser.add_argument(
+        "--tokenizer",
+        default=BYTE_TOKENIZER,
+        help="'bytes' (built-in) or a JSON descriptor with type='bytes'",
+    )
+    parser.add_argument("--seed", type=int, default=0, help="seed for data order and init")
+    parser.add_argument(
+        "--load-checkpoint",
+        default=None,
+        help="load a state-dict checkpoint saved by this trainer before training/generation",
+    )
+    parser.add_argument(
+        "--save-checkpoint",
+        default=None,
+        help="also write the final checkpoint to this path (the run dir gets one too)",
+    )
+    parser.add_argument(
+        "--generate",
+        action="store_true",
+        help="greedily generate from --prompt using --load-checkpoint instead of training",
+    )
+    parser.add_argument("--prompt", default=None, help="prompt for --generate")
+    parser.add_argument(
+        "--prompt-file",
+        default=None,
+        help="UTF-8 file with the --generate prompt (instead of --prompt)",
+    )
+    parser.add_argument("--max-new-tokens", type=int, default=32)
+    parser.add_argument(
+        "--generate-out",
+        default=None,
+        help="optional JSON file for the --generate result",
+    )
     args = parser.parse_args(argv)
+
+    if args.data and args.sft_data:
+        raise SystemExit(
+            "train.py: use either --data (pretraining) or --sft-data (SFT), not both"
+        )
+    if args.generate:
+        if args.data or args.sft_data:
+            raise SystemExit(
+                "train.py: --generate cannot be combined with --data or --sft-data"
+            )
+        if bool(args.prompt) == bool(args.prompt_file):
+            raise SystemExit(
+                "train.py: --generate requires exactly one of --prompt or --prompt-file"
+            )
+        if not args.load_checkpoint:
+            raise SystemExit("train.py: --generate requires --load-checkpoint <checkpoint>")
+    tokenizer = resolve_tokenizer(args.tokenizer)
 
     script_dir = Path(__file__).resolve().parent
     project_root = _project_root_for(script_dir / "train.py")
@@ -357,10 +837,90 @@ def main(argv=None) -> int:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     else:
         device = torch.device(args.device)
+    vocab_size = int(SEMANTICS["vocab_size"])
+
+    if args.generate:
+        _require_byte_tokenizer_vocab(vocab_size, what="generation")
+        ckpt_path = Path(args.load_checkpoint).expanduser()
+        if args.prompt is not None:
+            prompt_text = args.prompt
+        else:
+            prompt_path = Path(args.prompt_file).expanduser()
+            if not prompt_path.is_file():
+                raise SystemExit(f"train.py: prompt file not found: {prompt_path}")
+            prompt_text = prompt_path.read_text(encoding="utf-8-sig")
+        torch.manual_seed(int(args.seed))
+        model = WeaselLMModel().to(device)
+        load_checkpoint_file(model, ckpt_path, device, SEMANTICS, tokenizer)
+        print(
+            f"generate model={model_path.resolve()} checkpoint={ckpt_path.resolve()} "
+            f"tokenizer={tokenizer.name} (eos_id={tokenizer.eos_id}, pad_id={tokenizer.pad_id})"
+        )
+        max_seq = config.get("max_seq_len")
+        print(
+            f"generate prompt={prompt_text!r} seed={int(args.seed)} "
+            f"max_new_tokens={int(args.max_new_tokens)} device={device}"
+        )
+        result = generate_greedy(
+            model,
+            tokenizer,
+            prompt_text,
+            int(args.max_new_tokens),
+            device,
+            int(max_seq) if isinstance(max_seq, int) else None,
+            seed=int(args.seed),
+        )
+        print(f"generated_tokens={result['generated_tokens']}")
+        print(f"continuation={result['continuation']!r}")
+        print(f"full_text={result['full_text']!r}")
+        if args.generate_out:
+            out_path = Path(args.generate_out).expanduser()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "model_file": str(model_path.resolve()),
+                "checkpoint": str(ckpt_path.resolve()),
+                "tokenizer": tokenizer.info(),
+                "prompt": prompt_text,
+                "seed": int(args.seed),
+                "max_new_tokens": int(args.max_new_tokens),
+                "device": str(device),
+                **result,
+            }
+            out_path.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            print(f"generation_json={out_path.resolve()}")
+        return 0
+
+    mode = "sft" if args.sft_data else ("data" if args.data else "random")
+    sft_samples = None
+    summaries: list[dict] = []
+    corpus_ids: list[int] = []
+    corpus_path = None
+    sft_path = None
+    if args.sft_data:
+        _require_byte_tokenizer_vocab(vocab_size, what="SFT")
+        sft_path = Path(args.sft_data).expanduser()
+        raw_samples = load_sft_samples(sft_path)
+        sft_samples = [
+            build_sft_example(sample, tokenizer, int(args.seq_len), index)
+            for index, sample in enumerate(raw_samples)
+        ]
+        summaries = [verify_sft_example(example) for example in sft_samples]
+    elif args.data:
+        _require_byte_tokenizer_vocab(vocab_size, what="pretraining data")
+        corpus_path = Path(args.data).expanduser()
+        corpus_ids = read_corpus_ids(corpus_path, tokenizer)
+    if args.load_checkpoint:
+        ckpt_path = Path(args.load_checkpoint).expanduser()
+        if not ckpt_path.is_file():
+            raise SystemExit(f"train.py: checkpoint not found: {ckpt_path}")
+
     run = prepare_run(args, model_path, config, config_path, project_root)
+    torch.manual_seed(int(args.seed))
     model = WeaselLMModel().to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=3e-4)
-    vocab_size = int(SEMANTICS["vocab_size"])
     print(
         f"model={model_path.resolve()} config={config_path.resolve()} "
         f"embedding={SEMANTICS['embedding']} head={SEMANTICS['head']} "
@@ -376,33 +936,210 @@ def main(argv=None) -> int:
         )
     if run is not None:
         print(f"run={run['run_dir']}")
+    if mode in ("data", "sft"):
+        print(
+            f"tokenizer={tokenizer.name} (byte_ids={tokenizer.byte_ids}, "
+            f"eos_id={tokenizer.eos_id}, pad_id={tokenizer.pad_id})"
+        )
+    if sft_samples is not None:
+        for summary in summaries:
+            print(
+                f"sft mask sample {summary['index']:02d}: "
+                f"prompt_masked={summary['prompt_masked']} "
+                f"pad_masked={summary['pad_masked']} "
+                f"assistant_targets={summary['assistant_targets']} "
+                f"assistant_targets_counted={summary['assistant_targets_counted']}"
+            )
+        print(
+            "sft masking verified: samples={} prompt_masked={} pad_masked={} "
+            "assistant_targets={} (prompt/pad labels are -100; every assistant target "
+            "is counted)".format(
+                len(summaries),
+                sum(s["prompt_masked"] for s in summaries),
+                sum(s["pad_masked"] for s in summaries),
+                sum(s["assistant_targets"] for s in summaries),
+            )
+        )
+    elif mode == "data":
+        print(
+            f"data={corpus_path.resolve()} tokens={len(corpus_ids)} "
+            f"(blank-line paragraphs, EOS after each)"
+        )
     final_loss = None
+    loss_history: list[float] = []
+    results_extra: dict = {"mode": mode, "seed": int(args.seed)}
+    if mode in ("data", "sft"):
+        results_extra["tokenizer"] = tokenizer.info()
+    if sft_samples is not None:
+        results_extra["sft"] = {
+            "samples_file": str(sft_path.resolve()),
+            "seq_len": int(args.seq_len),
+            "samples": summaries,
+            "totals": {
+                key: sum(s[key] for s in summaries)
+                for key in ("prompt_masked", "pad_masked", "assistant_targets",
+                            "assistant_targets_counted")
+            },
+            "masking_verified": True,
+            "loss_check_ran": False,
+        }
+    elif mode == "data":
+        results_extra["data"] = {
+            "path": str(corpus_path.resolve()),
+            "tokens": len(corpus_ids),
+        }
+    if args.load_checkpoint:
+        results_extra["loaded_checkpoint"] = str(Path(args.load_checkpoint).expanduser().resolve())
     try:
-        for step in range(1, args.steps + 1):
-            x = torch.randint(0, vocab_size, (args.batch_size, args.seq_len), device=device)
-            opt.zero_grad(set_to_none=True)
-            _, loss, _ = model.FORWARD(x, labels=x)
-            loss.backward()
-            opt.step()
-            final_loss = float(loss.item())
-            print(f"step {step:02d} | loss={final_loss:.4f}")
-        if run is not None:
+        if args.load_checkpoint:
+            load_checkpoint_file(
+                model,
+                Path(args.load_checkpoint).expanduser(),
+                device,
+                SEMANTICS,
+                tokenizer if mode in ("data", "sft") else None,
+            )
+            print(f"loaded checkpoint={Path(args.load_checkpoint).expanduser().resolve()}")
+        if sft_samples is not None:
+            import torch.nn.functional as F
+
+            for step, indices in enumerate(
+                sft_batch_indices(len(sft_samples), args.batch_size, args.steps, args.seed),
+                1,
+            ):
+                batch = [sft_samples[i] for i in indices]
+                x = torch.tensor([ex["ids"] for ex in batch], dtype=torch.long, device=device)
+                labels = torch.tensor(
+                    [ex["labels"] for ex in batch], dtype=torch.long, device=device
+                )
+                opt.zero_grad(set_to_none=True)
+                logits, loss, parts = model.FORWARD(x, labels=labels)
+                shift_logits = logits[:, :-1, :].detach().float()
+                shift_labels = labels[:, 1:]
+                valid_mask = shift_labels != -100
+                valid_count = int(valid_mask.sum().item())
+                expected_valid = sum(ex["assistant_targets"] for ex in batch)
+                if valid_count != expected_valid:
+                    raise AssertionError(
+                        f"SFT step {step}: batch has {valid_count} labels counted after "
+                        f"shift, expected {expected_valid} assistant targets"
+                    )
+                flat_logits = shift_logits.reshape(-1, shift_logits.size(-1))
+                flat_labels = shift_labels.reshape(-1)
+                flat_mask = valid_mask.reshape(-1)
+                # Assistant-only CE: masked (prompt/pad) positions are excluded
+                # before the mean, so they contribute exactly zero to the loss.
+                manual_ce = F.cross_entropy(
+                    flat_logits[flat_mask], flat_labels[flat_mask], reduction="mean"
+                )
+                reported_ce = parts["ce_loss"].detach().float()
+                if not torch.allclose(reported_ce, manual_ce, atol=1e-5, rtol=1e-4):
+                    raise AssertionError(
+                        f"SFT step {step}: reported ce_loss={reported_ce.item()} does not "
+                        f"match the assistant-only cross_entropy={manual_ce.item()}"
+                    )
+                if step == 1:
+                    perturbed = flat_logits.clone()
+                    perturbed[~flat_mask] = 1e6
+                    perturbed_ce = F.cross_entropy(
+                        perturbed, flat_labels, ignore_index=-100, reduction="mean"
+                    )
+                    if not torch.allclose(reported_ce, perturbed_ce, atol=1e-5, rtol=1e-4):
+                        raise AssertionError(
+                            f"SFT step {step}: changing masked prompt/pad logits moved the "
+                            f"loss ({reported_ce.item()} -> {perturbed_ce.item()}); masked "
+                            "positions must contribute zero"
+                        )
+                    print(
+                        f"sft loss check | assistant_only_ce={manual_ce.item():.6f} "
+                        f"reported_ce={reported_ce.item():.6f} "
+                        f"masked_logits_perturbed_ce={perturbed_ce.item():.6f} "
+                        "(masked positions contribute zero)"
+                    )
+                    results_extra["sft"]["loss_check_ran"] = True
+                    results_extra["sft"]["loss_check"] = (
+                        "assistant_only_ce == reported_ce == "
+                        "masked_logits_perturbed_ce; masked prompt/pad positions "
+                        "contribute zero"
+                    )
+                    results_extra["sft"]["loss_check_detail"] = {
+                        "assistant_only_ce": float(manual_ce.item()),
+                        "reported_ce": float(reported_ce.item()),
+                        "masked_logits_perturbed_ce": float(perturbed_ce.item()),
+                    }
+                loss.backward()
+                opt.step()
+                final_loss = float(loss.item())
+                loss_history.append(final_loss)
+                prompt_masked = sum(ex["prompt_masked"] for ex in batch)
+                pad_masked = sum(ex["pad_masked"] for ex in batch)
+                print(
+                    f"step {step:02d} | loss={final_loss:.4f} | sft "
+                    f"assistant_targets={valid_count} prompt_masked={prompt_masked} "
+                    f"pad_masked={pad_masked}"
+                )
+        elif mode == "data":
+            for step, (x, labels) in enumerate(
+                pretrain_batches(
+                    corpus_ids, args.batch_size, args.seq_len, args.steps, args.seed
+                ),
+                1,
+            ):
+                x = x.to(device)
+                labels = labels.to(device)
+                opt.zero_grad(set_to_none=True)
+                _, loss, _ = model.FORWARD(x, labels=labels)
+                loss.backward()
+                opt.step()
+                final_loss = float(loss.item())
+                loss_history.append(final_loss)
+                print(f"step {step:02d} | loss={final_loss:.4f}")
+        else:
+            for step in range(1, args.steps + 1):
+                x = torch.randint(0, vocab_size, (args.batch_size, args.seq_len), device=device)
+                opt.zero_grad(set_to_none=True)
+                _, loss, _ = model.FORWARD(x, labels=x)
+                loss.backward()
+                opt.step()
+                final_loss = float(loss.item())
+                loss_history.append(final_loss)
+                print(f"step {step:02d} | loss={final_loss:.4f}")
+        if run is not None or args.save_checkpoint:
             checkpoint = {
                 "model_state_dict": model.state_dict(),
                 "config": config,
                 "semantics": SEMANTICS,
                 "steps": int(args.steps),
                 "final_loss": final_loss,
+                "mode": mode,
+                "seed": int(args.seed),
+                "tokenizer": tokenizer.info(),
+                "losses": list(loss_history),
             }
-            torch.save(checkpoint, run["run_dir"] / "checkpoint.pt")
-            finish_run(
-                run,
-                status="completed",
-                results={
-                    "final_loss": final_loss,
-                    "checkpoint": "checkpoint.pt",
-                },
-            )
+            saved: list[Path] = []
+            if run is not None:
+                ckpt = run["run_dir"] / "checkpoint.pt"
+                torch.save(checkpoint, ckpt)
+                saved.append(ckpt)
+            if args.save_checkpoint:
+                ckpt = Path(args.save_checkpoint).expanduser()
+                ckpt.parent.mkdir(parents=True, exist_ok=True)
+                torch.save(checkpoint, ckpt)
+                saved.append(ckpt)
+            for ckpt in saved:
+                print(f"checkpoint={ckpt.resolve()}")
+            results_extra["losses"] = list(loss_history)
+            results_extra["checkpoints"] = [str(path.resolve()) for path in saved]
+            if run is not None:
+                finish_run(
+                    run,
+                    status="completed",
+                    results={
+                        "final_loss": final_loss,
+                        "checkpoint": "checkpoint.pt",
+                        **results_extra,
+                    },
+                )
     except Exception:
         finish_run(run, status="failed")
         raise
