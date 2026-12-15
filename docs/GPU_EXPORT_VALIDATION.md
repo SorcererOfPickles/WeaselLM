@@ -377,3 +377,99 @@ python scripts/gpu_export_validation.py --mode entry-instrumented --train-script
 `linear_attention[*].reproduce_command` and `resume[*].reproduce_commands` hold the
 exact absolute-path command strings actually executed; the failing `train.py`
 commands are quoted verbatim in §5.)
+
+
+## 11. Follow-up checks (reviewer request; base `main` @ `03df252`)
+
+These checks were added after the report above, without modifying any supplied
+model/config/`train.py` file. The harness in
+[`scripts/gpu_export_validation.py`](../scripts/gpu_export_validation.py) was extended so
+the resume protocol accepts the model and precision (`--resume-models`,
+`--resume-precisions`, `--mode resume`) and records `--precision` in the individual
+`resume-make`/`resume-load` commands. Results are also in the JSON under `followup`.
+
+### 11.1 Linear-attention length-1153 case under FP16 autocast — already covered, re-run
+
+**The original run already satisfied this on both cards.** §7 above has, for **both**
+RTX 4070 and Tesla V100, these rows in the table:
+
+- `kernel | fp32 inputs, fp16 autocast`: `q=k=zeros(1,1,1153,64)`,
+  `v=ones(1,1,1153,64)` under `torch.autocast("cuda", dtype=torch.float16)`,
+  forward+backward; output `float32`, min/max `1.0 / 1.0`,
+  `max|out-1| = 0.0`, grads finite (`q` ≈ 3.576e-07 / 2.384e-07,
+  `k` 4.899e-07 / 4.768e-07, `v` 7.627772 on 4070 / V100).
+- `kernel | fp16 inputs, fp16 autocast`: output `float16`, min/max `1.0 / 1.0`,
+  `max|out-1| = 0.0`, grads finite (`q` 3.576e-07 / 2.384e-07, `k` 4.768e-07 /
+  4.768e-07, `v` 7.628906 on both cards).
+- `module | fp16 autocast`:
+  `Attention(dim=64, n_heads=1, n_kv_heads=1, mechanism="linear")` with the real
+  `q_proj=0`, `k_proj=0`, `v_proj=1/64`, `o_proj=I`, input `ones(1,1153,64)`;
+  hooks verify projected `q, k` are exactly 0 and `v` exactly 1 everywhere;
+  output `float16`, shape `1x1153x64`, min/max `1.0 / 1.0`, `max|out-1| = 0.0`,
+  grads finite (4 tensors), max abs grad `1153.0` on 4070 and `1153.0` on V100
+  (the FP32 module case on V100 shows `1153.000122`). §7's summary line states:
+  "Both cards: all 5 cases PASS. Output is exactly 1.0 at every one of the 1153
+  positions in every case (all-finite gradients...)."
+
+For completeness the case was re-run fresh at this commit, with no code changes to
+the linear-attention path, using the same harness:
+
+```
+"C:\Users\Zian Xu\Documents\deepseek-harness\llm\archloom-src\.venv-cuda\Scripts\python.exe" scripts\gpu_export_validation.py --mode linear --models-dir build\gpu_validation\attached --device cuda:0 --out build\gpu_validation\work\linear_followup\dev0.json
+"C:\Users\Zian Xu\Documents\deepseek-harness\llm\archloom-src\.venv-cuda\Scripts\python.exe" scripts\gpu_export_validation.py --mode linear --models-dir build\gpu_validation\attached --device cuda:1 --out build\gpu_validation\work\linear_followup\dev1.json
+```
+
+| GPU | test | case | out dtype | out shape (full sequence) | out min / max | max abs(out-1) | grads finite | max abs grad |
+|---|---|---|---|---|---|---|---|---|
+| RTX 4070 | module | fp16 autocast | float16 | `1x1153x64` | 1.0 / 1.0 | 0.0 | True (4 tensors) | 1153.0 |
+| RTX 4070 | kernel | fp16 inputs, fp16 autocast | float16 | `1x1x1153x64` | 1.0 / 1.0 | 0.0 | True | q 3.576e-07, k 4.768e-07, v 7.628906 |
+| RTX 4070 | kernel | fp32 inputs, fp16 autocast | float32 | `1x1x1153x64` | 1.0 / 1.0 | 0.0 | True | q 3.576e-07, k 4.899e-07, v 7.627772 |
+| Tesla V100 | module | fp16 autocast | float16 | `1x1153x64` | 1.0 / 1.0 | 0.0 | True (4 tensors) | 1153.0 |
+| Tesla V100 | kernel | fp16 inputs, fp16 autocast | float16 | `1x1x1153x64` | 1.0 / 1.0 | 0.0 | True | q 2.384e-07, k 4.768e-07, v 7.628906 |
+| Tesla V100 | kernel | fp32 inputs, fp16 autocast | float32 | `1x1x1153x64` | 1.0 / 1.0 | 0.0 | True | q 2.384e-07, k 4.768e-07, v 7.627772 |
+
+Both fresh card runs report status `pass` for all 5 cases (kernel FP32 / FP32-inputs
+under FP16 autocast / FP16-inputs under FP16 autocast, module FP32 / module FP16
+autocast). The module-level hooks again recorded `q` and `k` projections exactly 0 and
+`v` exactly 1 for all 1153 positions. **Confirmed:** both cards ran the
+`length=1153, head_dim=64, Q=K=0, V=1, FP16 autocast` case, at both kernel and
+`Attention(mechanism="linear")` module level, forward+backward; every output element
+is 1.0 (min=max=1.0, i.e. ≈1 across the whole sequence, including positions ≥1024)
+with all gradients finite.
+
+### 11.2 Resume for `Photon loop ffn mod.py` (different model) on both cards
+
+`Photon loop ffn mod` adds FFN routing + selective weight sharing, so the §8 result
+for `Photon loop` did not cover it. Same protocol, same card and same precision for
+continuous vs resumed, checkpoint boundary after 4 steps, 3 post steps, fresh process
+for the resumed branch, batch 2, seq 257, seed 1234; checkpoint contains model,
+AdamW, GradScaler (FP16 only), torch/CUDA/Python/NumPy RNG states, step and next
+batches. The model has **91 state tensors** (vs 66 for `Photon loop`).
+
+```
+"C:\Users\Zian Xu\Documents\deepseek-harness\llm\archloom-src\.venv-cuda\Scripts\python.exe" scripts\gpu_export_validation.py --mode resume --models-dir build\gpu_validation\attached --work-dir build\gpu_validation\work --resume-models "Photon loop ffn mod.py" --resume-precisions fp16 bf16 --devices 0 1 --pre-steps 4 --post-steps 3 --batch-size 2 --seq-len 257 --seed 1234 --out build\gpu_validation\work\resume_followup.json
+```
+
+The orchestrator spawns four fresh `resume-make` / `resume-load` worker pairs (exact
+commands with `--precision fp16` or `--precision bf16` and the checkpoint paths are in
+JSON `followup.resume[*].reproduce_commands`, under
+`build/gpu_validation/work/resume_suite/<model>/<precision>/dev<idx>/`).
+
+| GPU | precision | pre-step losses (steps 1–4) | next-step loss continuous | next-step loss resumed | \|Δloss\| | post losses continuous | post losses resumed | max abs param diff | scaler restored | status |
+|---|---|---|---|---|---|---|---|---|---|---|
+| RTX 4070 | FP16 autocast + GradScaler | 9.074034, 9.139103, 9.142736, 9.120169 | 9.06844425201416 | 9.06844425201416 | **0.0** | 9.068444252, 9.133428573, 9.090564728 | identical | **0.0** (91 tensors) | True | **PASS** |
+| Tesla V100 | FP16 autocast + GradScaler | 9.074026, 9.139150, 9.142803, 9.120169 | 9.068405151367188 | 9.068405151367188 | **0.0** | 9.068405151, 9.133452415, 9.090539932 | identical | **0.0** (91 tensors) | True | **PASS** |
+| RTX 4070 | BF16 autocast, no GradScaler | 9.073994, 9.139194, 9.142792, 9.120088 | 9.068510055541992 | 9.068510055541992 | **0.0** | 9.068510056, 9.133052826, 9.090732574 | identical | **0.0** (91 tensors) | n/a (no scaler) | **PASS** |
+| Tesla V100 | BF16 autocast | NOT RUN / REFUSED | - | - | - | - | - | - | - | refused (same sm_70 reason as §6) |
+
+For the three executed combinations, `keys_identical = true` (all 91 parameter-state
+tensors present in both), `post_losses_equal_within_1e-9 = true`, and the same
+pass tolerances as §8 apply (loss diff ≤ 1e-5, max param diff ≤ 1e-5); actual values
+are bit-identical `0.0`. **The zero-difference resume result therefore covers
+`Photon loop ffn mod.py` on both cards in FP16 (with GradScaler), and on RTX 4070 in
+BF16 (without GradScaler), not just `Photon loop.py`.**
+
+Follow-up totals: linear-attention **2/2 fresh card runs PASS** (and the original §7
+2/2), resume **3/3 executed PASS + 1 BF16×V100 refused** (plus the original §8 2/2
+for `Photon loop.py`). No non-zero loss or parameter difference was observed in any
+resume comparison.

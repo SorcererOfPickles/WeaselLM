@@ -18,6 +18,10 @@ Implements the reviewer's plan end to end:
 4. Combined-PHOTON resume: continuous training vs save/exit/load/resume in a new
    process (model, AdamW, FP16 GradScaler, RNG states and the next batches).
    Reports next-step loss difference and max absolute parameter difference.
+   Follow-up checks: the same resume experiment for ``Photon loop ffn mod.py`` on
+   both cards (FP16 autocast + GradScaler), plus BF16 autocast (no scaler) on a
+   BF16-native card; and a re-run of the length-1153 linear-attention case under
+   FP16 autocast on both cards.
 
 The orchestrator spawns every run in a fresh subprocess so a crash or OOM in one
 combination cannot affect the others.  Raw per-run JSON and logs are kept under
@@ -812,6 +816,24 @@ def _resume_batches(args, total: int):
     return _train_batches(vocab, total, args.batch_size, args.seq_len, args.seed)
 
 
+def _resume_precision_label(precision: str) -> str:
+    return {"fp32": "fp32", "fp16": "fp16_autocast", "bf16": "bf16_autocast"}[precision]
+
+
+def _normalize_precision(label: str) -> str:
+    """Map both the old ``fp16_autocast`` label and raw names to ``fp16``."""
+    return {"fp32": "fp32", "fp16": "fp16", "fp16_autocast": "fp16",
+            "bf16": "bf16", "bf16_autocast": "bf16"}.get(str(label), str(label))
+
+
+def _resume_scaler(precision: str):
+    import torch
+
+    if precision == "fp16":
+        return torch.amp.GradScaler("cuda", enabled=True)
+    return None
+
+
 def _save_model_state(model, path: Path) -> None:
     import torch
 
@@ -829,14 +851,15 @@ def worker_resume_make(args) -> dict:
     model_path = Path(args.models_dir).resolve() / args.model_name
     pre_steps = int(args.pre_steps)
     post_steps = int(args.post_steps)
+    precision = args.precision
     result = {
         "kind": "resume_make",
         "model": args.model_name,
         "device": device,
         "device_index": index,
         "device_name": None,
-        "precision": "fp16_autocast",
-        "grad_scaler": True,
+        "precision": _resume_precision_label(precision),
+        "grad_scaler": bool(precision == "fp16"),
         "seed": int(args.seed),
         "batch_size": int(args.batch_size),
         "seq_len": int(args.seq_len),
@@ -855,17 +878,17 @@ def worker_resume_make(args) -> dict:
         torch.cuda.manual_seed_all(args.seed)
         model = module.WeaselLMModel().to(device)
         optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
-        scaler = torch.amp.GradScaler("cuda", enabled=True)
+        scaler = _resume_scaler(precision)
         params = list(model.parameters())
         pre_losses = []
         for batch in batches[:pre_steps]:
-            step = _train_step(model, optimizer, scaler, batch.to(device), "fp16", params)
+            step = _train_step(model, optimizer, scaler, batch.to(device), precision, params)
             pre_losses.append(step["loss"])
         # Save at the boundary, before the next forward pass.
         ckpt = {
             "model": model.state_dict(),
             "optimizer": optimizer.state_dict(),
-            "scaler": scaler.state_dict(),
+            "scaler": scaler.state_dict() if scaler is not None else None,
             "torch_rng": torch.get_rng_state(),
             "cuda_rng": torch.cuda.get_rng_state(device),
             "python_rng": random.getstate(),
@@ -880,7 +903,7 @@ def worker_resume_make(args) -> dict:
                 "seq_len": int(args.seq_len),
                 "pre_steps": pre_steps,
                 "post_steps": post_steps,
-                "precision": "fp16_autocast",
+                "precision": precision,
             },
         }
         try:
@@ -896,7 +919,7 @@ def worker_resume_make(args) -> dict:
         post_losses = []
         post_steps_detail = []
         for batch in batches[pre_steps:]:
-            step = _train_step(model, optimizer, scaler, batch.to(device), "fp16", params)
+            step = _train_step(model, optimizer, scaler, batch.to(device), precision, params)
             post_losses.append(step["loss"])
             post_steps_detail.append(step)
         _save_model_state(model, Path(args.state_out))
@@ -930,14 +953,15 @@ def worker_resume_load(args) -> dict:
     index = _device_index(device)
     model_path = Path(args.models_dir).resolve() / args.model_name
     post_steps = int(args.post_steps)
+    precision = args.precision
     result = {
         "kind": "resume_load",
         "model": args.model_name,
         "device": device,
         "device_index": index,
         "device_name": None,
-        "precision": "fp16_autocast",
-        "grad_scaler": True,
+        "precision": _resume_precision_label(precision),
+        "grad_scaler": bool(precision == "fp16"),
         "checkpoint": str(Path(args.checkpoint).resolve()),
         "status": "fail",
     }
@@ -947,14 +971,26 @@ def worker_resume_load(args) -> dict:
         result["device_name"] = torch.cuda.get_device_name(index)
         module = _load_export(model_path)
         checkpoint = torch.load(Path(args.checkpoint), map_location="cpu", weights_only=False)
+        checkpoint_precision = _normalize_precision(
+            checkpoint.get("meta", {}).get("precision", precision)
+        )
+        if checkpoint_precision != precision:
+            raise RuntimeError(
+                f"checkpoint precision {checkpoint_precision!r} != requested {precision!r}"
+            )
         torch.manual_seed(args.seed)
         torch.cuda.manual_seed_all(args.seed)
         model = module.WeaselLMModel().to(device)
         optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
-        scaler = torch.amp.GradScaler("cuda", enabled=True)
+        scaler = _resume_scaler(precision)
         model.load_state_dict(checkpoint["model"])
         optimizer.load_state_dict(checkpoint["optimizer"])
-        scaler.load_state_dict(checkpoint["scaler"])
+        if scaler is not None:
+            if checkpoint.get("scaler") is None:
+                raise RuntimeError("FP16 resume requested but checkpoint has no GradScaler state")
+            scaler.load_state_dict(checkpoint["scaler"])
+        elif checkpoint.get("scaler") is not None:
+            raise RuntimeError("checkpoint has GradScaler state but resume precision is not FP16")
         torch.set_rng_state(checkpoint["torch_rng"])
         torch.cuda.set_rng_state(checkpoint["cuda_rng"], device)
         random.setstate(checkpoint["python_rng"])
@@ -965,16 +1001,19 @@ def worker_resume_load(args) -> dict:
                 np.random.set_state(checkpoint["numpy_rng"])
         except Exception:  # noqa: BLE001
             pass
-        restored_scaler_state = scaler.state_dict()
-        scaler_restored_exact = all(
-            restored_scaler_state.get(k) == v for k, v in checkpoint["scaler"].items()
-        )
+        if scaler is not None:
+            restored_scaler_state = scaler.state_dict()
+            scaler_restored_exact = all(
+                restored_scaler_state.get(k) == v for k, v in checkpoint["scaler"].items()
+            )
+        else:
+            scaler_restored_exact = True
         batches = checkpoint["post_batches"][:post_steps]
         params = list(model.parameters())
         post_losses = []
         post_steps_detail = []
         for batch in batches:
-            step = _train_step(model, optimizer, scaler, batch.to(device), "fp16", params)
+            step = _train_step(model, optimizer, scaler, batch.to(device), precision, params)
             post_losses.append(step["loss"])
             post_steps_detail.append(step)
         _save_model_state(model, Path(args.state_out))
@@ -1181,6 +1220,229 @@ def _run_entry_direct(args, models_dir: Path, train_script: Path, model_name: st
     return record
 
 
+def _run_resume_case(
+    args,
+    models_dir: Path,
+    work_dir: Path,
+    idx: int,
+    device_name: str,
+    device_bf16: dict,
+    model_name: str,
+    precision: str,
+    resume_dir: Path,
+    log_prefix: str,
+) -> dict:
+    """Run one continuous-vs-resume comparison (save in one process, load in a new one)."""
+    import torch
+
+    device = f"cuda:{idx}"
+    precision_label = _resume_precision_label(precision)
+    base = {
+        "kind": "resume",
+        "model": model_name,
+        "device": device,
+        "device_index": idx,
+        "device_name": device_name,
+        "precision": precision_label,
+        "grad_scaler": bool(precision == "fp16"),
+        "seed": int(args.seed),
+        "pre_steps": int(args.pre_steps),
+        "post_steps_total": int(args.post_steps),
+    }
+    if precision == "bf16" and not device_bf16.get(idx, False):
+        base.update(status="not_run_refused", reason=BF16_REFUSAL, first_error=None)
+        return base
+    resume_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint_path = resume_dir / "checkpoint.pt"
+    continuous_json = resume_dir / "continuous.json"
+    continuous_state = resume_dir / "continuous_state.pt"
+    resumed_json = resume_dir / "resumed.json"
+    resumed_state = resume_dir / "resumed_state.pt"
+    make_log = work_dir / "logs" / f"{log_prefix}_make_dev{idx}.log"
+    load_log = work_dir / "logs" / f"{log_prefix}_load_dev{idx}.log"
+    make_worker = _run_worker(
+        "resume-make",
+        [
+            "--models-dir", str(models_dir),
+            "--model-name", model_name,
+            "--device", device,
+            "--precision", precision,
+            "--pre-steps", args.pre_steps,
+            "--post-steps", args.post_steps,
+            "--batch-size", args.batch_size,
+            "--seq-len", args.seq_len,
+            "--seed", args.seed,
+            "--checkpoint", checkpoint_path,
+            "--state-out", continuous_state,
+            "--out", continuous_json,
+        ],
+        make_log,
+        timeout=args.timeout,
+    )
+    make = _read_json(continuous_json)
+    make_ok = bool(make is not None and make.get("status") == "pass" and make_worker["returncode"] == 0)
+    if make is None:
+        make = {
+            "kind": "resume_make",
+            "status": "fail",
+            "first_error": (
+                f"worker exited with code {make_worker['returncode']}: "
+                + _first_error(make_worker["stderr"], make_worker["stdout"])
+            ),
+        }
+    make["command"] = make_worker["command"]
+    make["log"] = str(make_log)
+    load_worker = None
+    load = None
+    if checkpoint_path.is_file():
+        load_worker = _run_worker(
+            "resume-load",
+            [
+                "--models-dir", str(models_dir),
+                "--model-name", model_name,
+                "--device", device,
+                "--precision", precision,
+                "--post-steps", args.post_steps,
+                "--batch-size", args.batch_size,
+                "--seq-len", args.seq_len,
+                "--seed", args.seed,
+                "--checkpoint", checkpoint_path,
+                "--state-out", resumed_state,
+                "--out", resumed_json,
+            ],
+            load_log,
+            timeout=args.timeout,
+        )
+        load = _read_json(resumed_json)
+    load_ok = bool(load is not None and load.get("status") == "pass" and load_worker and load_worker["returncode"] == 0)
+    if load is None:
+        load = {
+            "kind": "resume_load",
+            "status": "fail",
+            "first_error": (
+                "resume-load not run or failed: "
+                + (
+                    f"worker exited with code {load_worker['returncode']}: "
+                    + _first_error(load_worker["stderr"], load_worker["stdout"])
+                    if load_worker
+                    else "no checkpoint was produced"
+                )
+            ),
+        }
+    if load_worker:
+        load["command"] = load_worker["command"]
+        load["log"] = str(load_log)
+    comparison = {"status": "fail"}
+    if make_ok and load_ok and continuous_state.is_file() and resumed_state.is_file():
+        try:
+            continuous = torch.load(continuous_state, map_location="cpu", weights_only=False)
+            resumed = torch.load(resumed_state, map_location="cpu", weights_only=False)
+            keys_continuous = set(continuous)
+            keys_resumed = set(resumed)
+            max_param_diff = 0.0
+            for key in sorted(keys_continuous & keys_resumed):
+                a = continuous[key].float()
+                b = resumed[key].float()
+                if a.shape != b.shape:
+                    max_param_diff = float("inf")
+                    break
+                diff = (a - b).abs().max().item() if a.numel() else 0.0
+                if diff > max_param_diff:
+                    max_param_diff = diff
+            loss_diff = (
+                abs(float(make["next_step_loss"]) - float(load["next_step_loss"]))
+                if make.get("next_step_loss") is not None and load.get("next_step_loss") is not None
+                else None
+            )
+            post_losses_equal = bool(
+                len(make.get("post_losses", [])) == len(load.get("post_losses", []))
+                and all(
+                    (x is not None and y is not None and abs(x - y) <= 1e-9)
+                    for x, y in zip(make.get("post_losses", []), load.get("post_losses", []))
+                )
+            )
+            passed = bool(
+                keys_continuous == keys_resumed
+                and loss_diff is not None
+                and loss_diff <= RESUME_LOSS_TOL
+                and max_param_diff <= RESUME_PARAM_TOL
+            )
+            comparison = {
+                "status": "pass" if passed else "fail",
+                "keys_identical": bool(keys_continuous == keys_resumed),
+                "parameter_state_tensors": len(keys_continuous),
+                "next_step_loss_continuous": _f(make.get("next_step_loss")),
+                "next_step_loss_resumed": _f(load.get("next_step_loss")),
+                "next_step_loss_abs_diff": _f(loss_diff),
+                "post_losses_continuous": make.get("post_losses"),
+                "post_losses_resumed": load.get("post_losses"),
+                "post_losses_equal_within_1e-9": post_losses_equal,
+                "max_abs_param_diff": _f(max_param_diff),
+                "tolerance_loss": RESUME_LOSS_TOL,
+                "tolerance_param": RESUME_PARAM_TOL,
+            }
+            if not passed:
+                comparison["first_error"] = (
+                    f"resume mismatch: next-step loss diff={loss_diff}, "
+                    f"max abs param diff={max_param_diff}"
+                )
+        except Exception as exc:  # noqa: BLE001
+            comparison = {
+                "status": "fail",
+                "first_error": f"{type(exc).__name__}: {exc}",
+                "traceback": traceback.format_exc(),
+            }
+    else:
+        comparison["first_error"] = "continuous or resumed run failed; see make/load records"
+    base.update(
+        continuous_run=make,
+        resume_run=load,
+        comparison=comparison,
+        status="pass" if (make_ok and load_ok and comparison.get("status") == "pass") else "fail",
+        first_error=(
+            None
+            if (make_ok and load_ok and comparison.get("status") == "pass")
+            else (comparison.get("first_error") or make.get("first_error") or load.get("first_error"))
+        ),
+        reproduce_commands=[make_worker["command"]] + ([load_worker["command"]] if load_worker else []),
+        logs=[str(make_log)] + ([str(load_log)] if load_worker else []),
+    )
+    return base
+
+
+def _run_resume_suite(args, models_dir, work_dir, devices, device_names, device_bf16, root, layout, log_prefix_base):
+    records = []
+    for idx in devices:
+        for model_name in args.resume_models or [args.resume_model]:
+            for precision in args.resume_precisions:
+                if layout == "legacy":
+                    resume_dir = root / f"dev{idx}"
+                    log_prefix = log_prefix_base
+                else:
+                    resume_dir = root / _slug(model_name) / precision / f"dev{idx}"
+                    log_prefix = f"{log_prefix_base}_{_slug(model_name)}_{precision}"
+                record = _run_resume_case(
+                    args,
+                    models_dir,
+                    work_dir,
+                    idx,
+                    device_names.get(idx),
+                    device_bf16,
+                    model_name,
+                    precision,
+                    resume_dir,
+                    log_prefix,
+                )
+                records.append(record)
+                print(
+                    f"  resume {model_name} dev{idx} {precision}: {record['status']} "
+                    f"loss_diff={record.get('comparison', {}).get('next_step_loss_abs_diff')} "
+                    f"param_diff={record.get('comparison', {}).get('max_abs_param_diff')}",
+                    flush=True,
+                )
+    return records
+
+
 def cmd_all(args) -> int:
     import torch
 
@@ -1216,6 +1478,8 @@ def cmd_all(args) -> int:
             "devices": devices,
             "entry_models": args.entry_models,
             "resume_model": args.resume_model,
+            "resume_models": args.resume_models or [args.resume_model],
+            "resume_precisions": args.resume_precisions,
         },
         "inputs": {},
     }
@@ -1448,180 +1712,17 @@ def cmd_all(args) -> int:
 
     # 4. Resume
     print("[4/4] resume ...", flush=True)
-    resume_records = []
-    for idx in devices:
-        resume_dir = work_dir / "resume" / f"dev{idx}"
-        resume_dir.mkdir(parents=True, exist_ok=True)
-        checkpoint_path = resume_dir / "checkpoint.pt"
-        continuous_json = resume_dir / "continuous.json"
-        continuous_state = resume_dir / "continuous_state.pt"
-        resumed_json = resume_dir / "resumed.json"
-        resumed_state = resume_dir / "resumed_state.pt"
-        make_log = work_dir / "logs" / f"resume_make_dev{idx}.log"
-        load_log = work_dir / "logs" / f"resume_load_dev{idx}.log"
-        total_post = int(args.post_steps)
-        make_worker = _run_worker(
-            "resume-make",
-            [
-                "--models-dir", str(models_dir),
-                "--model-name", args.resume_model,
-                "--device", f"cuda:{idx}",
-                "--pre-steps", args.pre_steps,
-                "--post-steps", args.post_steps,
-                "--batch-size", args.batch_size,
-                "--seq-len", args.seq_len,
-                "--seed", args.seed,
-                "--checkpoint", checkpoint_path,
-                "--state-out", continuous_state,
-                "--out", continuous_json,
-            ],
-            make_log,
-            timeout=args.timeout,
-        )
-        make = _read_json(continuous_json)
-        make_ok = bool(make is not None and make.get("status") == "pass" and make_worker["returncode"] == 0)
-        if make is None:
-            make = {
-                "kind": "resume_make",
-                "status": "fail",
-                "first_error": (
-                    f"worker exited with code {make_worker['returncode']}: "
-                    + _first_error(make_worker["stderr"], make_worker["stdout"])
-                ),
-            }
-        make["command"] = make_worker["command"]
-        make["log"] = str(make_log)
-        load_worker = None
-        load = None
-        if checkpoint_path.is_file():
-            load_worker = _run_worker(
-                "resume-load",
-                [
-                    "--models-dir", str(models_dir),
-                    "--model-name", args.resume_model,
-                    "--device", f"cuda:{idx}",
-                    "--post-steps", args.post_steps,
-                    "--batch-size", args.batch_size,
-                    "--seq-len", args.seq_len,
-                    "--seed", args.seed,
-                    "--checkpoint", checkpoint_path,
-                    "--state-out", resumed_state,
-                    "--out", resumed_json,
-                ],
-                load_log,
-                timeout=args.timeout,
-            )
-            load = _read_json(resumed_json)
-        load_ok = bool(load is not None and load.get("status") == "pass" and load_worker and load_worker["returncode"] == 0)
-        if load is None:
-            load = {
-                "kind": "resume_load",
-                "status": "fail",
-                "first_error": (
-                    "resume-load not run or failed: "
-                    + (
-                        f"worker exited with code {load_worker['returncode']}: "
-                        + _first_error(load_worker["stderr"], load_worker["stdout"])
-                        if load_worker
-                        else "no checkpoint was produced"
-                    )
-                ),
-            }
-        if load_worker:
-            load["command"] = load_worker["command"]
-            load["log"] = str(load_log)
-        comparison = {"status": "fail"}
-        if make_ok and load_ok and continuous_state.is_file() and resumed_state.is_file():
-            try:
-                continuous = torch.load(continuous_state, map_location="cpu", weights_only=False)
-                resumed = torch.load(resumed_state, map_location="cpu", weights_only=False)
-                keys_continuous = set(continuous)
-                keys_resumed = set(resumed)
-                max_param_diff = 0.0
-                for key in sorted(keys_continuous & keys_resumed):
-                    a = continuous[key].float()
-                    b = resumed[key].float()
-                    if a.shape != b.shape:
-                        max_param_diff = float("inf")
-                        break
-                    diff = (a - b).abs().max().item() if a.numel() else 0.0
-                    if diff > max_param_diff:
-                        max_param_diff = diff
-                loss_diff = (
-                    abs(float(make["next_step_loss"]) - float(load["next_step_loss"]))
-                    if make.get("next_step_loss") is not None and load.get("next_step_loss") is not None
-                    else None
-                )
-                post_losses_equal = bool(
-                    len(make.get("post_losses", [])) == len(load.get("post_losses", []))
-                    and all(
-                        (x is not None and y is not None and abs(x - y) <= 1e-9)
-                        for x, y in zip(make.get("post_losses", []), load.get("post_losses", []))
-                    )
-                )
-                passed = bool(
-                    keys_continuous == keys_resumed
-                    and loss_diff is not None
-                    and loss_diff <= RESUME_LOSS_TOL
-                    and max_param_diff <= RESUME_PARAM_TOL
-                )
-                comparison = {
-                    "status": "pass" if passed else "fail",
-                    "keys_identical": bool(keys_continuous == keys_resumed),
-                    "next_step_loss_continuous": _f(make.get("next_step_loss")),
-                    "next_step_loss_resumed": _f(load.get("next_step_loss")),
-                    "next_step_loss_abs_diff": _f(loss_diff),
-                    "post_losses_continuous": make.get("post_losses"),
-                    "post_losses_resumed": load.get("post_losses"),
-                    "post_losses_equal_within_1e-9": post_losses_equal,
-                    "max_abs_param_diff": _f(max_param_diff),
-                    "tolerance_loss": RESUME_LOSS_TOL,
-                    "tolerance_param": RESUME_PARAM_TOL,
-                }
-                if not passed:
-                    comparison["first_error"] = (
-                        f"resume mismatch: next-step loss diff={loss_diff}, "
-                        f"max abs param diff={max_param_diff}"
-                    )
-            except Exception as exc:  # noqa: BLE001
-                comparison = {
-                    "status": "fail",
-                    "first_error": f"{type(exc).__name__}: {exc}",
-                    "traceback": traceback.format_exc(),
-                }
-        else:
-            comparison["first_error"] = "continuous or resumed run failed; see make/load records"
-        resume_records.append(
-            {
-                "kind": "resume",
-                "model": args.resume_model,
-                "device": f"cuda:{idx}",
-                "device_index": idx,
-                "device_name": device_names.get(idx),
-                "precision": "fp16_autocast",
-                "grad_scaler": True,
-                "seed": int(args.seed),
-                "pre_steps": int(args.pre_steps),
-                "post_steps_total": total_post,
-                "continuous_run": make,
-                "resume_run": load,
-                "comparison": comparison,
-                "status": "pass" if (make_ok and load_ok and comparison.get("status") == "pass") else "fail",
-                "first_error": (
-                    None
-                    if (make_ok and load_ok and comparison.get("status") == "pass")
-                    else (comparison.get("first_error") or make.get("first_error") or load.get("first_error"))
-                ),
-                "reproduce_commands": [make_worker["command"]] + ([load_worker["command"]] if load_worker else []),
-                "logs": [str(make_log)] + ([str(load_log)] if load_worker else []),
-            }
-        )
-        print(
-            f"  resume dev{idx}: {resume_records[-1]['status']} "
-            f"loss_diff={comparison.get('next_step_loss_abs_diff')} "
-            f"param_diff={comparison.get('max_abs_param_diff')}",
-            flush=True,
-        )
+    resume_records = _run_resume_suite(
+        args,
+        models_dir,
+        work_dir,
+        devices,
+        device_names,
+        device_bf16,
+        work_dir / "resume",
+        layout="legacy",
+        log_prefix_base="resume",
+    )
     report["resume"] = resume_records
 
     report["summary"] = _summarize(report)
@@ -1686,7 +1787,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--mode",
         default="all",
-        choices=["all", "env", "mixed", "entry-instrumented", "resume-make", "resume-load", "linear"],
+        choices=["all", "env", "mixed", "entry-instrumented", "resume-make", "resume-load", "linear", "resume"],
     )
     parser.add_argument("--models-dir", default=str(REPO_ROOT / "build" / "gpu_validation" / "attached"))
     parser.add_argument("--models", nargs="+", default=MODELS)
@@ -1694,6 +1795,13 @@ def main(argv=None) -> int:
     parser.add_argument("--entry-models", nargs="+", default=ENTRY_MODELS)
     parser.add_argument("--config-probe-models", nargs="+", default=["loop.py"])
     parser.add_argument("--resume-model", default=RESUME_MODEL)
+    parser.add_argument("--resume-models", nargs="+", default=None)
+    parser.add_argument(
+        "--resume-precisions",
+        nargs="+",
+        default=["fp16"],
+        choices=["fp32", "fp16", "bf16"],
+    )
     parser.add_argument("--model", default=None)
     parser.add_argument("--model-name", default=None)
     parser.add_argument("--config", default=None)
@@ -1771,6 +1879,65 @@ def main(argv=None) -> int:
         result = worker_linear(args)
         _write_json(Path(args.out), result)
         print(f"[linear] {args.device}: {result['status']}")
+        return 0
+    if args.mode == "resume":
+        import torch
+
+        if not torch.cuda.is_available():
+            print("CUDA is not available", file=sys.stderr)
+            return 1
+        models_dir = Path(args.models_dir).resolve()
+        work_dir = Path(args.work_dir).resolve()
+        out_path = Path(args.out).resolve()
+        devices = (
+            [int(d) for d in args.devices]
+            if args.devices
+            else list(range(torch.cuda.device_count()))
+        )
+        env = environment_report()
+        device_names = {d["index"]: d["name"] for d in env["devices"]}
+        device_bf16 = {d["index"]: d["bf16_native"] for d in env["devices"]}
+        records = _run_resume_suite(
+            args,
+            models_dir,
+            work_dir,
+            devices,
+            device_names,
+            device_bf16,
+            work_dir / "resume_suite",
+            layout="nested",
+            log_prefix_base="resume_suite",
+        )
+        payload = {
+            "schema_version": 1,
+            "timestamp": _now(),
+            "command": _display_cmd([sys.executable] + sys.argv),
+            "cuda_venv_python": sys.executable,
+            "models_dir": str(models_dir),
+            "parameters": {
+                "batch_size": int(args.batch_size),
+                "seq_len": int(args.seq_len),
+                "seed": int(args.seed),
+                "pre_steps": int(args.pre_steps),
+                "post_steps": int(args.post_steps),
+                "devices": devices,
+                "resume_models": args.resume_models or [args.resume_model],
+                "resume_precisions": args.resume_precisions,
+            },
+            "environment": env,
+            "resume": records,
+            "summary": {
+                "resume_status": [
+                    {"model": e["model"], "precision": e["precision"],
+                     "device": e["device"], "status": e["status"]}
+                    for e in records
+                ],
+                "resume_status_counts": _counts(records),
+            },
+        }
+        _write_json(out_path, payload)
+        print(f"wrote {out_path}", flush=True)
+        print(json.dumps(payload["summary"], indent=2), flush=True)
         return 0
     return 2
 

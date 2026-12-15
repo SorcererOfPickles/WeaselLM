@@ -1758,7 +1758,50 @@
         "fp16_matrix": "pass",
         "bf16_matrix": "not_run_refused"
       }
-    ]
+    ],
+    "followup_resume_status": [
+      {
+        "model": "Photon loop ffn mod.py",
+        "device": "cuda:0",
+        "precision": "fp16_autocast",
+        "status": "pass"
+      },
+      {
+        "model": "Photon loop ffn mod.py",
+        "device": "cuda:0",
+        "precision": "bf16_autocast",
+        "status": "pass"
+      },
+      {
+        "model": "Photon loop ffn mod.py",
+        "device": "cuda:1",
+        "precision": "fp16_autocast",
+        "status": "pass"
+      },
+      {
+        "model": "Photon loop ffn mod.py",
+        "device": "cuda:1",
+        "precision": "bf16_autocast",
+        "status": "not_run_refused"
+      }
+    ],
+    "followup_linear_attention_status": [
+      {
+        "device": "cuda:0",
+        "status": "pass"
+      },
+      {
+        "device": "cuda:1",
+        "status": "pass"
+      }
+    ],
+    "followup_resume_status_counts": {
+      "pass": 3,
+      "not_run_refused": 1
+    },
+    "followup_linear_attention_status_counts": {
+      "pass": 2
+    }
   },
   "timestamp_end": "2026-12-15T04:26:38+00:00",
   "matrix": [
@@ -12078,5 +12121,989 @@
     }
   ],
   "source_report": "build/gpu_validation/report.json (full per-step records and per-run reproduce commands; gitignored scratch)",
-  "note": "Per-record worker commands/logs are omitted here; the full report under build/gpu_validation/ has them. Matrix records also carry loss traces, scale traces and per-step update/grad flags."
+  "note": "Per-record worker commands/logs are omitted here; the full report under build/gpu_validation/ has them. Matrix records also carry loss traces, scale traces and per-step update/grad flags.",
+  "followup": {
+    "timestamp": "2026-12-15T04:39:31+00:00",
+    "resume": [
+      {
+        "kind": "resume",
+        "model": "Photon loop ffn mod.py",
+        "device": "cuda:0",
+        "device_index": 0,
+        "device_name": "NVIDIA GeForce RTX 4070",
+        "precision": "fp16_autocast",
+        "grad_scaler": true,
+        "seed": 1234,
+        "pre_steps": 4,
+        "post_steps_total": 3,
+        "continuous_run": {
+          "kind": "resume_make",
+          "model": "Photon loop ffn mod.py",
+          "device": "cuda:0",
+          "device_index": 0,
+          "device_name": "NVIDIA GeForce RTX 4070",
+          "precision": "fp16_autocast",
+          "grad_scaler": true,
+          "seed": 1234,
+          "batch_size": 2,
+          "seq_len": 257,
+          "pre_steps": 4,
+          "post_steps": 3,
+          "checkpoint": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\continuous.json",
+          "status": "pass",
+          "pre_losses": [
+            9.074033737182617,
+            9.139102935791016,
+            9.142736434936523,
+            9.120168685913086
+          ],
+          "post_losses": [
+            9.06844425201416,
+            9.133428573608398,
+            9.090564727783203
+          ],
+          "next_step_loss": 9.06844425201416,
+          "post_steps_detail": [
+            {
+              "loss": 9.06844425201416,
+              "loss_repr": "9.06844425201416",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": 65536.0,
+              "scale_after": 65536.0
+            },
+            {
+              "loss": 9.133428573608398,
+              "loss_repr": "9.133428573608398",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": 65536.0,
+              "scale_after": 65536.0
+            },
+            {
+              "loss": 9.090564727783203,
+              "loss_repr": "9.090564727783203",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": 65536.0,
+              "scale_after": 65536.0
+            }
+          ],
+          "checkpoint_step": 4,
+          "state_out": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\continuous_state.pt",
+          "duration_s": 2.29,
+          "command": "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts\\gpu_export_validation.py\" --mode resume-make --models-dir \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\attached\" --model-name \"Photon loop ffn mod.py\" --device cuda:0 --precision fp16 --pre-steps 4 --post-steps 3 --batch-size 2 --seq-len 257 --seed 1234 --checkpoint \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\checkpoint.pt\" --state-out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\continuous_state.pt\" --out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\continuous.json\"",
+          "log": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\logs\\resume_suite_Photon_loop_ffn_mod_fp16_make_dev0.log"
+        },
+        "resume_run": {
+          "kind": "resume_load",
+          "model": "Photon loop ffn mod.py",
+          "device": "cuda:0",
+          "device_index": 0,
+          "device_name": "NVIDIA GeForce RTX 4070",
+          "precision": "fp16_autocast",
+          "grad_scaler": true,
+          "checkpoint": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\checkpoint.pt",
+          "status": "pass",
+          "post_losses": [
+            9.06844425201416,
+            9.133428573608398,
+            9.090564727783203
+          ],
+          "next_step_loss": 9.06844425201416,
+          "post_steps_detail": [
+            {
+              "loss": 9.06844425201416,
+              "loss_repr": "9.06844425201416",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": 65536.0,
+              "scale_after": 65536.0
+            },
+            {
+              "loss": 9.133428573608398,
+              "loss_repr": "9.133428573608398",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": 65536.0,
+              "scale_after": 65536.0
+            },
+            {
+              "loss": 9.090564727783203,
+              "loss_repr": "9.090564727783203",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": 65536.0,
+              "scale_after": 65536.0
+            }
+          ],
+          "checkpoint_step": 4,
+          "scaler_restored_exact": true,
+          "state_out": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\resumed_state.pt",
+          "duration_s": 1.968,
+          "command": "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts\\gpu_export_validation.py\" --mode resume-load --models-dir \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\attached\" --model-name \"Photon loop ffn mod.py\" --device cuda:0 --precision fp16 --post-steps 3 --batch-size 2 --seq-len 257 --seed 1234 --checkpoint \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\checkpoint.pt\" --state-out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\resumed_state.pt\" --out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\resumed.json\"",
+          "log": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\logs\\resume_suite_Photon_loop_ffn_mod_fp16_load_dev0.log"
+        },
+        "comparison": {
+          "status": "pass",
+          "keys_identical": true,
+          "parameter_state_tensors": 91,
+          "next_step_loss_continuous": 9.06844425201416,
+          "next_step_loss_resumed": 9.06844425201416,
+          "next_step_loss_abs_diff": 0.0,
+          "post_losses_continuous": [
+            9.06844425201416,
+            9.133428573608398,
+            9.090564727783203
+          ],
+          "post_losses_resumed": [
+            9.06844425201416,
+            9.133428573608398,
+            9.090564727783203
+          ],
+          "post_losses_equal_within_1e-9": true,
+          "max_abs_param_diff": 0.0,
+          "tolerance_loss": 1e-05,
+          "tolerance_param": 1e-05
+        },
+        "status": "pass",
+        "first_error": null,
+        "reproduce_commands": [
+          "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts\\gpu_export_validation.py\" --mode resume-make --models-dir \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\attached\" --model-name \"Photon loop ffn mod.py\" --device cuda:0 --precision fp16 --pre-steps 4 --post-steps 3 --batch-size 2 --seq-len 257 --seed 1234 --checkpoint \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\checkpoint.pt\" --state-out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\continuous_state.pt\" --out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\continuous.json\"",
+          "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts\\gpu_export_validation.py\" --mode resume-load --models-dir \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\attached\" --model-name \"Photon loop ffn mod.py\" --device cuda:0 --precision fp16 --post-steps 3 --batch-size 2 --seq-len 257 --seed 1234 --checkpoint \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\checkpoint.pt\" --state-out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\resumed_state.pt\" --out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev0\\resumed.json\""
+        ],
+        "logs": [
+          "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\logs\\resume_suite_Photon_loop_ffn_mod_fp16_make_dev0.log",
+          "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\logs\\resume_suite_Photon_loop_ffn_mod_fp16_load_dev0.log"
+        ]
+      },
+      {
+        "kind": "resume",
+        "model": "Photon loop ffn mod.py",
+        "device": "cuda:0",
+        "device_index": 0,
+        "device_name": "NVIDIA GeForce RTX 4070",
+        "precision": "bf16_autocast",
+        "grad_scaler": false,
+        "seed": 1234,
+        "pre_steps": 4,
+        "post_steps_total": 3,
+        "continuous_run": {
+          "kind": "resume_make",
+          "model": "Photon loop ffn mod.py",
+          "device": "cuda:0",
+          "device_index": 0,
+          "device_name": "NVIDIA GeForce RTX 4070",
+          "precision": "bf16_autocast",
+          "grad_scaler": false,
+          "seed": 1234,
+          "batch_size": 2,
+          "seq_len": 257,
+          "pre_steps": 4,
+          "post_steps": 3,
+          "checkpoint": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\continuous.json",
+          "status": "pass",
+          "pre_losses": [
+            9.073993682861328,
+            9.13919448852539,
+            9.142791748046875,
+            9.120087623596191
+          ],
+          "post_losses": [
+            9.068510055541992,
+            9.133052825927734,
+            9.09073257446289
+          ],
+          "next_step_loss": 9.068510055541992,
+          "post_steps_detail": [
+            {
+              "loss": 9.068510055541992,
+              "loss_repr": "9.068510055541992",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": null,
+              "scale_after": null
+            },
+            {
+              "loss": 9.133052825927734,
+              "loss_repr": "9.133052825927734",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": null,
+              "scale_after": null
+            },
+            {
+              "loss": 9.09073257446289,
+              "loss_repr": "9.09073257446289",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": null,
+              "scale_after": null
+            }
+          ],
+          "checkpoint_step": 4,
+          "state_out": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\continuous_state.pt",
+          "duration_s": 2.239,
+          "command": "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts\\gpu_export_validation.py\" --mode resume-make --models-dir \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\attached\" --model-name \"Photon loop ffn mod.py\" --device cuda:0 --precision bf16 --pre-steps 4 --post-steps 3 --batch-size 2 --seq-len 257 --seed 1234 --checkpoint \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\checkpoint.pt\" --state-out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\continuous_state.pt\" --out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\continuous.json\"",
+          "log": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\logs\\resume_suite_Photon_loop_ffn_mod_bf16_make_dev0.log"
+        },
+        "resume_run": {
+          "kind": "resume_load",
+          "model": "Photon loop ffn mod.py",
+          "device": "cuda:0",
+          "device_index": 0,
+          "device_name": "NVIDIA GeForce RTX 4070",
+          "precision": "bf16_autocast",
+          "grad_scaler": false,
+          "checkpoint": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\checkpoint.pt",
+          "status": "pass",
+          "post_losses": [
+            9.068510055541992,
+            9.133052825927734,
+            9.09073257446289
+          ],
+          "next_step_loss": 9.068510055541992,
+          "post_steps_detail": [
+            {
+              "loss": 9.068510055541992,
+              "loss_repr": "9.068510055541992",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": null,
+              "scale_after": null
+            },
+            {
+              "loss": 9.133052825927734,
+              "loss_repr": "9.133052825927734",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": null,
+              "scale_after": null
+            },
+            {
+              "loss": 9.09073257446289,
+              "loss_repr": "9.09073257446289",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": null,
+              "scale_after": null
+            }
+          ],
+          "checkpoint_step": 4,
+          "scaler_restored_exact": true,
+          "state_out": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\resumed_state.pt",
+          "duration_s": 1.938,
+          "command": "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts\\gpu_export_validation.py\" --mode resume-load --models-dir \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\attached\" --model-name \"Photon loop ffn mod.py\" --device cuda:0 --precision bf16 --post-steps 3 --batch-size 2 --seq-len 257 --seed 1234 --checkpoint \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\checkpoint.pt\" --state-out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\resumed_state.pt\" --out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\resumed.json\"",
+          "log": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\logs\\resume_suite_Photon_loop_ffn_mod_bf16_load_dev0.log"
+        },
+        "comparison": {
+          "status": "pass",
+          "keys_identical": true,
+          "parameter_state_tensors": 91,
+          "next_step_loss_continuous": 9.068510055541992,
+          "next_step_loss_resumed": 9.068510055541992,
+          "next_step_loss_abs_diff": 0.0,
+          "post_losses_continuous": [
+            9.068510055541992,
+            9.133052825927734,
+            9.09073257446289
+          ],
+          "post_losses_resumed": [
+            9.068510055541992,
+            9.133052825927734,
+            9.09073257446289
+          ],
+          "post_losses_equal_within_1e-9": true,
+          "max_abs_param_diff": 0.0,
+          "tolerance_loss": 1e-05,
+          "tolerance_param": 1e-05
+        },
+        "status": "pass",
+        "first_error": null,
+        "reproduce_commands": [
+          "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts\\gpu_export_validation.py\" --mode resume-make --models-dir \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\attached\" --model-name \"Photon loop ffn mod.py\" --device cuda:0 --precision bf16 --pre-steps 4 --post-steps 3 --batch-size 2 --seq-len 257 --seed 1234 --checkpoint \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\checkpoint.pt\" --state-out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\continuous_state.pt\" --out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\continuous.json\"",
+          "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts\\gpu_export_validation.py\" --mode resume-load --models-dir \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\attached\" --model-name \"Photon loop ffn mod.py\" --device cuda:0 --precision bf16 --post-steps 3 --batch-size 2 --seq-len 257 --seed 1234 --checkpoint \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\checkpoint.pt\" --state-out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\resumed_state.pt\" --out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\bf16\\dev0\\resumed.json\""
+        ],
+        "logs": [
+          "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\logs\\resume_suite_Photon_loop_ffn_mod_bf16_make_dev0.log",
+          "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\logs\\resume_suite_Photon_loop_ffn_mod_bf16_load_dev0.log"
+        ]
+      },
+      {
+        "kind": "resume",
+        "model": "Photon loop ffn mod.py",
+        "device": "cuda:1",
+        "device_index": 1,
+        "device_name": "Tesla V100-SXM2-16GB",
+        "precision": "fp16_autocast",
+        "grad_scaler": true,
+        "seed": 1234,
+        "pre_steps": 4,
+        "post_steps_total": 3,
+        "continuous_run": {
+          "kind": "resume_make",
+          "model": "Photon loop ffn mod.py",
+          "device": "cuda:1",
+          "device_index": 1,
+          "device_name": "Tesla V100-SXM2-16GB",
+          "precision": "fp16_autocast",
+          "grad_scaler": true,
+          "seed": 1234,
+          "batch_size": 2,
+          "seq_len": 257,
+          "pre_steps": 4,
+          "post_steps": 3,
+          "checkpoint": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\continuous.json",
+          "status": "pass",
+          "pre_losses": [
+            9.074026107788086,
+            9.13914966583252,
+            9.142803192138672,
+            9.120168685913086
+          ],
+          "post_losses": [
+            9.068405151367188,
+            9.133452415466309,
+            9.090539932250977
+          ],
+          "next_step_loss": 9.068405151367188,
+          "post_steps_detail": [
+            {
+              "loss": 9.068405151367188,
+              "loss_repr": "9.068405151367188",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": 65536.0,
+              "scale_after": 65536.0
+            },
+            {
+              "loss": 9.133452415466309,
+              "loss_repr": "9.133452415466309",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": 65536.0,
+              "scale_after": 65536.0
+            },
+            {
+              "loss": 9.090539932250977,
+              "loss_repr": "9.090539932250977",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": 65536.0,
+              "scale_after": 65536.0
+            }
+          ],
+          "checkpoint_step": 4,
+          "state_out": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\continuous_state.pt",
+          "duration_s": 2.22,
+          "command": "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts\\gpu_export_validation.py\" --mode resume-make --models-dir \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\attached\" --model-name \"Photon loop ffn mod.py\" --device cuda:1 --precision fp16 --pre-steps 4 --post-steps 3 --batch-size 2 --seq-len 257 --seed 1234 --checkpoint \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\checkpoint.pt\" --state-out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\continuous_state.pt\" --out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\continuous.json\"",
+          "log": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\logs\\resume_suite_Photon_loop_ffn_mod_fp16_make_dev1.log"
+        },
+        "resume_run": {
+          "kind": "resume_load",
+          "model": "Photon loop ffn mod.py",
+          "device": "cuda:1",
+          "device_index": 1,
+          "device_name": "Tesla V100-SXM2-16GB",
+          "precision": "fp16_autocast",
+          "grad_scaler": true,
+          "checkpoint": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\checkpoint.pt",
+          "status": "pass",
+          "post_losses": [
+            9.068405151367188,
+            9.133452415466309,
+            9.090539932250977
+          ],
+          "next_step_loss": 9.068405151367188,
+          "post_steps_detail": [
+            {
+              "loss": 9.068405151367188,
+              "loss_repr": "9.068405151367188",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": 65536.0,
+              "scale_after": 65536.0
+            },
+            {
+              "loss": 9.133452415466309,
+              "loss_repr": "9.133452415466309",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": 65536.0,
+              "scale_after": 65536.0
+            },
+            {
+              "loss": 9.090539932250977,
+              "loss_repr": "9.090539932250977",
+              "loss_finite": true,
+              "grad_tensors": 78,
+              "nonfinite_grad_tensors": 0,
+              "effective_update": true,
+              "skipped": false,
+              "scale_before": 65536.0,
+              "scale_after": 65536.0
+            }
+          ],
+          "checkpoint_step": 4,
+          "scaler_restored_exact": true,
+          "state_out": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\resumed_state.pt",
+          "duration_s": 2.003,
+          "command": "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts\\gpu_export_validation.py\" --mode resume-load --models-dir \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\attached\" --model-name \"Photon loop ffn mod.py\" --device cuda:1 --precision fp16 --post-steps 3 --batch-size 2 --seq-len 257 --seed 1234 --checkpoint \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\checkpoint.pt\" --state-out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\resumed_state.pt\" --out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\resumed.json\"",
+          "log": "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\logs\\resume_suite_Photon_loop_ffn_mod_fp16_load_dev1.log"
+        },
+        "comparison": {
+          "status": "pass",
+          "keys_identical": true,
+          "parameter_state_tensors": 91,
+          "next_step_loss_continuous": 9.068405151367188,
+          "next_step_loss_resumed": 9.068405151367188,
+          "next_step_loss_abs_diff": 0.0,
+          "post_losses_continuous": [
+            9.068405151367188,
+            9.133452415466309,
+            9.090539932250977
+          ],
+          "post_losses_resumed": [
+            9.068405151367188,
+            9.133452415466309,
+            9.090539932250977
+          ],
+          "post_losses_equal_within_1e-9": true,
+          "max_abs_param_diff": 0.0,
+          "tolerance_loss": 1e-05,
+          "tolerance_param": 1e-05
+        },
+        "status": "pass",
+        "first_error": null,
+        "reproduce_commands": [
+          "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts\\gpu_export_validation.py\" --mode resume-make --models-dir \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\attached\" --model-name \"Photon loop ffn mod.py\" --device cuda:1 --precision fp16 --pre-steps 4 --post-steps 3 --batch-size 2 --seq-len 257 --seed 1234 --checkpoint \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\checkpoint.pt\" --state-out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\continuous_state.pt\" --out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\continuous.json\"",
+          "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts\\gpu_export_validation.py\" --mode resume-load --models-dir \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\attached\" --model-name \"Photon loop ffn mod.py\" --device cuda:1 --precision fp16 --post-steps 3 --batch-size 2 --seq-len 257 --seed 1234 --checkpoint \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\checkpoint.pt\" --state-out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\resumed_state.pt\" --out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\resume_suite\\Photon_loop_ffn_mod\\fp16\\dev1\\resumed.json\""
+        ],
+        "logs": [
+          "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\logs\\resume_suite_Photon_loop_ffn_mod_fp16_make_dev1.log",
+          "C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\logs\\resume_suite_Photon_loop_ffn_mod_fp16_load_dev1.log"
+        ]
+      },
+      {
+        "kind": "resume",
+        "model": "Photon loop ffn mod.py",
+        "device": "cuda:1",
+        "device_index": 1,
+        "device_name": "Tesla V100-SXM2-16GB",
+        "precision": "bf16_autocast",
+        "grad_scaler": false,
+        "seed": 1234,
+        "pre_steps": 4,
+        "post_steps_total": 3,
+        "status": "not_run_refused",
+        "reason": "not run / refused: this GPU has no native bf16 (sm_70 V100; torch.cuda.is_bf16_supported(including_emulation=False) is False). The reduced-precision path for such a device is FP16 autocast.",
+        "first_error": null
+      }
+    ],
+    "resume_parameters": {
+      "batch_size": 2,
+      "seq_len": 257,
+      "seed": 1234,
+      "pre_steps": 4,
+      "post_steps": 3,
+      "devices": [
+        0,
+        1
+      ],
+      "resume_models": [
+        "Photon loop ffn mod.py"
+      ],
+      "resume_precisions": [
+        "fp16",
+        "bf16"
+      ]
+    },
+    "resume_command": "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" scripts\\gpu_export_validation.py --mode resume --models-dir build\\gpu_validation\\attached --work-dir build\\gpu_validation\\work --resume-models \"Photon loop ffn mod.py\" --resume-precisions fp16 bf16 --devices 0 1 --pre-steps 4 --post-steps 3 --batch-size 2 --seq-len 257 --seed 1234 --out build\\gpu_validation\\work\\resume_followup.json",
+    "linear_attention": [
+      {
+        "kind": "linear_attention",
+        "device": "cuda:0",
+        "device_index": 0,
+        "model": "linear.py",
+        "model_sha256": "e8aa85533127e1a84538bd492370433ee67347582f408fb2675e57a35dc5d414",
+        "seq_len": 1153,
+        "head_dim": 64,
+        "status": "pass",
+        "device_name": "NVIDIA GeForce RTX 4070",
+        "kernel_cases": [
+          {
+            "case": "fp32",
+            "input_dtype": "float32",
+            "autocast_fp16": false,
+            "out_dtype": "float32",
+            "out_shape": [
+              1,
+              1,
+              1153,
+              64
+            ],
+            "out_finite": true,
+            "out_min": 1.0,
+            "out_max": 1.0,
+            "max_abs_output_minus_1": 0.0,
+            "grads_finite": true,
+            "grads": {
+              "q": {
+                "present": true,
+                "min": -3.5762786865234375e-07,
+                "max": 3.259629011154175e-07,
+                "max_abs": 3.5762786865234375e-07,
+                "finite": true
+              },
+              "k": {
+                "present": true,
+                "min": -2.384185791015625e-07,
+                "max": 4.898756742477417e-07,
+                "max_abs": 4.898756742477417e-07,
+                "finite": true
+              },
+              "v": {
+                "present": true,
+                "min": 0.0008673027041368186,
+                "max": 7.627772331237793,
+                "max_abs": 7.627772331237793,
+                "finite": true
+              }
+            },
+            "status": "pass"
+          },
+          {
+            "case": "fp32_inputs_fp16_autocast",
+            "input_dtype": "float32",
+            "autocast_fp16": true,
+            "out_dtype": "float32",
+            "out_shape": [
+              1,
+              1,
+              1153,
+              64
+            ],
+            "out_finite": true,
+            "out_min": 1.0,
+            "out_max": 1.0,
+            "max_abs_output_minus_1": 0.0,
+            "grads_finite": true,
+            "grads": {
+              "q": {
+                "present": true,
+                "min": -3.5762786865234375e-07,
+                "max": 3.259629011154175e-07,
+                "max_abs": 3.5762786865234375e-07,
+                "finite": true
+              },
+              "k": {
+                "present": true,
+                "min": -2.384185791015625e-07,
+                "max": 4.898756742477417e-07,
+                "max_abs": 4.898756742477417e-07,
+                "finite": true
+              },
+              "v": {
+                "present": true,
+                "min": 0.0008673027041368186,
+                "max": 7.627772331237793,
+                "max_abs": 7.627772331237793,
+                "finite": true
+              }
+            },
+            "status": "pass"
+          },
+          {
+            "case": "fp16_inputs_fp16_autocast",
+            "input_dtype": "float16",
+            "autocast_fp16": true,
+            "out_dtype": "float16",
+            "out_shape": [
+              1,
+              1,
+              1153,
+              64
+            ],
+            "out_finite": true,
+            "out_min": 1.0,
+            "out_max": 1.0,
+            "max_abs_output_minus_1": 0.0,
+            "grads_finite": true,
+            "grads": {
+              "q": {
+                "present": true,
+                "min": -3.5762786865234375e-07,
+                "max": 2.980232238769531e-07,
+                "max_abs": 3.5762786865234375e-07,
+                "finite": true
+              },
+              "k": {
+                "present": true,
+                "min": -2.384185791015625e-07,
+                "max": 4.76837158203125e-07,
+                "max_abs": 4.76837158203125e-07,
+                "finite": true
+              },
+              "v": {
+                "present": true,
+                "min": 0.0008673667907714844,
+                "max": 7.62890625,
+                "max_abs": 7.62890625,
+                "finite": true
+              }
+            },
+            "status": "pass"
+          }
+        ],
+        "module_cases": [
+          {
+            "case": "fp32",
+            "autocast_fp16": false,
+            "q_proj_out": {
+              "min": 0.0,
+              "max": 0.0,
+              "max_abs": 0.0,
+              "finite": true
+            },
+            "k_proj_out": {
+              "min": 0.0,
+              "max": 0.0,
+              "max_abs": 0.0,
+              "finite": true
+            },
+            "v_proj_out": {
+              "min": 1.0,
+              "max": 1.0,
+              "max_abs": 1.0,
+              "finite": true
+            },
+            "q_and_k_zero": true,
+            "v_all_one": true,
+            "out_dtype": "float32",
+            "out_shape": [
+              1,
+              1153,
+              64
+            ],
+            "out_finite": true,
+            "out_min": 1.0,
+            "out_max": 1.0,
+            "max_abs_output_minus_1": 0.0,
+            "all_grads_finite": true,
+            "grad_tensors": 4,
+            "max_abs_grad": 1153.0,
+            "status": "pass"
+          },
+          {
+            "case": "fp16_autocast",
+            "autocast_fp16": true,
+            "q_proj_out": {
+              "min": 0.0,
+              "max": 0.0,
+              "max_abs": 0.0,
+              "finite": true
+            },
+            "k_proj_out": {
+              "min": 0.0,
+              "max": 0.0,
+              "max_abs": 0.0,
+              "finite": true
+            },
+            "v_proj_out": {
+              "min": 1.0,
+              "max": 1.0,
+              "max_abs": 1.0,
+              "finite": true
+            },
+            "q_and_k_zero": true,
+            "v_all_one": true,
+            "out_dtype": "float16",
+            "out_shape": [
+              1,
+              1153,
+              64
+            ],
+            "out_finite": true,
+            "out_min": 1.0,
+            "out_max": 1.0,
+            "max_abs_output_minus_1": 0.0,
+            "all_grads_finite": true,
+            "grad_tensors": 4,
+            "max_abs_grad": 1153.0,
+            "status": "pass"
+          }
+        ],
+        "duration_s": 0.457,
+        "reproduce_command": "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts\\gpu_export_validation.py\" --mode linear --models-dir \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\attached\" --device cuda:0 --out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\linear_followup\\dev0.json\""
+      },
+      {
+        "kind": "linear_attention",
+        "device": "cuda:1",
+        "device_index": 1,
+        "model": "linear.py",
+        "model_sha256": "e8aa85533127e1a84538bd492370433ee67347582f408fb2675e57a35dc5d414",
+        "seq_len": 1153,
+        "head_dim": 64,
+        "status": "pass",
+        "device_name": "Tesla V100-SXM2-16GB",
+        "kernel_cases": [
+          {
+            "case": "fp32",
+            "input_dtype": "float32",
+            "autocast_fp16": false,
+            "out_dtype": "float32",
+            "out_shape": [
+              1,
+              1,
+              1153,
+              64
+            ],
+            "out_finite": true,
+            "out_min": 1.0,
+            "out_max": 1.0,
+            "max_abs_output_minus_1": 0.0,
+            "grads_finite": true,
+            "grads": {
+              "q": {
+                "present": true,
+                "min": -2.384185791015625e-07,
+                "max": 2.384185791015625e-07,
+                "max_abs": 2.384185791015625e-07,
+                "finite": true
+              },
+              "k": {
+                "present": true,
+                "min": -2.477318048477173e-07,
+                "max": 4.76837158203125e-07,
+                "max_abs": 4.76837158203125e-07,
+                "finite": true
+              },
+              "v": {
+                "present": true,
+                "min": 0.0008673027041368186,
+                "max": 7.627772331237793,
+                "max_abs": 7.627772331237793,
+                "finite": true
+              }
+            },
+            "status": "pass"
+          },
+          {
+            "case": "fp32_inputs_fp16_autocast",
+            "input_dtype": "float32",
+            "autocast_fp16": true,
+            "out_dtype": "float32",
+            "out_shape": [
+              1,
+              1,
+              1153,
+              64
+            ],
+            "out_finite": true,
+            "out_min": 1.0,
+            "out_max": 1.0,
+            "max_abs_output_minus_1": 0.0,
+            "grads_finite": true,
+            "grads": {
+              "q": {
+                "present": true,
+                "min": -2.384185791015625e-07,
+                "max": 2.384185791015625e-07,
+                "max_abs": 2.384185791015625e-07,
+                "finite": true
+              },
+              "k": {
+                "present": true,
+                "min": -2.477318048477173e-07,
+                "max": 4.76837158203125e-07,
+                "max_abs": 4.76837158203125e-07,
+                "finite": true
+              },
+              "v": {
+                "present": true,
+                "min": 0.0008673027041368186,
+                "max": 7.627772331237793,
+                "max_abs": 7.627772331237793,
+                "finite": true
+              }
+            },
+            "status": "pass"
+          },
+          {
+            "case": "fp16_inputs_fp16_autocast",
+            "input_dtype": "float16",
+            "autocast_fp16": true,
+            "out_dtype": "float16",
+            "out_shape": [
+              1,
+              1,
+              1153,
+              64
+            ],
+            "out_finite": true,
+            "out_min": 1.0,
+            "out_max": 1.0,
+            "max_abs_output_minus_1": 0.0,
+            "grads_finite": true,
+            "grads": {
+              "q": {
+                "present": true,
+                "min": -2.384185791015625e-07,
+                "max": 2.384185791015625e-07,
+                "max_abs": 2.384185791015625e-07,
+                "finite": true
+              },
+              "k": {
+                "present": true,
+                "min": -2.384185791015625e-07,
+                "max": 4.76837158203125e-07,
+                "max_abs": 4.76837158203125e-07,
+                "finite": true
+              },
+              "v": {
+                "present": true,
+                "min": 0.0008673667907714844,
+                "max": 7.62890625,
+                "max_abs": 7.62890625,
+                "finite": true
+              }
+            },
+            "status": "pass"
+          }
+        ],
+        "module_cases": [
+          {
+            "case": "fp32",
+            "autocast_fp16": false,
+            "q_proj_out": {
+              "min": 0.0,
+              "max": 0.0,
+              "max_abs": 0.0,
+              "finite": true
+            },
+            "k_proj_out": {
+              "min": 0.0,
+              "max": 0.0,
+              "max_abs": 0.0,
+              "finite": true
+            },
+            "v_proj_out": {
+              "min": 1.0,
+              "max": 1.0,
+              "max_abs": 1.0,
+              "finite": true
+            },
+            "q_and_k_zero": true,
+            "v_all_one": true,
+            "out_dtype": "float32",
+            "out_shape": [
+              1,
+              1153,
+              64
+            ],
+            "out_finite": true,
+            "out_min": 1.0,
+            "out_max": 1.0,
+            "max_abs_output_minus_1": 0.0,
+            "all_grads_finite": true,
+            "grad_tensors": 4,
+            "max_abs_grad": 1153.0001220703125,
+            "status": "pass"
+          },
+          {
+            "case": "fp16_autocast",
+            "autocast_fp16": true,
+            "q_proj_out": {
+              "min": 0.0,
+              "max": 0.0,
+              "max_abs": 0.0,
+              "finite": true
+            },
+            "k_proj_out": {
+              "min": 0.0,
+              "max": 0.0,
+              "max_abs": 0.0,
+              "finite": true
+            },
+            "v_proj_out": {
+              "min": 1.0,
+              "max": 1.0,
+              "max_abs": 1.0,
+              "finite": true
+            },
+            "q_and_k_zero": true,
+            "v_all_one": true,
+            "out_dtype": "float16",
+            "out_shape": [
+              1,
+              1153,
+              64
+            ],
+            "out_finite": true,
+            "out_min": 1.0,
+            "out_max": 1.0,
+            "max_abs_output_minus_1": 0.0,
+            "all_grads_finite": true,
+            "grad_tensors": 4,
+            "max_abs_grad": 1153.0,
+            "status": "pass"
+          }
+        ],
+        "duration_s": 0.33,
+        "reproduce_command": "\"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\.venv-cuda\\Scripts\\python.exe\" \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\scripts\\gpu_export_validation.py\" --mode linear --models-dir \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\attached\" --device cuda:1 --out \"C:\\Users\\Zian Xu\\Documents\\deepseek-harness\\llm\\archloom-src\\archloom\\build\\gpu_validation\\work\\linear_followup\\dev1.json\""
+      }
+    ],
+    "note": "Follow-up checks requested by the reviewer: (1) save/exit/load/resume for Photon loop ffn mod.py on both cards, FP16 autocast+GradScaler, plus BF16 autocast (no scaler) on the BF16-native RTX 4070 (V100 BF16 refused); (2) fresh re-run of the length-1153 linear-attention case on both cards, including the Attention(mechanism='linear') module under FP16 autocast."
+  }
 }
