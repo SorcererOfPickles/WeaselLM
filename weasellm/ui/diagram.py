@@ -22,6 +22,7 @@ from weasellm.registry.capabilities import (
     MASK_TYPE_LABELS_ZH,
     MECHANISM_LABELS_ZH,
     ROPE_MODE_LABELS_ZH,
+    apply_linear_mechanism_constraints,
     hidden_values,
     selectable_values,
 )
@@ -2356,11 +2357,18 @@ def render_module_internals(
             if str(val) == "linear":
                 # The linear scan implements the causal prefix only; normalise the other
                 # parameters instead of letting the GUI build a combination the compiler
-                # and the exported runtime would refuse.
-                node.params["mask_type"] = "causal"
-                node.params["attn_softcap"] = 0.0
-                if str(node.params.get("attn_mode", "self")) != "self":
-                    node.params["attn_mode"] = "self"
+                # and the exported runtime would refuse.  The change is reported in the
+                # log and shown by the linear-mode note under the pickers.
+                fixes = apply_linear_mechanism_constraints(node.type, node.params)
+                if fixes:
+                    changes = ", ".join(
+                        f"{parameter}: {previous!r} -> {required!r}"
+                        for parameter, previous, required in fixes
+                    )
+                    state.last_log = (
+                        "mechanism='linear' 只实现因果前缀扫描；已自动调整 "
+                        f"{changes}（依赖参数已改为受支持值）。"
+                    )
             state.recompute()
             on_change()
 
@@ -2393,7 +2401,8 @@ def render_module_internals(
             )
             if mechanism == "linear":
                 dpg.add_text(
-                    "注意力模式 (mask_type): causal — 线性机制只实现因果前缀扫描",
+                    "注意力模式 (mask_type): causal — 线性机制只实现因果前缀扫描；"
+                    "不兼容的 attn_mode/attn_softcap 会自动改为 self/0 并在日志中显示更改",
                     parent=parent_tag,
                     color=(210, 150, 120),
                     wrap=460,
@@ -2449,7 +2458,8 @@ def render_module_internals(
             )
             if mechanism == "linear":
                 dpg.add_text(
-                    "注意力模式 (mask_type): causal — 线性机制只实现因果前缀扫描",
+                    "注意力模式 (mask_type): causal — 线性机制只实现因果前缀扫描；"
+                    "不兼容的 attn_mode/attn_softcap 会自动改为 self/0 并在日志中显示更改",
                     parent=parent_tag,
                     color=(210, 150, 120),
                     wrap=460,

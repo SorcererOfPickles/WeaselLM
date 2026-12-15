@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from typing import Callable
 
 import dearpygui.dearpygui as dpg
@@ -11,6 +12,7 @@ from weasellm.registry.capabilities import (
     DEFAULT_MOD_ROUTING_MODE,
     EXPERIMENTAL_BADGE,
     CapabilityStatus,
+    apply_linear_mechanism_constraints,
     capabilities_for,
     canonical_value_from_label,
     experimental_values,
@@ -18,6 +20,7 @@ from weasellm.registry.capabilities import (
     has_gui_enum,
     hidden_values,
     is_ineffective_parameter,
+    linear_mechanism_incompatibilities,
     selectable_values,
     strip_display_decoration,
 )
@@ -244,9 +247,70 @@ def render_inspector_panel(
         dpg.add_separator(parent=parent_tag)
         dpg.add_text(f"选中节点参数: {sel_node.id}" if not is_en() else f"Selected node: {sel_node.id}", parent=parent_tag, color=(255, 215, 130))
 
+        # Parameter widgets currently rendered, keyed by parameter name.  Used to
+        # refresh dependent editors (mask_type / attn_mode / attn_softcap) when a
+        # mechanism switch rewrites them to a valid linear-attention combination.
+        param_widgets: dict[str, object] = {}
+
+        def _sync_widget_value(key: str, value: object) -> None:
+            widget = param_widgets.get(key)
+            if widget is None or not dpg.does_item_exist(widget):
+                return
+            try:
+                if dpg.get_item_type(widget) == "mvAppItemType::mvCombo":
+                    _labels, mapping = _combo_options(sel_node.type, key)
+                    label = next(
+                        (lbl for lbl, bare in mapping.items() if bare == value),
+                        str(value),
+                    )
+                    dpg.set_value(widget, label)
+                else:
+                    dpg.set_value(widget, value)
+            except Exception:  # noqa: BLE001 - a half-rebuilt panel must not abort the edit
+                pass
+
+        def _linear_note(fixes: list[tuple[str, object, object]]) -> str:
+            changes = ", ".join(
+                f"{parameter}: {previous!r} -> {required!r}"
+                for parameter, previous, required in fixes
+            )
+            return (
+                "mechanism='linear' 只实现因果前缀扫描；已自动调整 "
+                f"{changes}（依赖参数已改为受支持值）。 / mechanism='linear' "
+                f"implements the causal prefix scan only; adjusted {changes} to "
+                "the supported value(s)."
+            )
+
         def _set_node_param(key: str, val) -> None:
+            if sel_node.params.get(key) == val:
+                needs_linear_fix = (
+                    key == "mechanism"
+                    and str(val) == "linear"
+                    and bool(
+                        linear_mechanism_incompatibilities(sel_node.type, sel_node.params)
+                    )
+                )
+                if not needs_linear_fix:
+                    # A live InputText callback already committed this exact value;
+                    # pressing Enter must commit (stay) without adding a duplicate undo
+                    # snapshot or re-running a normalisation that changes nothing.
+                    return
             state.history.push(state.blueprint)
             sel_node.params[key] = val
+            if key == "mechanism" and str(val) == "linear":
+                fixes = apply_linear_mechanism_constraints(sel_node.type, sel_node.params)
+                if fixes:
+                    for parameter, _previous, required in fixes:
+                        _sync_widget_value(parameter, required)
+                    note = _linear_note(fixes)
+                    state.last_log = note
+                    with contextlib.suppress(Exception):
+                        dpg.add_text(
+                            note,
+                            parent=parent_tag,
+                            wrap=340,
+                            color=(255, 180, 120),
+                        )
             state.recompute()
             on_change()
 
@@ -283,14 +347,25 @@ def render_inspector_panel(
             state.recompute()
             on_change()
 
-        for k, v in list(sel_node.params.items()):
+        # The inspector must offer every parameter the node's registry spec defines,
+        # even when an older preset/project never materialised that key in its params
+        # dict (e.g. the bundled llama preset's Attention has no ``mechanism`` key, so
+        # the picker used to be missing entirely and linear attention was unreachable).
+        spec = NODE_REGISTRY.get(sel_node.type)
+        default_params = dict(spec.default_params) if spec is not None else {}
+        editor_params = list(sel_node.params.items())
+        for _default_key, _default_value in default_params.items():
+            if _default_key not in sel_node.params:
+                editor_params.append((_default_key, _default_value))
+
+        for k, v in editor_params:
             if isinstance(v, (list, dict)) or k in ("init_code", "forward_code", "label"):
                 continue
             if is_ineffective_parameter(sel_node.type, k):
                 # Read-only on purpose: accepted silently for older projects but never
                 # read by codegen.  Keep the value visible without an explanatory note
                 # (the note was pure warning noise for every legacy field).
-                dpg.add_input_text(
+                param_widgets[k] = dpg.add_input_text(
                     label=k,
                     default_value=str(v),
                     readonly=True,
@@ -301,7 +376,7 @@ def render_inspector_panel(
             if k in ("n_heads", "n_kv_heads") and not isinstance(v, bool):
                 # B6: proper int widget (with clamping) instead of free text.
                 max_heads = _head_count("n_heads") if k == "n_kv_heads" else max(1, int(gc.d_model))
-                dpg.add_input_int(
+                param_widgets[k] = dpg.add_input_int(
                     label=k,
                     default_value=_head_count(k),
                     step=1,
@@ -321,7 +396,7 @@ def render_inspector_panel(
                 current = str(v)
                 if current and current not in options:
                     options = [current, *options]
-                dpg.add_combo(
+                param_widgets[k] = dpg.add_combo(
                     label=k,
                     items=options or [""],
                     default_value=current or (options[0] if options else ""),
@@ -331,11 +406,11 @@ def render_inspector_panel(
                 )
                 continue
             if isinstance(v, bool):
-                dpg.add_checkbox(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, bool(a)))
+                param_widgets[k] = dpg.add_checkbox(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, bool(a)))
             elif isinstance(v, int):
-                dpg.add_input_int(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, int(a)))
+                param_widgets[k] = dpg.add_input_int(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, int(a)))
             elif isinstance(v, float):
-                dpg.add_input_float(label=k, default_value=v, step=0.1, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, round(float(a), 4)))
+                param_widgets[k] = dpg.add_input_float(label=k, default_value=v, step=0.1, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, round(float(a), 4)))
             elif isinstance(v, str) and has_gui_enum(sel_node.type, k):
                 # Enum-like argument: the capability registry decides the options, so an
                 # unimplemented value can no longer be selected and silently degraded.
@@ -367,6 +442,7 @@ def render_inspector_panel(
                         ),
                     ),
                 )
+                param_widgets[k] = combo
                 tooltip_lines, summary = _option_notes(sel_node.type, k)
                 if tooltip_lines:
                     with dpg.tooltip(combo):
@@ -382,7 +458,7 @@ def render_inspector_panel(
                 # A field the current node spec and the capability registry no longer
                 # know: removed or renamed by a newer release.  Read-only, because an
                 # editor would store a value codegen never reads.
-                dpg.add_input_text(
+                param_widgets[k] = dpg.add_input_text(
                     label=k,
                     default_value=str(v),
                     readonly=True,
@@ -396,7 +472,23 @@ def render_inspector_panel(
                     color=(210, 150, 120),
                 )
             elif isinstance(v, str):
-                dpg.add_input_text(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, str(a)))
+                param_widgets[k] = dpg.add_input_text(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, str(a)))
+
+        if (
+            sel_node.type in ("Attention", "SDPA_Core")
+            and str(sel_node.params.get("mechanism", "sdpa")) == "linear"
+        ):
+            _extra = "、attn_mode='self'" if sel_node.type == "Attention" else ""
+            dpg.add_text(
+                "mechanism='linear' 只实现因果前缀扫描："
+                f"mask_type='causal'{_extra}、attn_softcap=0。切换为线性机制时，"
+                "不兼容的依赖参数会自动改为受支持值并在下方显示更改内容。 / "
+                "linear attention implements the causal prefix scan only; incompatible "
+                "dependent parameters are switched to supported values with a visible note.",
+                parent=parent_tag,
+                wrap=340,
+                color=(210, 150, 120),
+            )
 
         # Visible warning, not just a combo tooltip: a leaky MoD router on an
         # autoregressive path is a training defect, and export/Wind Tunnel will refuse it.

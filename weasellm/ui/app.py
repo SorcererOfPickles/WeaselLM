@@ -1187,6 +1187,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         """
         if _file_dialog_open():
             return
+        if _text_editing():
+            return
         if _mouse_over_canvas():
             _viewport_command(name)
 
@@ -2707,6 +2709,39 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
         return _guarded
 
+    def _commit_focused_input() -> bool:
+        """Commit the focused parameter input on Enter and keep the current level.
+
+        DearPyGui's input widgets do not fire their callback on Enter unless
+        ``on_enter=True`` (they commit on value change / focus loss); the Inspector
+        and L2 parameter panels use the default live callbacks.  This Return handler
+        invokes the focused widget's own callback with its current value, exactly as
+        the GUI dispatcher would, so Enter commits the edit.  It never touches the
+        navigation state, and hotkeys stay inert while a text field is being edited.
+        """
+        if _file_dialog_open():
+            return False
+        try:
+            item = dpg.get_focused_item()
+            if not item or not dpg.does_item_exist(item):
+                return False
+            kind = str(dpg.get_item_type(item) or "")
+            if not any(token in kind for token in ("InputText", "InputInt", "InputFloat")):
+                return False
+            cfg = dpg.get_item_configuration(item) or {}
+            # A widget that opted into on_enter=True already gets DPG's own Enter
+            # callback; never fire it a second time.
+            if cfg.get("on_enter"):
+                return False
+            callback = cfg.get("callback")
+            if callback is None:
+                return False
+            value = dpg.get_value(item)
+            dpg.run_callbacks([(callback, item, value, cfg.get("user_data"))])
+            return True
+        except Exception:  # noqa: BLE001 - Enter must never escape as a traceback
+            return False
+
     with dpg.handler_registry():
         dpg.add_mouse_wheel_handler(callback=_on_mouse_wheel)
         dpg.add_mouse_click_handler(button=0, callback=_on_mouse_click)
@@ -2717,6 +2752,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.add_mouse_drag_handler(button=dpg.mvMouseButton_Middle, threshold=0.0, callback=_on_middle_drag)
         dpg.add_key_press_handler(dpg.mvKey_U, callback=_guarded_key(lambda: _hotkey("dive_up")))
         dpg.add_key_press_handler(dpg.mvKey_Back, callback=_guarded_key(lambda: _hotkey("dive_up")))
+        dpg.add_key_press_handler(dpg.mvKey_Return, callback=_guarded_key(_commit_focused_input))
         dpg.add_key_press_handler(dpg.mvKey_Delete, callback=_guarded_key(lambda: _hotkey("delete")))
         dpg.add_key_press_handler(dpg.mvKey_Z, callback=_guarded_key(lambda: _hotkey_undo()))
         dpg.add_key_press_handler(dpg.mvKey_Y, callback=_guarded_key(lambda: _hotkey_redo()))
@@ -2747,7 +2783,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             kind = str(dpg.get_item_type(item) or "")
         except Exception:  # noqa: BLE001 - no focused item in a fresh context
             return False
-        return any(token in kind for token in ("InputText", "InputInt", "InputFloat"))
+        return any(token in kind for token in ("InputText", "InputInt", "InputFloat", "Combo"))
 
     def _hotkey(action: str) -> bool:
         """Keyboard entry point for node editing (modifier gated, testable seam)."""
@@ -2755,7 +2791,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             return False
         action = str(action)
         try:
-            if _text_editing() and action in ("copy", "paste", "duplicate", "select_all", "delete"):
+            if _text_editing():
+                # The keyboard belongs to the focused inspector / parameter field:
+                # typing "u" or pressing Backspace inside a value must never pop the
+                # navigation stack (dive_up), and Ctrl+C/V/D/A belong to the field.
                 return False
             if action == "copy":
                 if _ctrl_down() and not _shift_down():
@@ -2787,11 +2826,11 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             _viewport_hotkey("fit")
 
     def _hotkey_undo() -> None:
-        if _ctrl_down():
+        if _ctrl_down() and not _text_editing():
             _undo()
 
     def _hotkey_redo() -> None:
-        if _ctrl_down():
+        if _ctrl_down() and not _text_editing():
             _redo()
 
     def _hotkey_save() -> None:
@@ -2960,6 +2999,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         """Auto Layout V2 entry point for menu items and the L / Shift+L / G keys."""
         if _file_dialog_open():
             return
+        if _text_editing():
+            return
         top_lvl = state.nav_stack[-1][0]
         if top_lvl in ("L1", "L3") or (top_lvl == "L0" and state.l0_edit_mode):
             selected = None
@@ -2987,6 +3028,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _open_tab_search() -> None:
         """Tab: searchable node palette for the current level (Houdini/Maya style)."""
         if _file_dialog_open():
+            return
+        if _text_editing():
             return
         top_lvl = state.nav_stack[-1][0]
         if top_lvl == "L0" and not state.l0_edit_mode:
@@ -3882,6 +3925,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["drop_on_wire"] = _drop_dragged_on_wire  # type: ignore[assignment]
     tags["insert_on_wire"] = _insert_node_on_wire  # type: ignore[assignment]
     tags["hotkey"] = _hotkey  # type: ignore[assignment]
+    tags["commit_focused_input"] = _commit_focused_input  # type: ignore[assignment]
+    tags["text_editing"] = _text_editing  # type: ignore[assignment]
     tags["undo"] = _undo  # type: ignore[assignment]
     tags["redo"] = _redo  # type: ignore[assignment]
     tags["history_depth"] = state.history.undo_depth  # type: ignore[assignment]

@@ -1261,11 +1261,25 @@ class AppState:
             if preview is not None:
                 return preview
             raise KeyError(f"L3 graph {key!r} is neither materialised nor derivable")
-        # ``active_graph`` carries a level prefix for L2 ("L2:block_2"); strip it and fall
-        # back instead of raising when the target no longer exists (a block deleted while
-        # the inspector was showing it used to crash the next frame).
-        graph_id = self.active_graph[3:] if self.active_graph.startswith("L2:") else self.active_graph
+        # ``active_graph`` carries a level prefix for L2 ("L2:attn"): the suffix is the
+        # *module node id*, not a subgraph id.  Looking it up directly in ``subgraphs``
+        # used to miss every L2 module and reset ``active_graph`` to "root" (which also
+        # broke the inspector's selected-node lookup at L2).  Resolve the module to the
+        # subgraph that owns it, and only fall back when the graph really is gone
+        # (e.g. the block was deleted while the inspector was showing it).
+        is_l2 = self.active_graph.startswith("L2:")
+        graph_id = self.active_graph[3:] if is_l2 else self.active_graph
         sg = self.blueprint.subgraphs.get(graph_id)
+        if sg is None and is_l2:
+            # Prefer the enclosing L1 subgraph from the nav stack, then any subgraph
+            # that contains the module node (covers a restored/legacy nav stack).
+            owner_ids = [self._subgraph_id_from_nav()]
+            owner_ids.extend(self.blueprint.subgraphs.keys())
+            for owner_id in owner_ids:
+                candidate = self.blueprint.subgraphs.get(owner_id) if owner_id else None
+                if candidate is not None and any(n.id == graph_id for n in candidate.nodes):
+                    sg = candidate
+                    break
         if sg is None:
             self.last_log = f"当前图 {self.active_graph} 不存在，已回到模型总览"
             self.active_graph = "root"

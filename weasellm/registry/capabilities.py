@@ -1211,6 +1211,56 @@ _LINEAR_MECHANISM_CONSTRAINTS: dict[str, tuple[tuple[str, str, str], ...]] = {
 }
 
 
+def linear_mechanism_incompatibilities(
+    node_type: str, params: Mapping[str, Any]
+) -> list[tuple[str, Any, Any]]:
+    """``(parameter, current_value, supported_value)`` incompatible with ``mechanism='linear'``.
+
+    The UI uses this before normalising a mechanism switch so that choosing
+    ``linear`` builds a valid configuration instead of a node the compiler/exporter
+    refuses.  Parameters that are absent from ``params`` are not reported: their
+    documented defaults already satisfy the linear mechanism (causal mask, self
+    attention, no soft-cap).
+    """
+    constraints = _LINEAR_MECHANISM_CONSTRAINTS.get(str(node_type))
+    if not constraints:
+        return []
+    mechanism = str(params.get("mechanism", "sdpa"))
+    if mechanism != "linear":
+        return []
+    out: list[tuple[str, Any, Any]] = []
+    for parameter, supported, _why in constraints:
+        if parameter not in params:
+            continue
+        raw = params[parameter]
+        if parameter == "attn_softcap":
+            try:
+                ok = float(raw or 0.0) == 0.0
+            except (TypeError, ValueError):
+                ok = False
+            required: Any = 0.0
+        else:
+            ok = str(raw) == supported
+            required = supported
+        if not ok:
+            out.append((parameter, raw, required))
+    return out
+
+
+def apply_linear_mechanism_constraints(
+    node_type: str, params: dict[str, Any]
+) -> list[tuple[str, Any, Any]]:
+    """Rewrite incompatible dependent parameters to the supported defaults.
+
+    Returns the list of applied ``(parameter, previous_value, new_value)`` changes
+    so the caller can show a visible note naming exactly what was adjusted.
+    """
+    fixes = linear_mechanism_incompatibilities(node_type, params)
+    for parameter, _previous, required in fixes:
+        params[parameter] = required
+    return fixes
+
+
 def combination_errors(
     node_type: str,
     params: Mapping[str, Any],
