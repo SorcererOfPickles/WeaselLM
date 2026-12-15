@@ -21,9 +21,9 @@ of the current build; the English images are the real English-mode screen, not r
 | `02_block_editor.png` | L1 块编辑器：`RMSNorm → Attention → Add → FFN → Add` 节点画布与资源账本 | L1 block editor: the `RMSNorm → Attention → Add → FFN → Add` node canvas and resource ledger |
 | `03_attention_l3.png` | L3 算子图：Attention 的只读派生视图（`转换为可编辑子图` 是明确动作） | L3 operator graph: the read-only derived Attention view ("Convert to editable subgraph" is deliberate) |
 | `04_wind_tunnel.png` | 风洞：一次完成的合成数据实验（Llama 代理，CPU / fp32，1024 tokens，1 seed），含 PPL、FLOPs 与基线 | Wind Tunnel: a completed synthetic run (Llama proxy, CPU / fp32, 1024 tokens, 1 seed) with PPL, FLOPs and the baseline |
-| `05_project_manager.png` | 工程管理器：同一工程的四个模型（Llama、PHOTON MoD Loop、Looped、Selectively Tied） | Project manager: four models in one project (Llama, PHOTON MoD Loop, Looped, Selectively Tied) |
+| `05_project_manager.png` | 工程管理器：同一工程的四个模型（Llama、PHOTON MoD（FFN 选择性共享）、Looped、Selectively Tied） | Project manager: four models in one project (Llama, PHOTON MoD (selective FFN sharing), Looped, Selectively Tied) |
 | `06_file_browser.png` | 内置文件浏览器：`文件 → 打开工程` 显示 `models/` 下的 `.loom` 文件 | Built-in file browser: File → Open Project showing the `.loom` files under `models/` |
-| `07_auto_layout_photon.png` | PHOTON MoD Loop 按下 `G` 后的语义 U 形布局：encoder / bottleneck / decoder / head 四泳道 | PHOTON MoD Loop after pressing `G`: the semantic U-shaped layout with encoder / bottleneck / decoder / head lanes |
+| `07_auto_layout_photon.png` | PHOTON MoD（FFN 选择性共享）按下 `G` 后的语义 U 形布局：encoder / bottleneck / decoder / head 四泳道 | PHOTON MoD (selective FFN sharing) after pressing `G`: the semantic U-shaped layout with encoder / bottleneck / decoder / head lanes |
 
 Regenerate both sets from the repository root:
 

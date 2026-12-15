@@ -1,8 +1,8 @@
 {
   "schema_version": "0.4.0",
   "meta": {
-    "name": "PHOTON MoD Loop",
-    "description": "PHOTON with MoD (capacity=0.5, ffn_only) on enc1 and repeat_shared SwiGLU."
+    "name": "PHOTON MoD (selective FFN sharing)",
+    "description": "PHOTON with FFN-only MoD (capacity=0.5) on enc1 and repeat_shared SwiGLU. This is not a loop: layers share FFN weights; there is no repeated execution."
   },
   "global_config": {
     "vocab_size": 32000,

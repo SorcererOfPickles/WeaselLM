@@ -18,17 +18,112 @@ def _measured_activation_rate(state: AppState) -> float | None:
     return getattr(state, "mod_actual_rate", None)
 
 
-def _has_weight_shared_loop(blueprint: object) -> bool:
-    """True when any graph owns a fully-tied ``Repeat`` (a loop model)."""
+#: Row-4 telemetry chip grid inside the resource telemetry drawlist: 3 columns x 2 rows.
+#: Row 1 = MoD TARGET / ACTUAL / LOOP; row 2 = TIE / two reserved (empty) cells.
+#: The cell widths are sized to the longest labels, with a 4 px text pad and 4 px gaps.
+TELEMETRY_DRAWLIST_WIDTH = 380
+TELEMETRY_DRAWLIST_HEIGHT = 176
+TELEMETRY_CHIP_COLUMNS: tuple[tuple[int, int], ...] = (
+    (8, 150),
+    (154, 252),
+    (256, 372),
+)
+TELEMETRY_CHIP_ROWS: tuple[tuple[int, int], ...] = (
+    (106, 124),
+    (128, 146),
+)
+TELEMETRY_CHIP_TEXT_PAD = 4
+TELEMETRY_CHIP_TEXT_OFFSET_Y = 2
+#: (key, row index, column index, text size; ``None`` = reserved empty placeholder)
+TELEMETRY_CHIP_CELLS: tuple[tuple[str, int, int, int | None], ...] = (
+    ("mod_target", 0, 0, 12),
+    ("actual", 0, 1, 12),
+    ("loop", 0, 2, 11),
+    ("tie", 1, 0, 12),
+    ("reserved_1", 1, 1, None),
+    ("reserved_2", 1, 2, None),
+)
+
+
+def telemetry_chip_rects() -> list[dict[str, int | str | None]]:
+    """Pure geometry for the telemetry chip grid (shared by the renderer and tests)."""
+    cells: list[dict[str, int | str | None]] = []
+    for key, row, col, text_size in TELEMETRY_CHIP_CELLS:
+        x0, x1 = TELEMETRY_CHIP_COLUMNS[col]
+        y0, y1 = TELEMETRY_CHIP_ROWS[row]
+        cells.append(
+            {
+                "key": key,
+                "x0": x0,
+                "y0": y0,
+                "x1": x1,
+                "y1": y1,
+                "text_x": x0 + TELEMETRY_CHIP_TEXT_PAD if text_size is not None else None,
+                "text_y": y0 + TELEMETRY_CHIP_TEXT_OFFSET_Y if text_size is not None else None,
+                "text_size": text_size,
+            }
+        )
+    return cells
+
+
+def _all_graphs(blueprint: object) -> list[object]:
     graphs = [getattr(blueprint, "graph", None)]
     graphs.extend(getattr(blueprint, "subgraphs", {}).values())
+    return [graph for graph in graphs if graph is not None]
+
+
+def _resolved_repeat_times(node: object, blueprint: object) -> int:
+    raw = getattr(node, "params", {}).get("times", 1)
+    if isinstance(raw, str) and raw.startswith("$"):
+        raw = getattr(getattr(blueprint, "global_config", None), raw[1:], 1)
+    try:
+        times = int(raw)
+    except (TypeError, ValueError):
+        return 1
+    return max(1, times)
+
+
+def _has_weight_shared_loop(blueprint: object) -> bool:
+    """True when any graph owns a fully-tied ``Repeat`` (a loop model)."""
     return any(
         getattr(node, "type", None) == "Repeat"
         and bool(getattr(node, "params", {}).get("share_weights", False))
-        for graph in graphs
-        if graph is not None
+        for graph in _all_graphs(blueprint)
         for node in getattr(graph, "nodes", [])
     )
+
+
+def loop_chip_status(blueprint: object) -> tuple[str, bool]:
+    """Telemetry label/active flag for genuine repeated execution.
+
+    Only a fully-tied ``Repeat`` with more than one pass actually re-executes a block.
+    Layers that merely share FFN weights (``Repeat(share_weights=False)`` with
+    ``repeat_shared`` bindings, e.g. ``selectively_tied`` / ``photon_mod_loop``) are
+    not loops, so they show ``LOOP: N/A``.
+    """
+    passes = 0
+    for graph in _all_graphs(blueprint):
+        for node in getattr(graph, "nodes", []):
+            if getattr(node, "type", None) != "Repeat":
+                continue
+            if not bool(getattr(node, "params", {}).get("share_weights", False)):
+                continue
+            times = _resolved_repeat_times(node, blueprint)
+            if times > 1:
+                passes += times
+    if passes:
+        return f"LOOP: FULL ×{passes}", True
+    return "LOOP: N/A", False
+
+
+def tie_chip_status(blueprint: object) -> tuple[str, bool]:
+    """Telemetry label/active flag for weight sharing/tying (independent of loops)."""
+    if _has_weight_shared_loop(blueprint):
+        return "TIE: FULL-TIED", True
+    plan = resolve_weight_bindings(blueprint)
+    if any(bt.mode in ("repeat_shared", "group_shared") for bt in plan.bindings.values()):
+        return "TIE: SELECTIVE", True
+    return "TIE: N/A", False
 
 
 def depth_summary_line(ledger: object, *, looped: bool) -> str:
@@ -88,10 +183,10 @@ def _render_amber_telemetry(parent_tag: int | str, state: AppState, show_header:
             "STATIC EST.",
         )
 
-    dl = dpg.add_drawlist(width=380, height=150, parent=parent_tag)
+    dl = dpg.add_drawlist(width=TELEMETRY_DRAWLIST_WIDTH, height=TELEMETRY_DRAWLIST_HEIGHT, parent=parent_tag)
     dpg.draw_rectangle(
         (0, 0),
-        (380, 150),
+        (TELEMETRY_DRAWLIST_WIDTH, TELEMETRY_DRAWLIST_HEIGHT),
         color=tok["border_structural"],
         fill=(12, 13, 10, 255),
         parent=dl,
@@ -167,89 +262,78 @@ def _render_amber_telemetry(parent_tag: int | str, state: AppState, show_header:
         parent=dl,
     )
 
-    # Row 4: Real MoD / Loop Status Cells (N/A if inactive)
+    # Row 4: Real MoD / Loop / Tie Status Cells (N/A if inactive).  Loop (repeated
+    # execution) and weight tying are shown as two separate chips.
     mod_val: float | None = None
-    has_full_tied = False
     for n in state.blueprint.graph.nodes:
         if n.type == "Repeat":
             cap = float(n.params.get("mod_capacity", 1.0))
             if cap < 1.0:
                 mod_val = cap if mod_val is None else min(mod_val, cap)
-            if bool(n.params.get("share_weights", False)):
-                has_full_tied = True
-
-    wb_plan = resolve_weight_bindings(state.blueprint)
-    has_selective_tie = any(
-        bt.mode in ("repeat_shared", "group_shared") for bt in wb_plan.bindings.values()
-    )
 
     mod_active = mod_val is not None
     # Two distinct numbers: the capacity we *schedule* (target) and what the model
     # actually routed (measured). The latter is N/A until a wind-tunnel run reports it.
     measured = _measured_activation_rate(state)
     mod_txt = f"MoD TARGET {int(round(mod_val * 100))}%" if mod_active else "MoD TARGET N/A"
-    dpg.draw_rectangle(
-        (8, 106),
-        (150, 124),
-        color=tok["accent"] if mod_active else tok["border_structural"],
-        fill=(28, 26, 16, 255) if mod_active else (16, 17, 13, 255),
-        parent=dl,
-    )
-    dpg.draw_text(
-        (13, 108),
-        mod_txt,
-        color=tok["accent"] if mod_active else tok["text_secondary"],
-        size=12,
-        parent=dl,
-    )
     act_txt = f"ACTUAL {int(round(measured * 100))}%" if measured is not None else "ACTUAL N/A"
-    dpg.draw_rectangle(
-        (154, 106),
-        (252, 124),
-        color=tok["success"] if measured is not None else tok["border_structural"],
-        fill=(24, 28, 18, 255) if measured is not None else (16, 17, 13, 255),
-        parent=dl,
-    )
-    dpg.draw_text(
-        (159, 108),
-        act_txt,
-        color=tok["success"] if measured is not None else tok["text_secondary"],
-        size=12,
-        parent=dl,
-    )
+    loop_txt, loop_active = loop_chip_status(state.blueprint)
+    tie_txt, tie_active = tie_chip_status(state.blueprint)
+    chip_labels = {
+        "mod_target": mod_txt,
+        "actual": act_txt,
+        "loop": loop_txt,
+        "tie": tie_txt,
+    }
+    chip_tones = {
+        "mod_target": "accent" if mod_active else "inactive",
+        "actual": "success" if measured is not None else "inactive",
+        "loop": "success" if loop_active else "inactive",
+        "tie": "success" if tie_active else "inactive",
+    }
+    chip_fills = {
+        "accent": (28, 26, 16, 255),
+        "success": (24, 28, 18, 255),
+        "inactive": (16, 17, 13, 255),
+    }
+    for rect in telemetry_chip_rects():
+        key = str(rect["key"])
+        if key not in chip_labels:
+            # Reserved placeholder for a future indicator: dim outline, no text.
+            dpg.draw_rectangle(
+                (rect["x0"], rect["y0"]),
+                (rect["x1"], rect["y1"]),
+                color=tok["border_structural"],
+                fill=(14, 15, 11, 255),
+                parent=dl,
+            )
+            continue
+        tone = chip_tones[key]
+        border = tok["accent"] if tone == "accent" else tok["success"] if tone == "success" else tok["border_structural"]
+        text_col = tok["accent"] if tone == "accent" else tok["success"] if tone == "success" else tok["text_secondary"]
+        dpg.draw_rectangle(
+            (rect["x0"], rect["y0"]),
+            (rect["x1"], rect["y1"]),
+            color=border,
+            fill=chip_fills[tone],
+            parent=dl,
+        )
+        dpg.draw_text(
+            (rect["text_x"], rect["text_y"]),
+            chip_labels[key],
+            color=text_col,
+            size=rect["text_size"],
+            parent=dl,
+        )
 
-    if has_full_tied:
-        loop_active = True
-        loop_txt = "LOOP: FULL-TIED"
-    elif has_selective_tie:
-        loop_active = True
-        loop_txt = "LOOP: SELECTIVE-TIE"
-    else:
-        loop_active = False
-        loop_txt = "LOOP SHARE: N/A"
-    dpg.draw_rectangle(
-        (256, 106),
-        (372, 124),
-        color=tok["success"] if loop_active else tok["border_structural"],
-        fill=(24, 28, 18, 255) if loop_active else (16, 17, 13, 255),
-        parent=dl,
-    )
-    dpg.draw_text(
-        (261, 109),
-        loop_txt,
-        color=tok["success"] if loop_active else tok["text_secondary"],
-        size=11,
-        parent=dl,
-    )
-
-    # Row 5: Graph validation status line
+    # Row 5: Graph validation status line (below the 2-row chip grid)
     err_count = len(state.inf_full.errors) if state.inf_full and hasattr(state.inf_full, "errors") else 0
     val_col = tok["success"] if err_count == 0 else tok["error"]
     val_left = "GRAPH VALIDATED" if err_count == 0 else "GRAPH ERROR"
     val_right = f"ERR {err_count:02d}"
-    dpg.draw_line((8, 129), (372, 129), color=tok["border_structural"], thickness=1, parent=dl)
-    dpg.draw_text((8, 132), val_left, color=val_col, size=13, parent=dl)
-    dpg.draw_text((322, 132), val_right, color=val_col, size=13, parent=dl)
+    dpg.draw_line((8, 151), (372, 151), color=tok["border_structural"], thickness=1, parent=dl)
+    dpg.draw_text((8, 154), val_left, color=val_col, size=13, parent=dl)
+    dpg.draw_text((322, 154), val_right, color=val_col, size=13, parent=dl)
 
 
 def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: bool = True) -> None:

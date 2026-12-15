@@ -109,7 +109,7 @@ def _prepare_project(scratch: Path) -> Path:
         shutil.rmtree(project_dir)
     project = Project.create(project_dir, name="WeaselLM Showcase")
     project.add_model("Llama", build_llama_preset(), activate=True)
-    project.add_model("PHOTON MoD Loop", build_photon_mod_loop_preset())
+    project.add_model("PHOTON MoD (selective FFN sharing)", build_photon_mod_loop_preset())
     project.add_model("Looped", build_looped_preset())
     project.add_model("Selectively Tied", build_selectively_tied_preset())
     project.export_all()
@@ -344,7 +344,7 @@ def main() -> int:
         dialog.close()
     pump(3)
 
-    # -- 07 PHOTON MoD Loop after Semantic auto layout (G) --------------------
+    # -- 07 PHOTON MoD (selective FFN sharing) after Semantic auto layout (G) --
     state.project_root = None
     state.project_path = None
     state.load_preset("photon_mod_loop")

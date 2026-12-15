@@ -70,7 +70,7 @@ which is impossible through the GUI (bug **B1**: there is no File ▸ Open at al
 | 3 | L1/L2 edit + ledger | **PASS** | `预设 ▸ Llama`; L0 layer click router; `添加节点 ▸ SwiGLU`; 2 link callbacks; inspector `n_heads` / `n_kv_heads`; node button `查看内部 →` | `03a_L0_overview.png` … `03e_L2_attention.png` |
 | 4 | L3 materialisation | **PASS** | breadcrumb `标准思考层`; `查看内部 →`; `查看底层算子图`; `转换为可编辑子图`; inspector `attn_softcap`; `导出代码` | `04a_l3_head_override_broken.png`, `04b_L3_derived.png`, `04c_L3_custom.png`, `04d_L3_param_edit.png` |
 | 5 | Selective weight sharing | **PASS** | `预设 ▸ Selectively Tied`; L0 repeat click router; inspector weight-binding `mode` combo ×2; ledger `锁定基准` | `05a_selective_tied.png`, `05b_weight_binding_pinned.png` |
-| 6 | PHOTON + FFN-only MoD | **PASS** | `预设 ▸ PHOTON MoD Loop`; `编图模式`; inspector `mod_capacity`; `导出代码` | `06a_photon_l0_edit.png`, `06b_mod_capacity.png`, `06c_mod_export.png` |
+| 6 | PHOTON + FFN-only MoD | **PASS** | `预设 ▸ PHOTON MoD（分层 + MoD + FFN 选择性共享）`; `编图模式`; inspector `mod_capacity`; `导出代码` | `06a_photon_l0_edit.png`, `06b_mod_capacity.png`, `06c_mod_export.png` |
 | 7 | Undo / redo / save / reload | **PASS** | inspector `mod_capacity` / `eps`; add-node + context-menu delete; `编辑 ▸ 撤销/重做`; `文件 ▸ 保存工程`; **`state.load_loom` (State API, no GUI Open)** | `07a_edited.png`, `07b_redone.png`, `07c_reloaded.png` |
 | 8 | Static analysis / Wind Tunnel / export | **PASS** | `tags["refresh_all"]` (ledger lint); WT settings checkbox + 4 inputs; `启动风洞测试`; `导出代码` | `08a_static_analysis.png`, `08b_wind_tunnel.png`, `08c_export.png` |
 
@@ -121,7 +121,7 @@ bundle: `model.py` differs, contains `attn_softcap=12.5`, `self.q_proj` is emitt
 Attention stayed `unique`; setting it back to `repeat_shared` restored 51,652,608. `锁定基准`
 (pin baseline) then set `baseline_params` to the current ledger total.
 
-**6 — PHOTON + MoD.** `预设 ▸ PHOTON MoD Loop` (ships `enc1.mod_capacity = 0.5`, `mod_scope =
+**6 — PHOTON + MoD.** `预设 ▸ PHOTON MoD（分层 + MoD + FFN 选择性共享）` (ships `enc1.mod_capacity = 0.5`, `mod_scope =
 ffn_only`) → `编图模式` → inspector `mod_capacity = 0.25`. The ledger line becomes
 `TARGET RATE = 25% (capacity) | ACTUAL RATE = N/A (not measured)`; `导出代码` emits `MoDWrapper(…)`
 with `0.25` and the dry-run passes. (ACTUAL can never become a number — bug **B9**.)

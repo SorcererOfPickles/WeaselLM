@@ -23,9 +23,9 @@
 ## 先看一眼
 
 <p align="center">
-  <img src="docs/screenshots/zh/07_auto_layout_photon.png" alt="PHOTON MoD Loop 语义布局：encoder / bottleneck / decoder / head 四泳道" width="100%">
+  <img src="docs/screenshots/zh/07_auto_layout_photon.png" alt="PHOTON MoD（FFN 选择性共享）语义布局：encoder / bottleneck / decoder / head 四泳道" width="100%">
 </p>
-<p align="center"><sub><b>PHOTON MoD Loop</b>（按 <code>G</code> 语义布局）— encoder / bottleneck / decoder / head 四泳道，Chunk/Unchunk 镜像对称，skip 走外圈，残差汇合贴 Add</sub></p>
+<p align="center"><sub><b>PHOTON MoD（FFN 选择性共享）</b>（按 <code>G</code> 语义布局）— encoder / bottleneck / decoder / head 四泳道，Chunk/Unchunk 镜像对称，skip 走外圈，残差汇合贴 Add</sub></p>
 
 <table>
   <tr>
@@ -191,7 +191,7 @@ selectively_tied / photon_mod_loop；`photon` 可通过 CLI（`weasellm build ph
 | `looped` | 单块循环执行 N 次（全权重共享） | 43,782,144（43.8 M） |
 | `selectively_tied` | FFN 共享、Attention 逐轮独立（非循环） | 51,652,608（51.7 M） |
 | `photon` | 两级分块压缩 + 局部解码器 | 432,388,096（432.4 M） |
-| `photon_mod_loop` | PHOTON + FFN-only MoD + 选择性共享循环 | 180,731,904（180.7 M） |
+| `photon_mod_loop` | PHOTON + FFN-only MoD + FFN 选择性权重共享（非循环） | 180,731,904（180.7 M） |
 | `moe` | 8×2 专家对照架构 | 1,148,748,800（1,148.7 M） |
 | `yoco` | 跨层 KV 共享对照架构 | 208,978,944（209.0 M） |
 

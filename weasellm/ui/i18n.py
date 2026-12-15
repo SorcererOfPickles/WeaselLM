@@ -36,7 +36,10 @@ _TABLE: dict[str, tuple[str, str]] = {
     "preset.moe": ("MoE（多专家分工）", "MoE (mixture of experts)"),
     "preset.yoco": ("YOCO（跨层 KV 共享）", "YOCO (shared KV)"),
     "preset.selectively_tied": ("Selectively Tied（选择性权重共享，非循环）", "Selectively Tied (FFN shared, not a loop)"),
-    "preset.photon_mod_loop": ("PHOTON MoD Loop（分层+MoD+循环FFN）", "PHOTON MoD Loop"),
+    "preset.photon_mod_loop": (
+        "PHOTON MoD（分层 + MoD + FFN 选择性共享）",
+        "PHOTON MoD (layered + MoD + selective FFN sharing)",
+    ),
     "preset.blank": ("从零新建空白模型", "Start from blank"),
     # edit
     "edit.undo": ("撤销 (Ctrl+Z)", "Undo (Ctrl+Z)"),

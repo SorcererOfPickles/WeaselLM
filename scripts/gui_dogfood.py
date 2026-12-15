@@ -1402,7 +1402,11 @@ def wf5_weight_binding(gui: Gui, rec: Recording) -> None:
 def wf6_mod(gui: Gui, rec: Recording) -> None:
     st = gui.state
     gui.menu("preset.photon_mod_loop", menu_tag="menu_presets", rec=rec)
-    rec.check("photon_mod_loop loaded", st.blueprint.meta.name == "PHOTON MoD Loop", st.blueprint.meta.name)
+    rec.check(
+        "photon_mod_loop loaded",
+        st.blueprint.meta.name == "PHOTON MoD (selective FFN sharing)",
+        st.blueprint.meta.name,
+    )
     enc = next(n for n in st.blueprint.graph.nodes if n.id == "enc1")
     rec.check("preset ships mod_capacity 0.5", float(enc.params.get("mod_capacity", 1.0)) == 0.5, str(enc.params))
     rec.check("preset ships ffn_only scope", str(enc.params.get("mod_scope")) == "ffn_only", str(enc.params))
@@ -1604,7 +1608,7 @@ def wf7_undo_save_reload(gui: Gui, rec: Recording) -> None:
     )
     rec.check(
         "restored project is the saved architecture",
-        st.blueprint.meta.name == "PHOTON MoD Loop",
+        st.blueprint.meta.name == "PHOTON MoD (selective FFN sharing)",
         st.blueprint.meta.name,
     )
     gui.snap("07c_reloaded", rec)

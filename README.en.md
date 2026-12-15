@@ -24,9 +24,9 @@ been tested yet is written plainly in [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.m
 ## A quick look
 
 <p align="center">
-  <img src="docs/screenshots/en/07_auto_layout_photon.png" alt="PHOTON MoD Loop after the semantic U-shaped auto layout: encoder / bottleneck / decoder / head lanes" width="100%">
+  <img src="docs/screenshots/en/07_auto_layout_photon.png" alt="PHOTON MoD (selective FFN sharing) after the semantic U-shaped auto layout: encoder / bottleneck / decoder / head lanes" width="100%">
 </p>
-<p align="center"><sub><b>PHOTON MoD Loop</b> (semantic layout via <code>G</code>) — encoder / bottleneck / decoder / head lanes, mirrored Chunk/Unchunk, skips routed outside, Adds hugging their merges</sub></p>
+<p align="center"><sub><b>PHOTON MoD (selective FFN sharing)</b> (semantic layout via <code>G</code>) — encoder / bottleneck / decoder / head lanes, mirrored Chunk/Unchunk, skips routed outside, Adds hugging their merges</sub></p>
 
 <table>
   <tr>
@@ -208,7 +208,7 @@ selectively_tied / photon_mod_loop; `photon` is available through the CLI
 | `looped` | One block executed N times (all weights shared) | 43,782,144 (43.8 M) |
 | `selectively_tied` | FFN shared, Attention unique per pass (not a loop) | 51,652,608 (51.7 M) |
 | `photon` | Two-level chunk compression + local decoder | 432,388,096 (432.4 M) |
-| `photon_mod_loop` | PHOTON + FFN-only MoD + selective shared loop | 180,731,904 (180.7 M) |
+| `photon_mod_loop` | PHOTON + FFN-only MoD + selective FFN weight sharing (not a loop) | 180,731,904 (180.7 M) |
 | `moe` | 8×2-expert reference architecture | 1,148,748,800 (1,148.7 M) |
 | `yoco` | Cross-layer KV-sharing reference architecture | 208,978,944 (209.0 M) |
 
