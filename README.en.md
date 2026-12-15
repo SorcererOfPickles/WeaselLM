@@ -141,7 +141,7 @@ sizes shift slightly after a rebuild.
 
 | Package | Zip | Extracted | Content and capabilities |
 |---|---|---|---|
-| **lite** (default recommendation) | **58.0 MB** | 163.0 MB | Bundled Python runtime + DearPyGui + pydantic + package source; edit / static analysis / save-load / export / CLI. **No PyTorch and no Wind Tunnel** |
+| **lite** (default recommendation) | **60.2 MB** | 173.8 MB | Bundled Python runtime + DearPyGui + pydantic + package source; edit / static analysis / save-load / export / CLI. **No PyTorch and no Wind Tunnel** |
 | **full** | **189.1 MB** | 696.1 MB | lite + the CPU PyTorch stack (torch, sympy, networkx, jinja2, ...), including the Wind Tunnel. **No CUDA** |
 | **dev** | **3.1 MB** | 7.0 MB | Source tree only (`weasellm/`, `tests/`, `scripts/`, `docs/`, `examples/`); bring your own virtualenv |
 
