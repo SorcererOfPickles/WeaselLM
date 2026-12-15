@@ -142,8 +142,8 @@ sizes shift slightly after a rebuild.
 | Package | Zip | Extracted | Content and capabilities |
 |---|---|---|---|
 | **lite** (default recommendation) | **58.0 MB** | 163.0 MB | Bundled Python runtime + DearPyGui + pydantic + package source; edit / static analysis / save-load / export / CLI. **No PyTorch and no Wind Tunnel** |
-| **full** | **187.0 MB** | 661.1 MB | lite + the CPU PyTorch stack (torch, sympy, networkx, jinja2, ...), including the Wind Tunnel. **No CUDA** |
-| **dev** | **1.0 MB** | 3.9 MB | Source tree only (`weasellm/`, `tests/`, `scripts/`, `docs/`, `examples/`); bring your own virtualenv |
+| **full** | **189.1 MB** | 696.1 MB | lite + the CPU PyTorch stack (torch, sympy, networkx, jinja2, ...), including the Wind Tunnel. **No CUDA** |
+| **dev** | **3.1 MB** | 7.0 MB | Source tree only (`weasellm/`, `tests/`, `scripts/`, `docs/`, `examples/`); bring your own virtualenv |
 
 > **full does not include CUDA.** To train on an NVIDIA GPU, export a bundle and run it in your
 > own CUDA environment; the download page must not claim “download full to train on a GPU”.

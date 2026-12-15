@@ -127,9 +127,9 @@ uv run --extra torch weasellm ui
 
 | 包 | 压缩包 | 解开后 | 内容与能力 |
 |---|---|---|---|
-| **lite**（默认推荐） | **58.0 MB** | 163.0 MB | 自带 Python 运行时 + DearPyGui + pydantic + 包源码；编辑 / 静态分析 / 保存加载 / 导出 / CLI。**不含 PyTorch，不含风洞** |
-| **full** | **187.0 MB** | 661.1 MB | lite + CPU PyTorch 栈（torch、sympy、networkx、jinja2 等），全套含风洞。**不含 CUDA** |
-| **dev** | **1.0 MB** | 3.9 MB | 只有源码树（`weasellm/`、`tests/`、`scripts/`、`docs/`、`examples/`），自备虚拟环境 |
+| **lite**（默认推荐） | **60.2 MB** | 173.8 MB | 自带 Python 运行时 + DearPyGui + pydantic + 包源码；编辑 / 静态分析 / 保存加载 / 导出 / CLI。**不含 PyTorch，不含风洞** |
+| **full** | **189.1 MB** | 696.1 MB | lite + CPU PyTorch 栈（torch、sympy、networkx、jinja2 等），全套含风洞。**不含 CUDA** |
+| **dev** | **3.1 MB** | 7.0 MB | 只有源码树（`weasellm/`、`tests/`、`scripts/`、`docs/`、`examples/`），自备虚拟环境 |
 
 > **full 不包含 CUDA。** 想用 NVIDIA 显卡训练，请导出 bundle 后在自己的 CUDA 环境里跑；
 > 打包分发页不要写成"下载 full 即可显卡训练"。
