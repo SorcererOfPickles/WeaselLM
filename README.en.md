@@ -206,7 +206,7 @@ selectively_tied / photon_mod_loop; `photon` is available through the CLI
 |---|---|---|
 | `llama` | Llama-style baseline (GQA / RoPE / SwiGLU) | 208,978,944 (209.0 M) |
 | `looped` | One block executed N times (all weights shared) | 43,782,144 (43.8 M) |
-| `selectively_tied` | FFN shared, Attention unique per pass | 51,652,608 (51.7 M) |
+| `selectively_tied` | FFN shared, Attention unique per pass (not a loop) | 51,652,608 (51.7 M) |
 | `photon` | Two-level chunk compression + local decoder | 432,388,096 (432.4 M) |
 | `photon_mod_loop` | PHOTON + FFN-only MoD + selective shared loop | 180,731,904 (180.7 M) |
 | `moe` | 8×2-expert reference architecture | 1,148,748,800 (1,148.7 M) |

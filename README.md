@@ -189,7 +189,7 @@ selectively_tied / photon_mod_loop；`photon` 可通过 CLI（`weasellm build ph
 |---|---|---|
 | `llama` | Llama 风格基线（GQA / RoPE / SwiGLU） | 208,978,944（209.0 M） |
 | `looped` | 单块循环执行 N 次（全权重共享） | 43,782,144（43.8 M） |
-| `selectively_tied` | FFN 共享、Attention 逐轮独立 | 51,652,608（51.7 M） |
+| `selectively_tied` | FFN 共享、Attention 逐轮独立（非循环） | 51,652,608（51.7 M） |
 | `photon` | 两级分块压缩 + 局部解码器 | 432,388,096（432.4 M） |
 | `photon_mod_loop` | PHOTON + FFN-only MoD + 选择性共享循环 | 180,731,904（180.7 M） |
 | `moe` | 8×2 专家对照架构 | 1,148,748,800（1,148.7 M） |
