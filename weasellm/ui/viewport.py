@@ -481,15 +481,19 @@ class CanvasPlacement:
 # ---------------------------------------------------------------------------
 # Graph content geometry (nodes, Repeat containers, lateral channels, labels)
 # ---------------------------------------------------------------------------
-def _graph_nodes(blueprint, graph_key: str):
+def _graph_nodes(blueprint, graph_key: str | None):
+    if blueprint is None or not isinstance(graph_key, str) or not graph_key:
+        return [], []
     if graph_key == "root":
         return blueprint.graph.nodes, blueprint.graph.edges
     try:
         if graph_key.startswith("L3:"):
-            sg = blueprint.l3_graphs[graph_key[3:]]
+            sg = blueprint.l3_graphs.get(graph_key[3:])
         else:
-            sg = blueprint.subgraphs[graph_key]
-    except KeyError:
+            sg = blueprint.subgraphs.get(graph_key)
+    except (AttributeError, TypeError, KeyError):
+        return [], []
+    if sg is None:
         return [], []
     return sg.nodes, sg.edges
 

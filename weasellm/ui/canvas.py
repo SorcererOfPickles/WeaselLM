@@ -247,28 +247,32 @@ def _safe_delete_children(parent_tag) -> None:
         pass
 
 
-def _graph_nodes(blueprint: ArchBlueprint, graph_key: str):
-    if graph_key == "root":
-        return blueprint.graph.nodes, blueprint.graph.edges
-    try:
-        if graph_key.startswith("L3:"):
-            sg = blueprint.l3_graphs[graph_key[3:]]
-        else:
-            sg = blueprint.subgraphs[graph_key]
-    except KeyError:
+def _graph_nodes(blueprint: ArchBlueprint, graph_key: str | None):
+    """``(nodes, edges)`` of ``graph_key``; missing / ``None`` / unknown keys are empty."""
+    graph = _graph_obj(blueprint, graph_key)
+    if graph is None:
         return [], []
-    return sg.nodes, sg.edges
+    return graph.nodes, graph.edges
 
 
-def _graph_obj(blueprint: ArchBlueprint, graph_key: str):
-    """The :class:`GraphDef` / :class:`SubgraphDef` holding ``graph_key`` (or ``None``)."""
+def _graph_obj(blueprint: ArchBlueprint, graph_key: str | None):
+    """The :class:`GraphDef` / :class:`SubgraphDef` holding ``graph_key`` (or ``None``).
+
+    A missing, stale, empty or non-string key is not an error: the UI may hold a graph
+    key from a canvas that was just torn down (a breadcrumb jump rebuilds the view), so
+    every unknown key resolves to ``None`` instead of raising ``AttributeError``.
+    """
+    if blueprint is None or not isinstance(graph_key, str) or not graph_key:
+        return None
     if graph_key == "root":
-        return blueprint.graph
+        return getattr(blueprint, "graph", None)
     try:
         if graph_key.startswith("L3:"):
-            return blueprint.l3_graphs[graph_key[3:]]
-        return blueprint.subgraphs[graph_key]
-    except KeyError:
+            graphs = getattr(blueprint, "l3_graphs", None) or {}
+            return graphs.get(graph_key[3:])
+        subgraphs = getattr(blueprint, "subgraphs", None) or {}
+        return subgraphs.get(graph_key)
+    except (AttributeError, TypeError, KeyError):
         return None
 
 
@@ -277,8 +281,6 @@ def graph_nodes_and_edges(blueprint: ArchBlueprint, graph_key: str | None):
 
     The returned lists are the live blueprint lists: mutating them edits the graph.
     """
-    if graph_key is None:
-        return [], []
     return _graph_nodes(blueprint, graph_key)
 
 
@@ -601,7 +603,13 @@ def _capture_live_sizes() -> None:
             _LIVE_NODE_SIZES[(_LIVE_GRAPH_KEY, key)] = size
 
 
-def sync_node_positions(blueprint: ArchBlueprint) -> None:
+_UNSET_GRAPH_KEY = object()
+
+
+def sync_node_positions(
+    blueprint: ArchBlueprint,
+    graph_key: str | None | object = _UNSET_GRAPH_KEY,
+) -> None:
     """Persist dragged node positions back into the blueprint (inverse viewport transform).
 
     Only a node the *user actually moved* is written back.  The canvas rounds its
@@ -609,13 +617,28 @@ def sync_node_positions(blueprint: ArchBlueprint) -> None:
     drift the author's graph coordinates a little on each zoom / fit / resize (the
     camera must never mutate graph space).
 
+    ``graph_key`` names the graph the live widgets were drawn from.  Keeping it
+    explicit (instead of reading the ambient module global later) means a breadcrumb
+    jump cannot sync the old canvas into the newly selected graph, and a ``None`` /
+    unknown key is a harmless no-op.  When omitted, the live canvas key is used.
+
     Nodes that moved are recorded in ``_LIVE_LAST_DRAGGED`` so the mouse-release
     handler can tell "the user just dropped node X" from an ordinary click.
     """
     _LIVE_LAST_DRAGGED.clear()
-    if _LIVE_GRAPH_KEY is None or not (_LIVE_NODE_TAGS or _LIVE_PORT_TAGS) or _LIVE_PLACEMENT is None:
+    live_key = _LIVE_GRAPH_KEY
+    key = live_key if graph_key is _UNSET_GRAPH_KEY else graph_key
+    if not isinstance(key, str) or not key or live_key is None or key != live_key:
+        # No live graph, an explicit ``None`` key, or a caller asking about a different
+        # graph than the one whose widgets are on screen: never write anywhere.
         return
-    nodes, _edges = _graph_nodes(blueprint, _LIVE_GRAPH_KEY)
+    if not (_LIVE_NODE_TAGS or _LIVE_PORT_TAGS) or _LIVE_PLACEMENT is None:
+        return
+    graph_obj = _graph_obj(blueprint, key)
+    if graph_obj is None:
+        # Stale/unknown key: tolerate it instead of failing to resolve the target.
+        return
+    nodes = graph_obj.nodes
     node_map = {n.id: n for n in nodes}
     for nid, (tag, _zoom) in list(_LIVE_NODE_TAGS.items()):
         node = node_map.get(nid)
@@ -646,9 +669,7 @@ def sync_node_positions(blueprint: ArchBlueprint) -> None:
     # The synthetic terminal nodes (``__in__`` / ``__out__``) are draggable too.  Their
     # positions are layout metadata stored in the graph's ``port_positions`` so a drag
     # survives pan/zoom/fit/reload; edges keep attaching to the live node attributes.
-    graph_key = _LIVE_GRAPH_KEY
-    graph_obj = _graph_obj(blueprint, graph_key)
-    stored_ports = getattr(graph_obj, "port_positions", None) if graph_obj is not None else None
+    stored_ports = getattr(graph_obj, "port_positions", None)
     for port_key, tag in list(_LIVE_PORT_TAGS.items()):
         if not dpg.does_item_exist(tag):
             continue
@@ -658,7 +679,7 @@ def sync_node_positions(blueprint: ArchBlueprint) -> None:
             continue
         if not pos:
             continue
-        baseline_key = f"{port_key}:{graph_key}"
+        baseline_key = f"{port_key}:{key}"
         baseline = _LIVE_DRAWN_POS.get(baseline_key)
         if baseline is None:
             _LIVE_DRAWN_POS[baseline_key] = (float(pos[0]), float(pos[1]))
@@ -690,6 +711,16 @@ def get_selected_node_ids() -> list[str]:
     if native:
         return native
     return get_logical_selection()
+
+
+def get_live_graph_key() -> str | None:
+    """The graph key the live node canvas was drawn from (``None`` off a node canvas).
+
+    Callers persist drags before changing navigation state: after a breadcrumb jump
+    ``state.active_graph`` already names the *target* while the widget tags still
+    belong to the canvas on screen.
+    """
+    return _LIVE_GRAPH_KEY
 
 
 def clear_live_canvas() -> None:
@@ -811,7 +842,8 @@ def graph_port_positions(
     to the right of the content: deriving the output from the current node count /
     max x on every frame made it jump right every time a node was added.
     """
-    in_y = 200.0 if graph_key.startswith("L3:") else 185.0
+    is_l3 = isinstance(graph_key, str) and graph_key.startswith("L3:")
+    in_y = 200.0 if is_l3 else 185.0
     graph_obj = _graph_obj(blueprint, graph_key)
     stored = getattr(graph_obj, "port_positions", None) if graph_obj is not None else None
     if not isinstance(stored, dict):
@@ -837,7 +869,7 @@ def graph_port_positions(
     if cached is not None:
         return in_pos, cached
     max_x = max((p[0] for p in positions.values()), default=550.0)
-    out_x = int(max_x + (150 if graph_key.startswith("L3:") else 125))
+    out_x = int(max_x + (150 if is_l3 else 125))
     out_pos = (float(out_x), in_y)
     _LIVE_PORT_POS[cache_key] = out_pos
     return in_pos, out_pos
@@ -978,10 +1010,14 @@ def render_node_canvas(
     graph-space point the user clicked when the menu was opened (``None`` when the
     request did not come from the canvas, e.g. the menu-bar Add Node entry).
     """
+    if not isinstance(graph_key, str) or not graph_key:
+        # Missing / None graph key: render nothing rather than binding the node editor
+        # to a graph that cannot be looked up (a breadcrumb jump may arrive here).
+        return
     global _LIVE_EDITOR_ID, _LIVE_GRAPH_KEY, _LIVE_PLACEMENT, _LIVE_CANVAS_SIZE, _LIVE_VIEW_SIZE, _LIVE_JUMP
     global _LIVE_CTX_GRAPH_ANCHOR
     previous_graph_key = _LIVE_GRAPH_KEY
-    sync_node_positions(blueprint)
+    sync_node_positions(blueprint, previous_graph_key)
     _capture_live_sizes()
     _LIVE_NODE_TAGS.clear()
     _LIVE_TAG_TO_NODE_ID.clear()
@@ -1583,6 +1619,7 @@ __all__ = [
     "graph_layout_positions",
     "graph_port_positions",
     "graph_nodes_and_edges",
+    "get_live_graph_key",
     "node_graph_rects",
     "wire_segments",
     "edges_near_point",

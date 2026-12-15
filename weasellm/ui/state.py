@@ -663,16 +663,18 @@ class AppState:
 
     def materialize_active_l3(self) -> str | None:
         """Materialise the L3 module currently on screen (``None`` when not in L3)."""
-        if not self.active_graph.startswith("L3:"):
+        active = str(self.active_graph or "")
+        if not active.startswith("L3:"):
             return None
-        subgraph_id, node_id = self._scope_for_key(self.active_graph[3:])
+        subgraph_id, node_id = self._scope_for_key(active[3:])
         return self.materialize_l3_graph(subgraph_id, node_id)
 
     def active_l3_graph(self) -> SubgraphDef | None:
         """Return the graph the L3 view should render: custom graph or live preview."""
-        if not self.active_graph.startswith("L3:"):
+        active = str(self.active_graph or "")
+        if not active.startswith("L3:"):
             return None
-        key = self.active_graph[3:]
+        key = active[3:]
         stored = self.blueprint.l3_graphs.get(key)
         if stored is not None:
             return stored
@@ -687,10 +689,34 @@ class AppState:
         should use this instead of ``state.blueprint`` for the L3 canvas.
         """
         graph = self.active_l3_graph()
-        if graph is None or self.active_graph[3:] in self.blueprint.l3_graphs:
+        active = str(self.active_graph or "")
+        if graph is None or active[3:] in self.blueprint.l3_graphs:
             return self.blueprint
         view = self.blueprint.model_copy(deep=False)
-        view.l3_graphs = {**self.blueprint.l3_graphs, self.active_graph[3:]: graph}
+        view.l3_graphs = {**self.blueprint.l3_graphs, active[3:]: graph}
+        return view
+
+    def blueprint_for_graph(self, graph_key: str | None) -> ArchBlueprint:
+        """Blueprint that owns ``graph_key``, injecting a derived L3 preview when needed.
+
+        Unlike :meth:`view_blueprint` this is keyed on *the graph that was drawn*, not on
+        the current ``active_graph``.  A breadcrumb jump changes navigation before the old
+        canvas is persisted, so resolving by key keeps that drag sync pointed at the
+        graph whose widgets are still live.  Unknown keys simply return the project
+        blueprint (the caller's lookup is then a no-op).
+        """
+        if not isinstance(graph_key, str) or not graph_key.startswith("L3:"):
+            return self.blueprint
+        key = graph_key[3:]
+        if key in self.blueprint.l3_graphs:
+            return self.blueprint
+        if graph_key == str(self.active_graph or ""):
+            return self.view_blueprint()
+        cached = self.l3_previews.get(key)
+        if cached is None or cached[0] != blueprint_hash(self.blueprint):
+            return self.blueprint
+        view = self.blueprint.model_copy(deep=False)
+        view.l3_graphs = {**self.blueprint.l3_graphs, key: cached[1]}
         return view
 
     def ensure_l3_graph(self, module_id: str) -> SubgraphDef | None:
@@ -780,7 +806,8 @@ class AppState:
 
     def _is_l3_preview_active(self) -> bool:
         """True while the active canvas is a derived (non-persisted) L3 graph."""
-        return self.active_graph.startswith("L3:") and self.active_graph[3:] not in self.blueprint.l3_graphs
+        active = str(self.active_graph or "")
+        return active.startswith("L3:") and active[3:] not in self.blueprint.l3_graphs
 
     @staticmethod
     def _int_param(value: ParamValue, symbolic_value: int) -> int | None:
@@ -1250,10 +1277,11 @@ class AppState:
         self.last_log = f"Switched FFN to {ffn_type}"
 
     def _active_graph_obj(self):
-        if self.active_graph in ("root", "diagram"):
+        active = str(self.active_graph or "")
+        if active in ("root", "diagram", ""):
             return self.blueprint.graph
-        if self.active_graph.startswith("L3:"):
-            key = self.active_graph[3:]
+        if active.startswith("L3:"):
+            key = active[3:]
             stored = self.blueprint.l3_graphs.get(key)
             if stored is not None:
                 return stored
@@ -1270,8 +1298,8 @@ class AppState:
         # broke the inspector's selected-node lookup at L2).  Resolve the module to the
         # subgraph that owns it, and only fall back when the graph really is gone
         # (e.g. the block was deleted while the inspector was showing it).
-        is_l2 = self.active_graph.startswith("L2:")
-        graph_id = self.active_graph[3:] if is_l2 else self.active_graph
+        is_l2 = active.startswith("L2:")
+        graph_id = active[3:] if is_l2 else active
         sg = self.blueprint.subgraphs.get(graph_id)
         if sg is None and is_l2:
             # Prefer the enclosing L1 subgraph from the nav stack, then any subgraph

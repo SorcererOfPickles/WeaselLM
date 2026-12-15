@@ -36,6 +36,7 @@ from weasellm.ui.canvas import (
     get_canvas_origin,
     get_canvas_placement,
     get_canvas_selection_bounds,
+    get_live_graph_key,
     get_selected_node_ids,
     graph_nodes_and_edges,
     handle_canvas_click,
@@ -897,6 +898,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             state.recompute()
             zoom_state["refresh_all"] = True
             return
+        _sync_positions_now()
         state.selected_layer = l_idx
         sg_target = state.subgraph_for_layer(l_idx)
         state.dive_into("L1", sg_target)
@@ -911,16 +913,19 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _dive_into_l1(sg_id: str) -> None:
         if sg_id in state.blueprint.subgraphs:
+            _sync_positions_now()
             state.dive_into("L1", sg_id)
             _enter_graph_view()
             zoom_state["refresh_all"] = True
 
     def _dive_into_module(mod_id: str) -> None:
+        _sync_positions_now()
         state.dive_into("L2", mod_id)
         _enter_graph_view()
         zoom_state["refresh_all"] = True
 
     def _dive_into_l3(mod_id: str) -> None:
+        _sync_positions_now()
         state.dive_into("L3", mod_id)
         _enter_graph_view()
         zoom_state["refresh_all"] = True
@@ -1315,7 +1320,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         the graph coordinates and the nodes snapped back to their old spots.
         """
         try:
-            sync_node_positions(state.blueprint if not state.active_graph.startswith("L3:") else state.view_blueprint())
+            key = get_live_graph_key()
+            if key is None:
+                return
+            sync_node_positions(state.blueprint_for_graph(key), key)
         except Exception:  # noqa: BLE001 - a broken canvas must not break the camera
             pass
 
@@ -1762,7 +1770,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             if level == "L2":
                 node_id = target[3:] if target.startswith("L2:") else target
                 known = {n.id for sg in state.blueprint.subgraphs.values() for n in sg.nodes}
-                if state.active_graph.startswith("L2:") and node_id not in known:
+                if str(state.active_graph or "").startswith("L2:") and node_id not in known:
                     state.nav_stack.pop()
                     continue
             break
@@ -2134,6 +2142,16 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right, callback=lambda: _open_diagram_ctx())
 
     def _render_active_view() -> None:
+        # Persist the drags of the canvas that is being replaced *before* the view is
+        # rebuilt.  Navigation may already name the new target, so resolve the blueprint
+        # by the key the live widgets were drawn from (a derived L3 preview is not in
+        # ``state.blueprint``).  An unknown/None key is a no-op.
+        try:
+            live_key = get_live_graph_key()
+            if live_key is not None:
+                sync_node_positions(state.blueprint_for_graph(live_key), live_key)
+        except Exception:  # noqa: BLE001 - a stale canvas must never break a refresh
+            pass
         _track_preview_edit()
         _heal_stale_navigation()
         top_lvl, top_id = state.nav_stack[-1]
@@ -2153,6 +2171,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         view_size = _canvas_view_size()
         if top_lvl == "L0":
             if state.l0_edit_mode:
+                sync_node_positions(state.blueprint, "root")
                 render_node_canvas(
                     "canvas_container",
                     state.blueprint,
@@ -2179,7 +2198,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 )
             else:
                 dpg.configure_item("canvas_container", width=-1, height=-1)
-                sync_node_positions(state.blueprint)  # keep the last drag before the canvas goes
+                # The overview renders a diagram, not a node graph: no graph key to sync
+                # here (drags were already persisted at the top of this function).
+                sync_node_positions(state.blueprint, None)
                 clear_live_canvas()  # no node editor here: drop the stale editor id
                 render_2d_diagram(
                     "canvas_container",
@@ -2189,6 +2210,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     on_selection_changed=_diagram_selection_changed,
                 )
         elif top_lvl == "L1":
+            sync_node_positions(state.blueprint, top_id)
             render_node_canvas(
                 "canvas_container",
                 state.blueprint,
@@ -2210,7 +2232,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             )
         elif top_lvl == "L2":
             dpg.configure_item("canvas_container", width=-1, height=-1)
-            sync_node_positions(state.blueprint)
+            # L2 is a module drawlist, not a node graph (drags were persisted above).
+            sync_node_positions(state.blueprint, None)
             clear_live_canvas()  # the L2 drawlist replaces the node editor
             render_module_internals(
                 "canvas_container",
@@ -2224,7 +2247,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             # ``view_blueprint`` injects the read-only L3 preview (when the module is
             # still native) into a throw-away copy; the project blueprint is untouched.
             bp_view = state.view_blueprint()
-            sync_node_positions(bp_view)
+            sync_node_positions(bp_view, f"L3:{top_id}")
             # Capture the L3 node rectangles *before* the container is torn down: this
             # branch recreates ``l3_editor_wrap``, so render_node_canvas would otherwise
             # find no live node to measure and Frame Selected would centre an estimate.
@@ -3713,7 +3736,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         top = state.nav_stack[-1]
         if top[0] != "L3":
             return None
-        raw_key = state.active_graph[3:] if state.active_graph.startswith("L3:") else str(top[1])
+        active_graph = str(state.active_graph or "")
+        raw_key = active_graph[3:] if active_graph.startswith("L3:") else str(top[1])
         try:
             if state.l3_state_for_key(raw_key) != "derived":
                 return None
@@ -4176,12 +4200,25 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         _log(state.last_log)
 
     def _dive_up() -> None:
+        _sync_positions_now()
         if state.dive_up():
             _enter_graph_view()
             _refresh_all()
 
-    def _jump_crumb(idx: int) -> None:
-        state.jump_to_crumb(idx)
+    def _jump_crumb(idx) -> None:
+        # A stale breadcrumb (rebuilt while the click was queued) must be ignored rather
+        # than indexing the nav stack with a missing key.
+        try:
+            target = int(idx)
+        except (TypeError, ValueError):
+            return
+        if target < 0 or target >= len(state.nav_stack):
+            return
+        # Persist node drags against the canvas that is still on screen, *then* switch
+        # the target level / active_graph / nav stack, and only then ask the view to
+        # render.  Rendering first made the old canvas sync against the new graph key.
+        _sync_positions_now()
+        state.jump_to_crumb(target)
         _enter_graph_view()
         _refresh_all()
 
@@ -4203,6 +4240,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         zoom_state["dirty"] = True
 
     def _switch_graph(key: str) -> None:
+        _sync_positions_now()
         state.active_graph = key
         _render_active_view()
 
@@ -4215,6 +4253,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         _refresh_all()
 
     def _toggle_l0_edit_mode() -> None:
+        _sync_positions_now()
         state.l0_edit_mode = not state.l0_edit_mode
         state.active_graph = "root" if state.l0_edit_mode else "diagram"
         _enter_graph_view()
