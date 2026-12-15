@@ -13,6 +13,11 @@
 哪些已验证、哪些实验性、哪些不支持、哪些还没验证，请直接看
 [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) —— 那里写得很直白。
 
+> **界面英文翻译尚未完成 / The English UI translation is still in progress.**
+> 把界面语言切到 English 后，部分面板、节点端口标签与工程窗口仍显示中文；
+> 英文截图（`docs/screenshots/en/`）如实反映当前状态。本 README 的英文版 [README.en.md](README.en.md)
+> 是完整翻译；未翻译的界面文案不在此处的承诺范围内。
+
 ---
 
 ## 先看一眼

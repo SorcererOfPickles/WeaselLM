@@ -14,6 +14,11 @@ Status: **Public Alpha RC2** (pre-release; tag `v0.4.1-alpha-rc2`, with further 
 after the tag). What is verified, what is experimental, what is unsupported and what has not
 been tested yet is written plainly in [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
 
+> **The UI's English translation is not finished yet.** After switching the interface to
+> English, some panels, node port labels and the project window still show Chinese; the
+> English screenshots (`docs/screenshots/en/`) show that honestly. This README's English
+> version is a full translation, but the in-app English strings are not claimed to be complete.
+
 ---
 
 ## A quick look
