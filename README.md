@@ -5,7 +5,7 @@
 在画布上把模型做成真实计算图，从模型一路钻到张量算子，实时看参数量 / FLOPs / KV 成本，
 再导出一份**纯 PyTorch** —— 换一台机器、不装 WeaselLM 也能训练。
 
-> 名字取自传说中唯一能克制蛇怪（Basilisk）的黄鼠狼 —— 用来对抗闭源大模型。
+> 名字取自白鼬，因为它很可爱
 
 状态：**Public Alpha RC1**。哪些已验证、哪些实验性、哪些不支持、哪些还没验证，
 请直接看 [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) —— 那里写得很直白。
