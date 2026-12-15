@@ -13,6 +13,9 @@ ui_eval*/
 ui_big*/
 *.png
 !docs/*.png
+# README screenshots: docs/screenshots/{zh,en}/*.png (see docs/screenshots/README.md)
+!docs/screenshots/
+!docs/screenshots/**/*.png
 weasellm_export/
 weasellm_ui_export/
 
