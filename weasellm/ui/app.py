@@ -2995,15 +2995,16 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     target.mkdir(parents=True, exist_ok=True)
                 except OSError as exc:
                     raise RuntimeError(f"无法创建导出目录: {exc}") from exc
-                state.export_dir = target
-                _project_export_current()
+                # Same helper (and therefore the same flat files + log + state) as
+                # the top-right export button and Actions -> Export Code.
+                _export_current_run(verify=False, target=target)
                 return
         try:
             target.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise RuntimeError(f"无法创建导出目录: {exc}") from exc
         state.export_dir = target
-        _run_dry_run(verify=False)
+        _export_current_run(verify=False, target=target)
 
     def _current_project_model():
         """The Project and ModelEntry owning the open ``.loom``, if any."""
@@ -4442,26 +4443,63 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         """File -> Export to...: pick the output folder in the shared browser."""
         _open_browser("export")
 
+    def _export_current_run(verify: bool = False, target=None) -> str | None:
+        """The single implementation behind every default export control.
+
+        * Project context: the top-right export button, Actions -> Export Code and
+          ``导出到…`` accepting the default folder all flat-export the current model
+          into ``<project>/exports/`` (``<stem>.py`` + ``<stem>.json`` + shared
+          ``train.py``).  The Wind Tunnel and the explicit "导出并校验" keep using the
+          hidden ``<project>/.weasellm/export_bundle/`` cache.
+        * Standalone context: keep the old behaviour (the user-selected folder or
+          ``~/weasellm_exports`` bundle target).
+        """
+        project, entry = _current_project_model()
+        if target is None:
+            if project is not None:
+                # Default: flat project export.  Explicit verification always uses
+                # the hidden bundle cache so the Wind Tunnel and Export & Verify
+                # keep their bundle layout.
+                path = project.bundle_dir if verify else project.exports_dir
+            else:
+                path = _export_target()
+        else:
+            path = Path(target)
+        path = Path(path)
+        flat_project = project is not None and state._path_within(path, project.exports_dir)
+        if flat_project:
+            # project.export_model() reads the .loom from disk: persist the current
+            # editor blueprint first (same as the old project export-to path).
+            saved = _save_editor_to_project_model(project)
+            if saved is not None:
+                entry = saved
+        state.export_verify = bool(verify)
+        try:
+            log_text = state.export_code_subprocess(path, verify=bool(verify))
+        except Exception as exc:  # noqa: BLE001 - report, never crash the UI
+            state.last_dry_run_ok = False
+            state.last_export_ok = False
+            log_text = f"导出失败: {exc}"
+        else:
+            if flat_project and entry is not None:
+                project_ui["selected_id"] = entry.model_id
+                _project_refresh_panel(entry.model_id)
+        state.last_log = log_text
+        dpg.set_value("log_text", state.last_log)
+        return log_text
+
     def _run_dry_run(verify: bool | None = None) -> None:
         """Export the code; run ``--dry-run`` only when explicitly requested.
 
         The old default spawned ``python full_model/model.py --dry-run`` (torch import +
-        a 200 M-parameter build) and the button appeared stuck.  The default now writes
-        the bundle and returns immediately; verification lives behind the Actions ->
-        "导出并校验" menu item (the folder browser itself never verifies).
+        a 200 M-parameter build) and the button appeared stuck.  The default now shares
+        :func:`_export_current_run` with every other default export control and returns
+        immediately; verification lives behind the Actions -> "导出并校验" menu item
+        (the folder browser itself never verifies).
         """
-        target = _export_target()
         if verify is None:
             verify = bool(getattr(state, "export_verify", False))
-        state.export_verify = bool(verify)
-        try:
-            log_text = state.export_code_subprocess(target, verify=bool(verify))
-        except ValueError as exc:
-            state.last_dry_run_ok = False
-            state.last_export_ok = False
-            log_text = f"导出失败: {exc}"
-        state.last_log = log_text
-        dpg.set_value("log_text", state.last_log)
+        _export_current_run(verify=bool(verify))
 
     def _stop_wind_tunnel() -> None:
         """Stop the running Wind Tunnel and record the run as CANCELLED."""

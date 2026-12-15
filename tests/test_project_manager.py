@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,7 @@ from weasellm.presets.llama import build_llama_preset
 from weasellm.project import Project
 from weasellm.ui import app as app_module
 from weasellm.ui import browser_state, file_browser
+from weasellm.ui.i18n import t
 from weasellm.ui.state import AppState
 
 
@@ -939,7 +941,7 @@ def test_project_export_migrates_legacy_index_export_paths(tmp_path: Path) -> No
 
 
 def test_project_gui_export_dialog_stays_flat_and_bundle_lives_in_cache(
-    dpg, tmp_path: Path
+    dpg, tmp_path: Path, monkeypatch
 ) -> None:
     project = Project.create(tmp_path / "proj")
     loom = project.models_dir / "linear.loom"
@@ -969,12 +971,30 @@ def test_project_gui_export_dialog_stays_flat_and_bundle_lives_in_cache(
     ]
     assert listing.entries == []  # no legacy bundle directories to show
 
-    # Wind Tunnel / Export & Verify use the hidden project cache, not exports/.
+    # The Wind Tunnel target is still the hidden project cache, never exports/.
     assert tags["export_target"]() == project.bundle_dir
     assert project.exports_dir not in project.bundle_dir.parents
+    # Actions -> Export Code is now the same flat project export as the top-right
+    # button and 导出到…; it must no longer write the old bundle cache.
     tags["export_code"](False)
+    assert sorted(p.name for p in exports.iterdir()) == ["linear.json", "linear.py", "train.py"]
+    assert not (project.bundle_dir / "full_model").exists()
+    # Actions -> 导出并校验 keeps using the hidden bundle cache and verifies it.
+    class _VerifyProc:
+        def __init__(self, cmd, **_kwargs):
+            self.returncode = 0
+
+        def communicate(self, timeout=None):
+            return ("DRY-RUN OK: verified\n", None)
+
+        def kill(self):  # pragma: no cover - only on timeout
+            self.returncode = -9
+
+    monkeypatch.setattr("weasellm.ui.state.subprocess.Popen", _VerifyProc)
+    tags["export_code"](True)
     assert (project.bundle_dir / "full_model" / "model.py").is_file()
     assert (project.bundle_dir / "wind_tunnel" / "bench.py").is_file()
+    assert state.last_dry_run_ok is True
     assert sorted(p.name for p in exports.iterdir()) == ["linear.json", "linear.py", "train.py"]
     assert not (exports / "full_model").exists()
 
@@ -982,3 +1002,121 @@ def test_project_gui_export_dialog_stays_flat_and_bundle_lives_in_cache(
     state.export_code_subprocess(exports)
     assert sorted(p.name for p in exports.iterdir()) == ["linear.json", "linear.py", "train.py"]
     assert not (exports / "full_model").exists()
+
+
+# ---------------------------------------------------------------------------
+# Top-right export == Export Code menu == 导出到… accepting the default folder
+# ---------------------------------------------------------------------------
+def _menu_item(dpg, label: str) -> str | int:
+    for child in dpg.get_item_children("menu_actions", 1) or []:
+        if str(dpg.get_item_configuration(child).get("label")) == label:
+            return child
+    raise AssertionError(f"menu item {label!r} not found")
+
+
+def test_project_export_entry_points_share_flat_layout_log_and_state(
+    dpg, tmp_path: Path
+) -> None:
+    """Top-right button, Actions -> Export Code and 导出到… (default folder) agree."""
+    project = Project.create(tmp_path / "proj")
+    loom = project.models_dir / "linear.loom"
+    loom.write_text(_loom_text(), encoding="utf-8")
+    state = AppState()
+    state.load_loom(loom)
+    tags = app_module.build_ui(state)
+
+    results: dict[str, tuple[tuple[str, ...], str]] = {}
+    for entry in ("top_right", "menu_export_code", "export_to"):
+        # Clear previous flat output so every entry point must produce the whole set.
+        for path in project.exports_dir.iterdir():
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+
+        if entry == "top_right":
+            callback = dpg.get_item_configuration("btn_dry_run")["callback"]
+            dpg.run_callbacks([(callback, "btn_dry_run", None, None)])
+        elif entry == "menu_export_code":
+            item = _menu_item(dpg, t("action.export_code"))
+            callback = dpg.get_item_configuration(item)["callback"]
+            dpg.run_callbacks([(callback, item, None, None)])
+        else:
+            tags["export_to"]()
+            dialog = tags["file_browser"]()
+            assert dialog.current_dir == project.exports_dir
+            dialog.accept()
+
+        names = sorted(p.name for p in project.exports_dir.iterdir())
+        assert names == ["linear.json", "linear.py", "train.py"], (entry, names)
+        assert not any(p.is_dir() for p in project.exports_dir.iterdir()), entry
+        assert not (project.bundle_dir / "full_model").exists(), entry
+        assert state.last_export_ok is True, entry
+        assert state.export_dir == project.exports_dir, entry
+        log = state.last_log
+        assert log.splitlines()[0] == f"已导出到 {project.exports_dir}", (entry, log)
+        assert log.splitlines()[1].startswith("导出完成 ("), (entry, log)
+        assert str(dpg.get_value("log_text")) == log, entry
+        # Timing is the only legitimate difference between runs.
+        normalized = re.sub(r"\(\d+\.\d+ s\)", "(T s)", log)
+        results[entry] = (tuple(names), normalized)
+
+    assert results["top_right"] == results["menu_export_code"] == results["export_to"], results
+
+
+def test_standalone_top_right_export_still_uses_the_bundle_target(
+    dpg, tmp_path: Path
+) -> None:
+    """A standalone .loom keeps the old bundle export target (no flat project export)."""
+    standalone = tmp_path / "solo" / "solo.loom"
+    standalone.parent.mkdir()
+    standalone.write_text(_loom_text(), encoding="utf-8")
+    state = AppState()
+    state.load_loom(standalone)
+    assert state.project_root is None
+    app_module.build_ui(state)
+
+    target = tmp_path / "chosen_bundle"
+    state.export_dir = target
+    callback = dpg.get_item_configuration("btn_dry_run")["callback"]
+    dpg.run_callbacks([(callback, "btn_dry_run", None, None)])
+
+    assert (target / "full_model" / "model.py").is_file()
+    assert (target / "wind_tunnel" / "bench.py").is_file()
+    assert not (target / "solo.py").exists()
+    assert not (target / "train.py").exists()
+    assert state.export_dir == target
+    assert state.last_export_ok is True
+    assert "已导出到" in state.last_log
+
+
+def test_project_wind_tunnel_keeps_routing_to_the_hidden_bundle(
+    dpg, tmp_path: Path, monkeypatch
+) -> None:
+    """The Wind Tunnel button still targets <project>/.weasellm/export_bundle."""
+    project = Project.create(tmp_path / "proj")
+    loom = project.models_dir / "linear.loom"
+    loom.write_text(_loom_text(), encoding="utf-8")
+    state = AppState()
+    state.load_loom(loom)
+    tags = app_module.build_ui(state)
+
+    assert tags["export_target"]() == project.bundle_dir
+    assert project.exports_dir not in project.bundle_dir.parents
+
+    started: list[Path] = []
+
+    def fake_start(out_dir):
+        started.append(Path(out_dir))
+
+    class _Backend:
+        wind_tunnel_available = True
+        error = ""
+
+    monkeypatch.setattr(state, "start_wind_tunnel_subprocess", fake_start)
+    monkeypatch.setattr(app_module, "detect_compute_backend", lambda: _Backend())
+    callback = dpg.get_item_configuration("btn_wind_tunnel")["callback"]
+    dpg.run_callbacks([(callback, "btn_wind_tunnel", None, None)])
+
+    assert started == [project.bundle_dir]
+    assert started[0] != project.exports_dir

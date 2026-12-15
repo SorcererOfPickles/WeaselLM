@@ -1743,6 +1743,7 @@ class AppState:
         if project is not None and self._path_within(Path(out_dir), project.exports_dir):
             project.export_model(entry.model_id)
             export_s = time.perf_counter() - start
+            self.export_dir = project.exports_dir
             self.last_export_ok = True
             self.last_dry_run_ok = False
             lines = [f"已导出到 {project.exports_dir}", f"导出完成 ({export_s:.1f} s)"]
