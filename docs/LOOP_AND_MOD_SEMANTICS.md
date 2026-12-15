@@ -5,7 +5,8 @@ This document is the normative reference for three quantities that used to be im
 
 1. Mixture-of-Depths (MoD) routing semantics and causality;
 2. Mixture-of-Experts (MoE) gate semantics for `top_k = 1` vs `top_k > 1`;
-3. loop depth: physical vs execution depth, unique parameters, execution FLOPs.
+3. loop depth: physical depth (物理深度) vs execution passes (执行遍数), unique
+   parameter count (唯一参数量), execution FLOPs (执行 FLOPs).
 
 It also records the per-layer MoD capacity caveat and the runtime-version check.
 
@@ -85,20 +86,32 @@ backward pass).
 ## 3. Loop depth semantics
 
 A fully-tied loop (`Repeat.share_weights = True`) owns **one physical block set** and
-executes it `times` (or the runtime `num_loops`) times. Four quantities are kept
-distinct and are reported in the ledger, the exported `config.json`, the Wind Tunnel
-fidelity report and the docs:
+executes it `times` (or the runtime `num_loops`) **execution passes (执行遍数)**. Four
+quantities are kept distinct and are reported in the ledger, the exported `config.json`,
+the Wind Tunnel fidelity report and the docs:
 
 | Quantity | Definition | Where |
 |---|---|---|
-| **physical depth** | distinct residual stages the graph owns (`Repeat` counted once, `times` ignored for tied loops) | `CompiledDAG.total_residual_layers`, `ledger.physical_depth`, `config.json.depth.physical_residual_layers`, fidelity row `physical_depth` |
-| **execution depth** | residual stages actually executed per forward (`times × inner_layers`, loops expanded) | `CompiledDAG.execution_residual_layers`, `ledger.execution_depth`, `config.json.depth.execution_residual_layers`, fidelity row `depth` |
-| **unique parameter count** | every parameter tensor once; loops and ties never multiply it | `ledger.total_params`, `config.json.depth.unique_params` |
-| **execution FLOPs** | per token; the ledger's loop multiplier is the execution depth, so the block term scales exactly with it | `ledger.flops_per_token`, `config.json.depth.flops_per_token` |
+| **物理深度 physical depth** | distinct residual stages the graph owns (`Repeat` counted once, `times` ignored for tied loops) | `CompiledDAG.total_residual_layers`, `ledger.physical_depth`, `config.json.depth.physical_residual_layers`, fidelity row `physical_depth` |
+| **执行遍数 execution passes** (= execution depth) | residual stages actually executed per forward (`times × inner_layers` for a tied loop, loops expanded; `times` for a non-shared expansion) | `CompiledDAG.execution_residual_layers`, `ledger.execution_depth`, `config.json.depth.execution_residual_layers`, fidelity row `depth` |
+| **唯一参数量 unique parameter count** | every parameter tensor once; loops and ties never multiply it | `ledger.total_params`, `config.json.depth.unique_params` |
+| **执行 FLOPs execution FLOPs** | per token; the ledger's loop multiplier is the execution depth, so the block term scales exactly with it | `ledger.flops_per_token`, `config.json.depth.flops_per_token` |
+
+The Inspector exposes these same quantities without renaming any stored parameter:
+
+| Stored key | Visible label | Meaning |
+|---|---|---|
+| `Repeat.times` | 执行遍数 / Execution passes | how many times the block runs in sequence (not the physical layer count) |
+| `Repeat.inner_layers` | 每遍层数 / Layers per pass | distinct blocks per pass; only effective when `share_weights = True` |
+| `Repeat.share_weights` | 权重共享 / Share weights | `True` keeps one weight set for all passes; `False` expands `times` independent layers |
+| `Repeat.loop_norm`, `dynamic_t`, `bptt_steps`, `t_mean`, `t_min`, `t_max` | 循环归一化 / 动态遍数 / 截断反传遍数 / … | loop-normalisation, dynamic pass count and truncated-BPTT knobs |
+
+These labels are display-only: `.loom` files, exported code, `config.json` and the
+runtime `num_loops` argument keep the raw keys `times`, `inner_layers`, ….
 
 Measured for the small tied-loop probe (d_model 64, vocab 256, llama block):
 
-| `times` | physical depth | execution depth | unique params | execution FLOPs/token |
+| `times` (执行遍数) | 物理深度 physical depth | 执行遍数 execution passes | 唯一参数量 unique params | 执行 FLOPs/token |
 |---|---|---|---|---|
 | 1 | 1 | 1 | 61,696 | 1,237,504 |
 | 3 | 1 | 3 | 61,696 | 3,515,648 |
@@ -110,21 +123,47 @@ that reason (it is not 8 because the fixed term is not looped). The exported
 `config.json` for a `times=4` loop states `physical 1 / execution 4 / unique params
 61,696 / FLOPs 4,654,720`.
 
-### 3.1 `num_loops` validation
+### 3.0 Config field semantics (design-time vs physical)
 
-`WeaselLMModel.forward(..., num_loops=None)` overrides the blueprint's `times` for
-tied loops. It is validated once, before any block runs:
+The exported `config.json` states two different notions of depth explicitly:
+
+* **top-level `n_layers`** (and top-level `n_heads` / `n_kv_heads`) is the
+  **design-time** `global_config` value (the `$n_layers` variable). It is kept for
+  backward compatibility and describes what the blueprint *asked for*.
+* **`semantics.n_layers`** is the **physical residual depth** the generated model
+  actually exposes as `model.SEMANTICS["n_layers"]` (distinct block sets; a fully-tied
+  loop is `1`). `semantics.design_n_layers` records the design-time value, and the
+  `semantics` block also carries the actual `n_heads` / `n_kv_heads` (plus their
+  design-time counterparts). The `semantics` block is the authoritative model semantics.
+* **`depth`** records all four quantities above: `physical_residual_layers`,
+  `execution_residual_layers`, `unique_params`, `flops_per_token`.
+
+For a looped model the top-level design `n_layers` and the physical
+`semantics.n_layers` legitimately differ (e.g. design `8`, physical `1`, execution
+`8`). The exported trainer (`exports/train.py`) checks compatibility against the
+authoritative `semantics` block / `model.SEMANTICS` (including physical depth and the
+`depth.physical_residual_layers` consistency check), and compares the top-level
+design fields against the model's `design_n_layers` / `design_n_heads` /
+`design_n_kv_heads`; it never compares design-time `n_layers` with physical depth.
+A config whose `vocab_size`, `d_model`, head counts, physical depth (`n_layers` or
+`depth.physical_residual_layers`), or roles differ from the model is still refused.
+
+### 3.1 `num_loops` validation (执行遍数 override)
+
+`WeaselLMModel.forward(..., num_loops=None)` overrides the blueprint's `times` (执行遍数)
+for tied loops. It is validated once, before any block runs:
 
 * `None` → use the blueprint's `times`;
 * must be an integer in `[1, 1024]` (`MAX_NUM_LOOPS` / `MAX_LOOP_DEPTH`);
 * `0`, negative values, booleans, non-integers (including `"3"` and `2.5`) and values
   above 1024 raise `ValueError` naming the contract. `1024` is the documented upper
-  bound: one execution is a full sequential pass over the block set, so a larger number
-  is a typo, not a model.
+  bound: one execution is a full sequential pass (一遍) over the block set, so a larger
+  number is a typo, not a model.
 
 The blueprint-side `Repeat.times` / `inner_layers` follow the same contract
 (`registry/nodes.py::_repeat_validate_config`), reported as a lint error instead of an
-exception.
+exception. `inner_layers` (每遍层数) only takes effect when `share_weights=True`; a
+non-shared `Repeat` expands `times` independent layers and ignores `inner_layers`.
 
 ### 3.2 Residual initialisation (finding)
 
@@ -133,7 +172,7 @@ The generated `_init_weights` scales residual-output projections (`o_proj`, and 
 change `depth` was the **physical** depth; for a tied loop that is 1 regardless of how
 many times the projection is applied, so the residual stream grew `sqrt(times)` too fast
 as the loop unrolled. This was wrong: the relevant depth is the number of times the
-residual projection is applied per forward, i.e. the **execution depth**. The emitted
+residual projection is applied per forward, i.e. the **execution depth / 执行遍数**. The emitted
 constant now uses `execution_residual_layers` (e.g. `sqrt(2 * 8)` for a loop of 8) and
 `tests/test_loop_depth_semantics.py` proves both the emitted constant and the empirical
 parameter std ratio (1/sqrt(8)).

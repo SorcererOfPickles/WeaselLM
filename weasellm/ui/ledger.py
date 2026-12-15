@@ -18,6 +18,41 @@ def _measured_activation_rate(state: AppState) -> float | None:
     return getattr(state, "mod_actual_rate", None)
 
 
+def _has_weight_shared_loop(blueprint: object) -> bool:
+    """True when any graph owns a fully-tied ``Repeat`` (a loop model)."""
+    graphs = [getattr(blueprint, "graph", None)]
+    graphs.extend(getattr(blueprint, "subgraphs", {}).values())
+    return any(
+        getattr(node, "type", None) == "Repeat"
+        and bool(getattr(node, "params", {}).get("share_weights", False))
+        for graph in graphs
+        if graph is not None
+        for node in getattr(graph, "nodes", [])
+    )
+
+
+def depth_summary_line(ledger: object, *, looped: bool) -> str:
+    """One-line depth semantics, pure and testable.
+
+    Loop models spell the execution depth out as **passes** (the Repeat's execution
+    count, ``times`` / runtime ``num_loops``) so it cannot be read as the physical
+    layer count.  Non-loop models keep the historical ``stage(s)`` wording.
+    """
+    physical = int(getattr(ledger, "physical_depth", 0))
+    execution = int(getattr(ledger, "execution_depth", 0))
+    if looped:
+        unit = "pass" if execution == 1 else "passes"
+        execution_txt = f"{execution} {unit}"
+    else:
+        execution_txt = f"{execution} stage(s)"
+    total_params = int(getattr(ledger, "total_params", 0))
+    flops = int(getattr(ledger, "flops_per_token", 0))
+    return (
+        f"DEPTH physical={physical} block(s) | execution={execution_txt} | "
+        f"unique params={total_params:,} | execution FLOPs/token={flops:,}"
+    )
+
+
 def static_coverage_lines(ledger: object) -> list[str]:
     """Human-readable list of non-exact static measurements (pure, testable).
 
@@ -225,6 +260,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
     lf = state.inf_full.ledger
     lp = state.inf_proxy.ledger
     b = state.baseline
+    looped_model = _has_weight_shared_loop(state.blueprint)
 
     # Capacity (target) is a schedule knob; only a wind-tunnel run measures the real rate.
     mod_cap: float | None = None
@@ -307,7 +343,15 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
         if is_moe:
             dpg.add_text("• MoE enabled: large total capacity, only top-k experts run per token.", parent=parent_tag, wrap=330, color=(180, 235, 180))
         if is_looped:
-            dpg.add_text("• Weight-shared loop: near one block of parameters.", parent=parent_tag, wrap=330, color=(180, 235, 180))
+            dpg.add_text(
+                f"• Weight-shared loop: one block of unique parameters executed "
+                f"{lf.execution_depth} pass(es) per forward (execution passes / 执行遍数 = "
+                "Repeat.times, runtime num_loops overrides the pass count); physical depth "
+                f"stays {lf.physical_depth}.",
+                parent=parent_tag,
+                wrap=330,
+                color=(180, 235, 180),
+            )
         if is_sw:
             dpg.add_text("• Sliding window: big long-context savings, keep at least one global layer.", parent=parent_tag, wrap=330, color=(255, 220, 130))
         if not (is_moe or is_looped or is_sw):
@@ -354,7 +398,14 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
         if is_moe:
             dpg.add_text("• 已启用多专家分工：总参数大但每次只激活部分专家，推理更快。", parent=parent_tag, wrap=330, color=(180, 235, 180))
         if is_looped:
-            dpg.add_text("• 已启用权重共享循环：参数量极省，适合探索深度推理。", parent=parent_tag, wrap=330, color=(180, 235, 180))
+            dpg.add_text(
+                f"• 已启用权重共享循环：唯一参数量只有一套，每次前向执行 {lf.execution_depth} 遍"
+                f"（执行遍数 = Repeat.times，运行时可用 num_loops 覆盖）；"
+                f"物理深度保持 {lf.physical_depth}。",
+                parent=parent_tag,
+                wrap=330,
+                color=(180, 235, 180),
+            )
         if is_sw:
             dpg.add_text("• 已启用局部滑窗：大幅节省长文显存，建议保留至少一层全局注意力。", parent=parent_tag, wrap=330, color=(255, 220, 130))
         if not (is_moe or is_looped or is_sw):
@@ -377,8 +428,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
     # Depth semantics, stated once for every model: physical blocks vs executed stages,
     # the deduplicated parameter count, and the FLOPs that scale with execution depth.
     dpg.add_text(
-        f"DEPTH physical={lf.physical_depth} block(s) | execution={lf.execution_depth} stage(s) | "
-        f"unique params={lf.total_params:,} | execution FLOPs/token={lf.flops_per_token:,}",
+        depth_summary_line(lf, looped=looped_model),
         parent=parent_tag,
         wrap=380,
         color=get_tokens()["text_secondary"],

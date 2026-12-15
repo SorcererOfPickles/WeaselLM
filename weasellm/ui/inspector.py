@@ -26,7 +26,7 @@ from weasellm.registry.capabilities import (
 )
 from weasellm.registry.nodes import NODE_REGISTRY
 from weasellm.ui.canvas import get_selected_node_ids
-from weasellm.ui.i18n import is_en, t
+from weasellm.ui.i18n import LOOP_PARAMETERS, is_en, t
 from weasellm.ui.state import AppState
 from weasellm.ui.theme import draw_inverted_header, get_active_theme, get_tokens
 
@@ -142,6 +142,25 @@ def _option_notes(node_type: str, parameter: str) -> tuple[list[str], str]:
     else:
         summary = ""
     return tooltip, summary
+
+
+def param_display_label(node_type: str, parameter: str) -> str:
+    """Visible Inspector label for ``parameter``; the stored key is never changed.
+
+    Loop-related parameters (``Repeat.times``, ``inner_layers``, ...) get a bilingual
+    execution-oriented label so they cannot be mistaken for a physical layer count.
+    Every other parameter keeps its raw key label.
+    """
+    if parameter in LOOP_PARAMETERS.get(node_type, ()):
+        return t(f"param.{node_type}.{parameter}.label")
+    return parameter
+
+
+def param_display_hint(node_type: str, parameter: str) -> str:
+    """Bilingual explanation for a loop-related Inspector parameter (or ``""``)."""
+    if parameter in LOOP_PARAMETERS.get(node_type, ()):
+        return t(f"param.{node_type}.{parameter}.hint")
+    return ""
 
 
 def _find_selected_node(state: AppState):
@@ -361,12 +380,15 @@ def render_inspector_panel(
         for k, v in editor_params:
             if isinstance(v, (list, dict)) or k in ("init_code", "forward_code", "label"):
                 continue
+            # Display-only label: the stored key stays ``k`` (``times`` etc.) and every
+            # callback writes that same key.  Handles the `$n_layers` string form too.
+            display_label = param_display_label(sel_node.type, k)
             if is_ineffective_parameter(sel_node.type, k):
                 # Read-only on purpose: accepted silently for older projects but never
                 # read by codegen.  Keep the value visible without an explanatory note
                 # (the note was pure warning noise for every legacy field).
                 param_widgets[k] = dpg.add_input_text(
-                    label=k,
+                    label=display_label,
                     default_value=str(v),
                     readonly=True,
                     user_data=k,
@@ -377,7 +399,7 @@ def render_inspector_panel(
                 # B6: proper int widget (with clamping) instead of free text.
                 max_heads = _head_count("n_heads") if k == "n_kv_heads" else max(1, int(gc.d_model))
                 param_widgets[k] = dpg.add_input_int(
-                    label=k,
+                    label=display_label,
                     default_value=_head_count(k),
                     step=1,
                     min_value=1,
@@ -397,7 +419,7 @@ def render_inspector_panel(
                 if current and current not in options:
                     options = [current, *options]
                 param_widgets[k] = dpg.add_combo(
-                    label=k,
+                    label=display_label,
                     items=options or [""],
                     default_value=current or (options[0] if options else ""),
                     user_data=k,
@@ -406,11 +428,11 @@ def render_inspector_panel(
                 )
                 continue
             if isinstance(v, bool):
-                param_widgets[k] = dpg.add_checkbox(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, bool(a)))
+                param_widgets[k] = dpg.add_checkbox(label=display_label, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, bool(a)))
             elif isinstance(v, int):
-                param_widgets[k] = dpg.add_input_int(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, int(a)))
+                param_widgets[k] = dpg.add_input_int(label=display_label, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, int(a)))
             elif isinstance(v, float):
-                param_widgets[k] = dpg.add_input_float(label=k, default_value=v, step=0.1, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, round(float(a), 4)))
+                param_widgets[k] = dpg.add_input_float(label=display_label, default_value=v, step=0.1, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, round(float(a), 4)))
             elif isinstance(v, str) and has_gui_enum(sel_node.type, k):
                 # Enum-like argument: the capability registry decides the options, so an
                 # unimplemented value can no longer be selected and silently degraded.
@@ -430,7 +452,7 @@ def render_inspector_panel(
                     (label for label, value in mapping.items() if value == current), current
                 )
                 combo = dpg.add_combo(
-                    label=k,
+                    label=display_label,
                     items=labels,
                     default_value=default_label,
                     user_data=k,
@@ -459,7 +481,7 @@ def render_inspector_panel(
                 # know: removed or renamed by a newer release.  Read-only, because an
                 # editor would store a value codegen never reads.
                 param_widgets[k] = dpg.add_input_text(
-                    label=k,
+                    label=display_label,
                     default_value=str(v),
                     readonly=True,
                     user_data=k,
@@ -472,7 +494,23 @@ def render_inspector_panel(
                     color=(210, 150, 120),
                 )
             elif isinstance(v, str):
-                param_widgets[k] = dpg.add_input_text(label=k, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, str(a)))
+                param_widgets[k] = dpg.add_input_text(label=display_label, default_value=v, user_data=k, parent=parent_tag, callback=lambda s, a, key: _set_node_param(key, str(a)))
+
+            # Loop-related parameters get a visible bilingual explanation (and the same
+            # text as a tooltip).  Display-only: the stored key is still ``k``.
+            hint = param_display_hint(sel_node.type, k)
+            if hint:
+                widget = param_widgets.get(k)
+                if widget is not None:
+                    with contextlib.suppress(Exception):
+                        with dpg.tooltip(widget):
+                            dpg.add_text(hint, wrap=460)
+                dpg.add_text(
+                    hint,
+                    parent=parent_tag,
+                    wrap=340,
+                    color=(150, 190, 230),
+                )
 
         if (
             sel_node.type in ("Attention", "SDPA_Core")

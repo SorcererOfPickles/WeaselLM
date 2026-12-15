@@ -73,7 +73,7 @@ weasellm/
 
 ## 3. Unified Schema (`schema_version: "0.4.0"`)
 
-> 统一使用 `0.4.0` 版本号；消除 `GlobalConfig.n_layers` 与 `Repeat.times` 的双源冲突——`GlobalConfig.vars`（或显式超参）仅提供 `$var` 默认值，**图的拓扑与 `Repeat.times` 是层数的唯一权威数据源（SSOT）**。
+> 统一使用 `0.4.0` 版本号；消除 `GlobalConfig.n_layers` 与 `Repeat.times` 的双源冲突——`GlobalConfig.vars`（或显式超参）仅提供 `$var` 默认值，**图的拓扑与 `Repeat.times`（执行遍数，不是物理层数）是层数的唯一权威数据源（SSOT）**。
 
 ```python
 from typing import Literal, Union
@@ -119,7 +119,7 @@ class GlobalConfig(BaseModel):
     d_model: int = 1024
     n_heads: int = 16
     n_kv_heads: int = 4
-    n_layers: int = 16                # 仅作为 "$n_layers" 变量池默认值，权威层数由图内 Repeat 统计
+    n_layers: int = 16                # 仅作为 "$n_layers" 变量池默认值（Repeat.times 的执行遍数），权威深度由图内 Repeat 统计
     max_seq_len: int = 4096
     aux_loss_coef: float = 0.01
     proxy_scale: ProxyScaleConfig = Field(default_factory=ProxyScaleConfig)
@@ -192,7 +192,7 @@ class LintDiagnostic(BaseModel):
 ## 5. Compiler Pipeline Hardening (`weasellm/compiler/`)
 
 1. **Variable Resolution (`resolve.py`)**: 解析 `$var` 引用，生成 `FullConfig` 与 `ProxyConfig`（`ProxyConfig` 显式替换 `vocab_size` 为 `proxy_scale.vocab_size`，并对 `scalable=True` 的 `Repeat` 缩比）。
-2. **DAG & Depth Analysis (`dag.py`)**: 环检测 + Kahn 拓扑排序；递归遍历 `Repeat` 计算真实残差展开深度 `total_layers`（唯一权威源）。
+2. **DAG & Depth Analysis (`dag.py`)**: 环检测 + Kahn 拓扑排序；递归遍历 `Repeat` 计算 **物理深度** `total_residual_layers` 与 **执行遍数**（execution depth）`execution_residual_layers`（唯一权威源）。
 3. **Symbolic Shape, FLOPs & Split Ledger (`shape_infer.py`)**:
    - 多轴 `DimExpr`（`gcd` 约分 + 独立序列轴识别）沿拓扑序推导张量维度；
    - **账本拆分**：严格拆分为 `Total Params`、`Body Params`、`Active Body Params`、`Embed+Head Params`、`FLOPs/token`、权重显存（FP16/Q4）及 32K/128K KV Cache。
@@ -200,7 +200,7 @@ class LintDiagnostic(BaseModel):
    - **参数化 Subgraph 类：** 每个 `SubgraphDef` 编译为按调用点传入 `dim_in` / `dim_out` 等实例化参数的 `nn.Module` 类（若同一子图被多个不同尺度调用点复用，各自独立实例化互不干扰）。
    - **纯函数式 `aux_loss` 汇集：** 所有模块按局部返回值累加 `aux_loss`（`out, layer_aux = block(...)` -> `total_aux = total_aux + layer_aux`），完美兼容 `torch.compile`、梯度累积与 `checkpoint`。
    - **显式 `orig_len` 携带：** 编译器在存在 `Chunk -> ... -> Unchunk` 的作用域内自动维护 `chunk_lengths: dict[str, int]`（在 `Subgraph` 或顶层 `forward` 间作为显式参数/返回值透传），确保 `Unchunk` 精确截断恢复动态长度。
-   - **统一 `forward` 与 `_init_weights`：** `forward(self, input_ids, labels=None)` 推理返回 `logits`，训练返回 `(logits, total_loss, metrics)`；残差投影缩放使用 `dag.py` 统计的真实 `total_layers`。
+   - **统一 `forward` 与 `_init_weights`：** `forward(self, input_ids, labels=None)` 推理返回 `logits`，训练返回 `(logits, total_loss, metrics)`；残差投影缩放使用 `dag.py` 统计的 **执行遍数**（execution depth），不是物理深度。
 
 ---
 
@@ -260,14 +260,28 @@ the four rules below are normative and are enforced by tests.
    Regression: `tests/test_moe_router_gradient.py`.
 3. **Loop depth.** Four quantities are distinct and reported by the ledger, the exported
    `config.json` (`depth` block), the Wind Tunnel fidelity report and the docs:
-   **physical depth** (distinct block sets; a fully-tied loop is 1), **execution depth**
-   (`times × inner_layers`), **unique parameter count** (loops/ties never multiply it)
-   and **execution FLOPs** (scales with execution depth). `num_loops` must be an integer
+   **物理深度 physical depth** (distinct block sets; a fully-tied loop is 1),
+   **执行遍数 execution passes** (= execution depth; `times × inner_layers` for a tied
+   loop, `times` for a non-shared expansion), **唯一参数量 unique parameter count**
+   (loops/ties never multiply it) and **执行 FLOPs execution FLOPs** (scales with
+   execution depth). `num_loops` (runtime 执行遍数 override) must be an integer
    in `[1, 1024]`; `0`, negatives, booleans and non-integers raise `ValueError` in the
-   generated model, and `Repeat.times`/`inner_layers` are lint errors. Residual-output
+   generated model, and `Repeat.times`/`inner_layers` are lint errors. The Inspector
+   labels `Repeat.times` as **执行遍数 / Execution passes** and `Repeat.inner_layers` as
+   **每遍层数 / Layers per pass**; the labels are display-only and the stored keys
+   (`times`, `inner_layers`, …) never change. `inner_layers` only takes effect when
+   `share_weights=True`. Residual-output
    projections are initialised by `0.02 / sqrt(2 × execution_depth)` (previously the
    physical depth, which was wrong for loops). Regression:
-   `tests/test_loop_depth_semantics.py`.
+   `tests/test_loop_depth_semantics.py`, `tests/test_loop_parameter_labels.py`.
+   Config field semantics: top-level `n_layers` stays **design-time**
+   (`global_config.n_layers`, the `$n_layers` variable); `config.semantics` mirrors
+   `model.SEMANTICS` and carries the **physical** `n_layers` (plus `design_n_layers`,
+   actual/design `n_heads`/`n_kv_heads`), and `config.depth` carries all four
+   quantities. The shared trainer checks the authoritative `semantics` block and the
+   `depth.physical_residual_layers` consistency, never design `n_layers` against
+   physical depth; a wrong vocab/d_model/head count/physical depth is still refused.
+   Regression: `tests/test_export_config_semantics.py`.
 4. **MoD capacity is a target, not compute.** `capacity` is a schedule knob; with
    `causal_threshold` the measured per-layer activation rate varies (3.125 %–98.4375 %,
    mean 49.02 % at a 50 % target). The ledger marks MoD FLOPs as estimated at the

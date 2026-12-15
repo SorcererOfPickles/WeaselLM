@@ -95,6 +95,108 @@ _TABLE: dict[str, tuple[str, str]] = {
     "arch.looped": ("循环共享架构", "Looped (shared weights)"),
     "arch.yoco": ("YOCO 跨层 KV 共享架构", "YOCO (shared KV)"),
     "arch.title": ("{name}  |  共 {n} 层（点击任意层可钻入查看）", "{name}  |  {n} layers (click a layer to dive in)"),
+    # loop parameter labels / hints (display-only: stored keys stay times/inner_layers/...).
+    # Both languages are always present so the distinction is visible in either UI mode.
+    "param.Repeat.times.label": ("执行遍数 / Execution passes", "Execution passes / 执行遍数"),
+    "param.Repeat.times.hint": (
+        "同一套权重（或每遍一层）顺序执行多少次；不等于物理层数。"
+        "值写 $n_layers 时跟随全局 n_layers，运行时 num_loops 可覆盖执行遍数。 / "
+        "How many times the same weights (or one layer per pass) execute in sequence; "
+        "this is NOT the physical layer count. $n_layers follows the global n_layers and "
+        "the runtime num_loops overrides the execution passes.",
+        "How many times the same weights (or one layer per pass) execute in sequence; "
+        "this is NOT the physical layer count. $n_layers follows the global n_layers and "
+        "the runtime num_loops overrides the execution passes. / "
+        "同一套权重（或每遍一层）顺序执行多少次；不等于物理层数。"
+        "值写 $n_layers 时跟随全局 n_layers，运行时 num_loops 可覆盖执行遍数。",
+    ),
+    "param.Repeat.inner_layers.label": ("每遍层数 / Layers per pass", "Layers per pass / 每遍层数"),
+    "param.Repeat.inner_layers.hint": (
+        "仅在 share_weights=True（权重共享）时生效：每一遍依次执行 inner_layers 个不同的层。 / "
+        "Only effective when share_weights=True (shared weights): each pass runs "
+        "inner_layers distinct layers in sequence.",
+        "Only effective when share_weights=True (shared weights): each pass runs "
+        "inner_layers distinct layers in sequence. / "
+        "仅在 share_weights=True（权重共享）时生效：每一遍依次执行 inner_layers 个不同的层。",
+    ),
+    "param.Repeat.share_weights.label": ("权重共享 / Share weights", "Share weights / 权重共享"),
+    "param.Repeat.share_weights.hint": (
+        "True = 所有遍共用同一套权重（完全绑定，物理深度不变）；False = 每遍各自拥有独立权重"
+        "（按 times 展开，物理深度随遍数增加）。 / "
+        "True = every pass shares one set of weights (fully tied, physical depth unchanged); "
+        "False = each pass gets its own weights (expanded by times, so physical depth grows).",
+        "True = every pass shares one set of weights (fully tied, physical depth unchanged); "
+        "False = each pass gets its own weights (expanded by times, so physical depth grows). / "
+        "True = 所有遍共用同一套权重（完全绑定，物理深度不变）；False = 每遍各自拥有独立权重"
+        "（按 times 展开，物理深度随遍数增加）。",
+    ),
+    "param.Repeat.loop_norm.label": ("循环归一化 / Loop norm", "Loop norm / 循环归一化"),
+    "param.Repeat.loop_norm.hint": (
+        "每遍结束时追加一个 RMSNorm；未显式设置时默认在 inner_layers > 1 或 dynamic_t=True 时开启。 / "
+        "Adds an RMSNorm at the end of each pass; defaults on when inner_layers > 1 or dynamic_t=True.",
+        "Adds an RMSNorm at the end of each pass; defaults on when inner_layers > 1 or dynamic_t=True. / "
+        "每遍结束时追加一个 RMSNorm；未显式设置时默认在 inner_layers > 1 或 dynamic_t=True 时开启。",
+    ),
+    "param.Repeat.dynamic_t.label": ("动态遍数 / Dynamic passes", "Dynamic passes / 动态遍数"),
+    "param.Repeat.dynamic_t.hint": (
+        "训练时按泊松分布采样执行遍数（均值 t_mean，范围 t_min..t_max）；评估/推理仍用 times，"
+        "运行时可用 num_loops 覆盖执行遍数。 / "
+        "Samples the execution pass count from a Poisson distribution in training (mean t_mean, "
+        "clamped to t_min..t_max); eval/inference uses times, and runtime num_loops overrides "
+        "the execution passes.",
+        "Samples the execution pass count from a Poisson distribution in training (mean t_mean, "
+        "clamped to t_min..t_max); eval/inference uses times, and runtime num_loops overrides "
+        "the execution passes. / "
+        "训练时按泊松分布采样执行遍数（均值 t_mean，范围 t_min..t_max）；评估/推理仍用 times，"
+        "运行时可用 num_loops 覆盖执行遍数。",
+    ),
+    "param.Repeat.bptt_steps.label": ("截断反传遍数 / BPTT passes", "BPTT passes / 截断反传遍数"),
+    "param.Repeat.bptt_steps.hint": (
+        "只在最后 N 遍反传梯度，前面的遍不计算梯度（0 = 全部反传）。 / "
+        "Backpropagates only through the last N passes; earlier passes run without gradients "
+        "(0 = full BPTT).",
+        "Backpropagates only through the last N passes; earlier passes run without gradients "
+        "(0 = full BPTT). / "
+        "只在最后 N 遍反传梯度，前面的遍不计算梯度（0 = 全部反传）。",
+    ),
+    "param.Repeat.t_mean.label": ("动态遍数均值 / Mean passes", "Mean passes / 动态遍数均值"),
+    "param.Repeat.t_mean.hint": (
+        "dynamic_t=True 时，训练阶段泊松采样的平均执行遍数。 / "
+        "Mean execution pass count of the Poisson sampler when dynamic_t=True.",
+        "Mean execution pass count of the Poisson sampler when dynamic_t=True. / "
+        "dynamic_t=True 时，训练阶段泊松采样的平均执行遍数。",
+    ),
+    "param.Repeat.t_min.label": ("最少遍数 / Min passes", "Min passes / 最少遍数"),
+    "param.Repeat.t_min.hint": (
+        "动态遍数的下限（至少执行这么多遍）。 / "
+        "Lower bound for the dynamic execution pass count.",
+        "Lower bound for the dynamic execution pass count. / "
+        "动态遍数的下限（至少执行这么多遍）。",
+    ),
+    "param.Repeat.t_max.label": ("最多遍数 / Max passes", "Max passes / 最多遍数"),
+    "param.Repeat.t_max.hint": (
+        "动态遍数的上限（最多执行这么多遍）。 / "
+        "Upper bound for the dynamic execution pass count.",
+        "Upper bound for the dynamic execution pass count. / "
+        "动态遍数的上限（最多执行这么多遍）。",
+    ),
+}
+
+#: Loop-related parameters whose Inspector label/hint is localized.  This table is
+#: **display-only**: the stored parameter keys (``times``, ``inner_layers``, ...) and
+#: their values in a blueprint/export are never renamed.
+LOOP_PARAMETERS: dict[str, tuple[str, ...]] = {
+    "Repeat": (
+        "times",
+        "inner_layers",
+        "share_weights",
+        "loop_norm",
+        "dynamic_t",
+        "bptt_steps",
+        "t_mean",
+        "t_min",
+        "t_max",
+    ),
 }
 
 
