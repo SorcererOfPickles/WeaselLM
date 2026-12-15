@@ -4,23 +4,120 @@ Everything goes through the generated model's documented, name-free interface:
 ``WeaselLMModel.FORWARD(ids)`` for the forward pass and ``SEMANTICS`` for the
 vocabulary and canonical roles -- so renaming a node in architecture.json (or
 hand-building an equivalent model) never requires editing this file.
+
+The model module is loaded *by file path* (not ``import model``): a bundle may have
+been copied/renamed (``linear.py``, ``Photon loop ffn mod.py``, a Chinese file name),
+and a spaces/Unicode name is not importable as a Python module.  Resolution order:
+the sibling ``model.py``; the file name recorded in ``config.json['model_file']``;
+then any sibling ``.py`` that defines ``WeaselLMModel``.
 """
-import torch
+import argparse
+import importlib.util
+import json
+import sys
+from pathlib import Path
 
-from model import SEMANTICS, WeaselLMModel
 
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-model = WeaselLMModel().to(device)
-opt = torch.optim.AdamW(model.parameters(), lr=3e-4)
-vocab_size = int(SEMANTICS["vocab_size"])
-print(
-    f"embedding={SEMANTICS['embedding']} head={SEMANTICS['head']} "
-    f"layers={SEMANTICS['layers']} tied={SEMANTICS['tied']}"
-)
-for step in range(1, 11):
-    x = torch.randint(0, vocab_size, (4, 64), device=device)
-    opt.zero_grad(set_to_none=True)
-    _, loss, _ = model.FORWARD(x, labels=x)
-    loss.backward()
-    opt.step()
-    print(f"step {step:02d} | loss={loss.item():.4f}")
+def _import_model_file(path: Path):
+    """Execute one generated model file and return the module object."""
+    module_name = "_weasellm_train_model"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot import the generated model from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def resolve_model_module():
+    """Locate and load the generated model next to this script, by path."""
+    here = Path(__file__).resolve().parent
+    candidates: list[Path] = [here / "model.py"]
+    config_path = here / "config.json"
+    if config_path.is_file():
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            config = {}
+        if isinstance(config, dict):
+            recorded = config.get("model_file") or config.get("model_path")
+            if isinstance(recorded, str) and recorded.strip():
+                recorded_path = Path(recorded.strip())
+                candidates.append(
+                    recorded_path if recorded_path.is_absolute() else here / recorded_path
+                )
+    seen: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved in seen or not candidate.is_file():
+            continue
+        seen.add(resolved)
+        try:
+            module = _import_model_file(candidate)
+        except Exception:  # noqa: BLE001 - try the next candidate, report at the end
+            continue
+        if hasattr(module, "WeaselLMModel"):
+            return module
+    # Last resort: any sibling .py that describes the model (spaces/Unicode names are
+    # valid file names even though they are not valid module names).
+    this_file = Path(__file__).resolve()
+    for candidate in sorted(here.glob("*.py")):
+        if candidate.resolve() == this_file or candidate.resolve() in seen:
+            continue
+        try:
+            text = candidate.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "class WeaselLMModel" not in text:
+            continue
+        try:
+            module = _import_model_file(candidate)
+        except Exception:  # noqa: BLE001 - keep looking
+            continue
+        if hasattr(module, "WeaselLMModel"):
+            return module
+    raise SystemExit(
+        f"train_example.py: no generated model found next to {Path(__file__).name}; "
+        "expected model.py, the model_file recorded in config.json, or a sibling .py "
+        "defining WeaselLMModel."
+    )
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--steps", type=int, default=10, help="training steps (default 10)")
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--seq-len", type=int, default=64)
+    parser.add_argument("--device", default="auto", help="auto, cpu, cuda or cuda:N")
+    args = parser.parse_args(argv)
+
+    import torch
+
+    module = resolve_model_module()
+    SEMANTICS = module.SEMANTICS
+    WeaselLMModel = module.WeaselLMModel
+
+    if args.device == "auto":
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(args.device)
+    model = WeaselLMModel().to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=3e-4)
+    vocab_size = int(SEMANTICS["vocab_size"])
+    print(
+        f"model={module.__file__} embedding={SEMANTICS['embedding']} "
+        f"head={SEMANTICS['head']} layers={SEMANTICS['layers']} tied={SEMANTICS['tied']}"
+    )
+    for step in range(1, args.steps + 1):
+        x = torch.randint(0, vocab_size, (args.batch_size, args.seq_len), device=device)
+        opt.zero_grad(set_to_none=True)
+        _, loss, _ = model.FORWARD(x, labels=x)
+        loss.backward()
+        opt.step()
+        print(f"step {step:02d} | loss={loss.item():.4f}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

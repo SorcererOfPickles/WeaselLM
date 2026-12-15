@@ -404,6 +404,21 @@ def _load_cjk_font_if_available() -> None:
             break
 
 
+def project_window_title(project_path: Path | None) -> str:
+    """Return the OS window title for a project.
+
+    The separator is deliberately ASCII: the previous em dash (``—``) reached the
+    Windows title bar as GBK mojibake (``WeaselLM 鈁?...``) because the native title
+    text did not survive the legacy-encoding path.  The project name itself stays
+    Unicode so Chinese file names display correctly; only characters that cannot be
+    encoded at all (lone surrogates) and control characters are removed.
+    """
+    name = project_path.name if project_path is not None else "untitled"
+    clean = str(name).encode("utf-8", "replace").decode("utf-8", "replace")
+    clean = "".join(ch for ch in clean if ch.isprintable()).strip()
+    return f"WeaselLM - {clean or 'untitled'}"
+
+
 def build_ui(state: AppState) -> dict[str, int | str]:
     """Construct all DearPyGui windows and widgets; returns key tags for testing."""
     _load_cjk_font_if_available()
@@ -2918,9 +2933,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
     def _set_title_from_project() -> None:
         """Window title follows the current project (untitled before the first save)."""
-        name = state.project_path.name if state.project_path else "untitled"
         try:
-            dpg.set_viewport_title(f"WeaselLM — {name}")
+            dpg.set_viewport_title(project_window_title(state.project_path))
         except Exception:  # noqa: BLE001 - headless test contexts have no viewport
             pass
 
@@ -3902,6 +3916,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["on_middle_drag"] = _on_middle_drag  # type: ignore[assignment]
     # Project I/O entry points (the same callbacks the File menu uses).
     tags["open_loom"] = _open_loom  # type: ignore[assignment]
+    tags["set_title_from_project"] = _set_title_from_project  # type: ignore[assignment]
     tags["save_loom_as"] = _save_loom_as  # type: ignore[assignment]
     tags["save_to_path"] = _save_to_path  # type: ignore[assignment]
     tags["open_browser"] = _open_browser  # type: ignore[assignment]

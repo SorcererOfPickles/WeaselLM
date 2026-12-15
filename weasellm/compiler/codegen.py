@@ -229,34 +229,42 @@ def _causal_linear_attention(
     whole prefix, which overflows fp16 (ceiling 65,504).  fp32/bf16/fp16 inputs
     therefore only change the projection matmuls, not the state precision; the result is
     cast back to the input dtype.  Every operation is differentiable.
+
+    Autocast is disabled for the whole scan: casting the inputs to fp32 is not enough
+    while an outer ``torch.autocast`` is active, because autocast would cast every
+    ``matmul`` in the loop back to the low-precision input dtype (for fp16, a sum of
+    1,153 ones overflows to ``inf`` from position 1024 onward).  The fp32 state,
+    accumulators and division therefore stay fp32 regardless of the caller's autocast.
     """
     out_dtype = q.dtype
-    qf, kf, vf = q.float(), k.float(), v.float()
-    bsz, n_heads, seq_len, head_dim = qf.shape
-    value_dim = vf.shape[-1]
-    phi_q = F.elu(qf) + 1.0
-    phi_k = F.elu(kf) + 1.0
-    state = qf.new_zeros(bsz, n_heads, head_dim, value_dim)
-    z = qf.new_zeros(bsz, n_heads, head_dim)
-    out = qf.new_empty(bsz, n_heads, seq_len, value_dim)
-    chunk = _linear_attention_chunk_size(seq_len, chunk_size)
-    for start in range(0, seq_len, chunk):
-        end = min(start + chunk, seq_len)
-        q_c = phi_q[:, :, start:end]
-        k_c = phi_k[:, :, start:end]
-        v_c = vf[:, :, start:end]
-        # Inter-chunk: every key of an earlier block, through the running state.
-        inter = torch.matmul(q_c, state)
-        inter_den = (q_c * z.unsqueeze(-2)).sum(dim=-1)
-        # Intra-chunk: only the causal triangle of this C x C block.
-        scores = torch.tril(torch.matmul(q_c, k_c.transpose(-1, -2)))
-        intra = torch.matmul(scores, v_c)
-        intra_den = scores.sum(dim=-1)
-        denom = (inter_den + intra_den).unsqueeze(-1) + 1e-6
-        out[:, :, start:end] = (inter + intra) / denom
-        state = state + torch.matmul(k_c.transpose(-1, -2), v_c)
-        z = z + k_c.sum(dim=-2)
-    return out.to(out_dtype)
+    with torch.autocast(device_type=q.device.type, enabled=False):
+        qf, kf, vf = q.float(), k.float(), v.float()
+        bsz, n_heads, seq_len, head_dim = qf.shape
+        value_dim = vf.shape[-1]
+        phi_q = F.elu(qf) + 1.0
+        phi_k = F.elu(kf) + 1.0
+        state = qf.new_zeros(bsz, n_heads, head_dim, value_dim)
+        z = qf.new_zeros(bsz, n_heads, head_dim)
+        out = qf.new_empty(bsz, n_heads, seq_len, value_dim)
+        chunk = _linear_attention_chunk_size(seq_len, chunk_size)
+        for start in range(0, seq_len, chunk):
+            end = min(start + chunk, seq_len)
+            q_c = phi_q[:, :, start:end]
+            k_c = phi_k[:, :, start:end]
+            v_c = vf[:, :, start:end]
+            # Inter-chunk: every key of an earlier block, through the running state.
+            inter = torch.matmul(q_c, state)
+            inter_den = (q_c * z.unsqueeze(-2)).sum(dim=-1)
+            # Intra-chunk: only the causal triangle of this C x C block.
+            scores = torch.tril(torch.matmul(q_c, k_c.transpose(-1, -2)))
+            intra = torch.matmul(scores, v_c)
+            intra_den = scores.sum(dim=-1)
+            denom = (inter_den + intra_den).unsqueeze(-1) + 1e-6
+            out[:, :, start:end] = (inter + intra) / denom
+            state = state + torch.matmul(k_c.transpose(-1, -2), v_c)
+            z = z + k_c.sum(dim=-2)
+        out = out.to(out_dtype)
+    return out
 
 
 class RotaryEmbedding(nn.Module):
@@ -3040,6 +3048,11 @@ def generate_pytorch(
     sections.append(cli_footer)
 
     cfg_dict = blueprint.global_config.model_dump()
+    # Canonical name of the generated model file in the bundle.  train_example.py
+    # resolves the model by path (sibling model.py first, then this recorded name,
+    # then any sibling .py defining WeaselLMModel), so a renamed/copied model file
+    # still starts the example.
+    cfg_dict["model_file"] = "model.py"
     prof = resolve_profile(blueprint.global_config.target_profile)
     cfg_dict["resolved_profile"] = prof.id
     cfg_dict["recommended_dtype"] = prof.dtype

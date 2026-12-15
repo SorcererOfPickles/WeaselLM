@@ -340,6 +340,97 @@ def test_dtype_forward_backward_and_fp32_agreement(dtype: torch.dtype, tol: floa
     assert err <= tol, (dtype, err)
 
 
+def test_fp16_autocast_does_not_overflow_the_fp32_scan() -> None:
+    """Autocast must not turn the fp32 scan's matmuls back into fp16.
+
+    Reviewer scenario: Q=K=0, V=1, seq_len=1153 (> 1024), head dim 64.  Every
+    phi(k)=1, so the normaliser reaches 1153 at the last token and an fp16 matmul
+    overflows from position 1024 on.  The kernel disables autocast for the scan, so
+    the output stays finite and matches the fp32 result even while autocast is active.
+    """
+    ns = _linear_ns()
+    helper = ns["_causal_linear_attention"]
+    q = torch.zeros(1, 1, 1153, 64)
+    k = torch.zeros_like(q)
+    v = torch.ones_like(q)
+
+    expected = helper(q, k, v)
+    with torch.autocast(device_type="cpu", dtype=torch.float16):
+        out = helper(q, k, v)
+
+    assert out.dtype == torch.float32
+    assert torch.isfinite(out).all(), "autocast scan produced non-finite values"
+    assert float((out[..., 1023:, :] - 1.0).abs().max().item()) <= 1e-3
+    assert float((out - expected).abs().max().item()) <= 1e-3
+    assert float(out[0, 0, -1, 0].item()) == pytest.approx(1.0, abs=1e-3)
+
+
+def test_fp16_inputs_under_autocast_backward_is_finite_and_in_dtype() -> None:
+    """fp16 inputs under autocast still return fp16 and keep differentiable grads."""
+    ns = _linear_ns()
+    helper = ns["_causal_linear_attention"]
+    q = (torch.zeros(1, 2, 130, 16) + 0.1).half().requires_grad_()
+    k = (torch.zeros(1, 2, 130, 16) + 0.2).half().requires_grad_()
+    v = (torch.ones(1, 2, 130, 16) + 0.3).half().requires_grad_()
+    with torch.autocast(device_type="cpu", dtype=torch.float16):
+        out = helper(q, k, v)
+        out.float().pow(2).mean().backward()
+    assert out.dtype == torch.float16
+    assert torch.isfinite(out).all()
+    for name, tensor in (("q", q), ("k", k), ("v", v)):
+        assert tensor.grad is not None, name
+        assert tensor.grad.dtype == torch.float16, (name, tensor.grad.dtype)
+        assert torch.isfinite(tensor.grad).all(), name
+
+
+def test_generated_linear_model_forward_backward_under_cpu_autocast() -> None:
+    """The full exported linear Attention path stays finite under CPU fp16 autocast."""
+    ns = _linear_ns()
+    torch.manual_seed(0)
+    model = ns["WeaselLMModel"]()
+    ids = torch.randint(0, 64, (1, 32))
+    with torch.autocast(device_type="cpu", dtype=torch.float16):
+        logits, loss, metrics = model.FORWARD(ids, labels=ids)
+        loss.backward()
+    assert torch.isfinite(logits).all()
+    assert torch.isfinite(loss)
+    assert all(
+        p.grad is not None and torch.isfinite(p.grad).all()
+        for p in model.parameters()
+        if p.requires_grad
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA fp16 autocast regression")
+def test_fp16_autocast_scan_gpu_1153_and_backward() -> None:
+    """Same 1153-token overflow scenario on CUDA, plus fp16 inputs and gradients."""
+    ns = _linear_ns()
+    helper = ns["_causal_linear_attention"]
+    device = torch.device("cuda")
+    q = torch.zeros(1, 1, 1153, 64, device=device)
+    k = torch.zeros_like(q)
+    v = torch.ones_like(q)
+    with torch.autocast(device_type="cuda", dtype=torch.float16):
+        out = helper(q, k, v)
+    assert out.dtype == torch.float32
+    assert torch.isfinite(out).all(), "CUDA autocast scan produced non-finite values"
+    assert float((out[..., 1023:, :] - 1.0).abs().max().item()) <= 1e-3
+    assert float(out[0, 0, -1, 0].item()) == pytest.approx(1.0, abs=1e-3)
+
+    qh = torch.zeros(1, 2, 130, 16, device=device, dtype=torch.float16).requires_grad_()
+    kh = torch.zeros_like(qh).requires_grad_()
+    vh = torch.ones_like(qh).requires_grad_()
+    with torch.autocast(device_type="cuda", dtype=torch.float16):
+        outh = helper(qh, kh, vh)
+        outh.float().pow(2).mean().backward()
+    assert outh.dtype == torch.float16
+    assert torch.isfinite(outh).all()
+    for name, tensor in (("q", qh), ("k", kh), ("v", vh)):
+        assert tensor.grad is not None, name
+        assert tensor.grad.dtype == torch.float16, (name, tensor.grad.dtype)
+        assert torch.isfinite(tensor.grad).all(), name
+
+
 # ---------------------------------------------------------------------------
 # 6. Registry / inspector / ledger / FLOPs / L3
 # ---------------------------------------------------------------------------
