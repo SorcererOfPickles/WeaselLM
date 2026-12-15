@@ -629,7 +629,10 @@ class MTPHeads(nn.Module):
         # Differentiable zero fallback: a head with no valid target (-100) must not
         # contribute NaN to the loss.  Supervised positions are averaged over the
         # number of *valid* targets, exactly like the main next-token loss.
-        total = h.sum() * 0.0
+        # Cross-entropy (and its sum over targets) is accumulated in float32 so an
+        # fp16 model with many supervised targets cannot overflow its 65,504 ceiling;
+        # the returned FP32 loss stays differentiable.
+        total = (h.float() * 0.0).sum()
         used = 0
         for i, head in enumerate(self.heads):
             shift = i + 2
@@ -641,11 +644,11 @@ class MTPHeads(nn.Module):
             if valid == 0:
                 continue
             total = total + F.cross_entropy(
-                logits.reshape(-1, logits.size(-1)),
+                logits.float().reshape(-1, logits.size(-1)),
                 tgt.reshape(-1),
                 ignore_index=-100,
                 reduction="sum",
-            ) / valid
+            ) / logits.new_tensor(float(valid), dtype=torch.float32)
             used += 1
         return total / max(1, used) * self.weight
 
@@ -2803,17 +2806,26 @@ def generate_pytorch(
     # all -100 has none either.  F.cross_entropy(mean) over zero valid targets is NaN;
     # a differentiable zero keeps the loss/gradients finite while the training loop
     # skips the optimizer step for such a batch (no supervision).
-    fwd_lines.append("    ce_loss = shift_logits.sum() * 0.0")
+    #
+    # The CE sum and its normalisation are accumulated in float32: under fp16 the
+    # reduction over thousands of targets overflows 65,504 (a pure-fp16 sum of 8,192
+    # targets at ~9 nats each is ~74k -> inf), while the same logits in fp32 are exact.
+    # Only the logits stay in the model dtype; the loss and its components are fp32.
+    fwd_lines.append("    ce_loss = (shift_logits.float() * 0.0).sum()")
     fwd_lines.append("else:")
     fwd_lines.append(
-        "    ce_loss = F.cross_entropy(shift_logits.reshape(-1, shift_logits.size(-1)), "
-        "shift_labels.reshape(-1), ignore_index=-100, reduction=\"sum\") / _valid_targets"
+        "    _ce_sum = F.cross_entropy(shift_logits.float().reshape(-1, shift_logits.size(-1)), "
+        "shift_labels.reshape(-1), ignore_index=-100, reduction=\"sum\")"
+    )
+    fwd_lines.append(
+        "    ce_loss = _ce_sum / shift_logits.new_tensor(float(_valid_targets), dtype=torch.float32)"
     )
     aux_coef = float(blueprint.global_config.aux_loss_coef)
     # Auxiliary losses are only meaningful alongside supervision: with zero valid
     # targets the unified loss is a differentiable zero (the training loop skips it).
+    # Cast to fp32 so the returned loss components share one documented dtype.
     fwd_lines.append(
-        f"total_aux = (sum(_aux_list) * {aux_coef}) "
+        f"total_aux = (sum(_x.float() for _x in _aux_list) * {aux_coef}) "
         "if (_aux_list and _valid_targets > 0) else ce_loss.new_zeros(())"
     )
     fwd_lines.append("total_loss = ce_loss + total_aux")
@@ -2888,17 +2900,19 @@ def generate_pytorch(
         + "\n    def rope_bases(self) -> dict[str, float]:\n"
         + "        \"\"\"Current RoPE base of every rope-bearing module (paths are stable).\"\"\"\n"
         + "        return self._rope_bases()\n"
-        + "\n    def state_dict(self, *args, **kwargs):\n"
+        + "\n    def _save_to_state_dict(self, destination, prefix, keep_vars) -> None:\n"
+        + "        super()._save_to_state_dict(destination, prefix, keep_vars)\n"
         + "        # Persist runtime RoPE overrides in the checkpoint as a small uint8 tensor\n"
         + "        # (JSON), but only when they differ from this architecture's constructor\n"
-        + "        # defaults.  Default checkpoints therefore keep their exact key set.\n"
-        + "        state = super().state_dict(*args, **kwargs)\n"
+        + "        # defaults.  Default checkpoints therefore keep their exact key set.  The\n"
+        + "        # key uses this module's own prefix, so a model nested in a parent (e.g.\n"
+        + "        # nn.ModuleDict) saves '<prefix>_weasel_rope_bases' where its loader\n"
+        + "        # expects it.\n"
         + "        bases = self._rope_bases()\n"
         + "        if bases != getattr(self, '_weasel_initial_rope_bases', None):\n"
         + "            import json as _json\n"
         + "            _payload = _json.dumps(bases, sort_keys=True).encode('utf-8')\n"
-        + "            state['_weasel_rope_bases'] = torch.tensor(list(_payload), dtype=torch.uint8)\n"
-        + "        return state\n"
+        + "            destination[prefix + '_weasel_rope_bases'] = torch.tensor(list(_payload), dtype=torch.uint8)\n"
         + "\n    def _apply_rope_base_state(self, payload) -> None:\n"
         + "        import json as _json\n"
         + "        if isinstance(payload, torch.Tensor):\n"
@@ -2915,21 +2929,37 @@ def generate_pytorch(
         + "                _module = self.get_submodule(_name)\n"
         + "            except AttributeError:\n"
         + "                continue\n"
+        + "            # Skip setters when the base is already correct: re-running\n"
+        + "            # RotaryEmbedding.set_base would rebuild its non-persistent cos/sin\n"
+        + "            # caches in float32, perturbing an otherwise bit-identical .to(bf16)\n"
+        + "            # model.  Only an actual change re-applies the cache.\n"
         + "            if isinstance(_module, SDPA_Core):\n"
-        + "                _module.set_rope_base(float(_base))\n"
+        + "                if float(_module.rope_base) != float(_base):\n"
+        + "                    _module.set_rope_base(float(_base))\n"
         + "            elif isinstance(_module, RoPENode):\n"
-        + "                _module.set_rope_base(float(_base))\n"
+        + "                if float(_module.base) != float(_base):\n"
+        + "                    _module.set_rope_base(float(_base))\n"
         + "            elif isinstance(_module, RotaryEmbedding):\n"
-        + "                _module.set_base(float(_base))\n"
-        + "\n    def load_state_dict(self, state_dict, strict: bool = True, assign: bool = False):\n"
-        + "        payload = None\n"
-        + "        if '_weasel_rope_bases' in state_dict:\n"
-        + "            payload = state_dict['_weasel_rope_bases']\n"
-        + "            state_dict = {k: v for k, v in state_dict.items() if k != '_weasel_rope_bases'}\n"
-        + "        result = super().load_state_dict(state_dict, strict=strict, assign=assign)\n"
-        + "        if payload is not None:\n"
-        + "            self._apply_rope_base_state(payload)\n"
-        + "        return result\n"
+        + "                if float(_module.base) != float(_base):\n"
+        + "                    _module.set_base(float(_base))\n"
+        + "\n    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs) -> None:\n"
+        + "        # Consume '<prefix>_weasel_rope_bases' at ANY module prefix *before* the\n"
+        + "        # default loader checks for unexpected keys, then reapply those bases to\n"
+        + "        # this module's rope-bearing descendants.  A default checkpoint carries no\n"
+        + "        # metadata: restore the construction-time defaults recorded at __init__ so\n"
+        + "        # loading over an instance whose RoPE base was mutated does not keep the\n"
+        + "        # stale override.  This works when the model is a nested submodule because\n"
+        + "        # PyTorch invokes this hook with the child prefix and a prefix-filtered\n"
+        + "        # state_dict.\n"
+        + "        _meta_key = prefix + '_weasel_rope_bases'\n"
+        + "        _payload = state_dict.pop(_meta_key, None)\n"
+        + "        super()._load_from_state_dict(\n"
+        + "            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs\n"
+        + "        )\n"
+        + "        if _payload is not None:\n"
+        + "            self._apply_rope_base_state(_payload)\n"
+        + "        else:\n"
+        + "            self._apply_rope_base_state(getattr(self, '_weasel_initial_rope_bases', {}))\n"
         + "\n    def set_rope_base(self, base: float) -> None:\n"
         + "        base = float(base)\n"
         + "        for m in self.modules():\n"
@@ -2940,6 +2970,15 @@ def generate_pytorch(
         + "            elif isinstance(m, RoPENode):\n"
         + "                m.set_rope_base(base)\n"
         + f"\n    def forward(self, {in_param}: torch.Tensor, labels: torch.Tensor | None = None, num_loops: int | None = None):\n"
+        + '        """Forward pass (``ids`` -> ``logits``, plus loss when ``labels`` is given).\n'
+        + "\n"
+        + "        Dtype policy: ``logits`` stays in the model's parameter dtype.  The loss\n"
+        + "        and every entry of the returned metrics dict (``ce_loss``, ``aux_loss``,\n"
+        + "        ``total_loss``) are computed and returned as float32 scalars regardless of\n"
+        + "        model dtype.  Cross-entropy sums and the valid-target normalisation are\n"
+        + "        accumulated in float32, so a pure float16 model cannot overflow the fp16\n"
+        + "        ceiling and the loss stays finite and differentiable.\n"
+        + '        """\n'
         + fwd_block
         + "\n    def FORWARD(self, ids: torch.Tensor, labels: torch.Tensor | None = None, num_loops: int | None = None):\n"
         + '        """Stable entry point: identical contract to ``forward``."""\n'

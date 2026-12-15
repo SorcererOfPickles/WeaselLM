@@ -33,6 +33,9 @@ from weasellm.presets.photon_mod_loop import build_photon_mod_loop_preset
 from weasellm.presets.selectively_tied import build_selectively_tied_preset
 
 SIX_KINDS = ("llama", "looped", "moe", "photon", "photon_mod_loop", "selectively_tied")
+#: The reviewer's seven exported architectures: the six presets plus llama with
+#: FFN-only MoD (``SwiGLU`` wrapped in ``MoDWrapper``: the ``ffnonly`` export).
+SEVEN_KINDS = SIX_KINDS + ("ffn_only",)
 
 
 def _small_bp(kind: str):
@@ -44,7 +47,14 @@ def _small_bp(kind: str):
         "photon_mod_loop": build_photon_mod_loop_preset,
         "selectively_tied": build_selectively_tied_preset,
     }
-    bp = builders[kind]()
+    if kind == "ffn_only":
+        bp = build_llama_preset()
+        for node in bp.graph.nodes:
+            if node.type == "Repeat":
+                node.params["mod_capacity"] = 0.5
+                node.params["mod_scope"] = "ffn_only"
+    else:
+        bp = builders[kind]()
     gc = bp.global_config
     gc.vocab_size = 128
     gc.d_model = 32
@@ -490,3 +500,225 @@ def test_fresh_loop_residual_init_scales_with_execution_depth() -> None:
     assert measured[8] == pytest.approx(0.0050, abs=0.0006)
     assert measured[1] == pytest.approx(0.0141, abs=0.0010)
     assert measured[8] / measured[1] == pytest.approx(1.0 / math.sqrt(8), rel=0.05)
+
+
+# ---------------------------------------------------------------------------
+# 8. FP16 cross-entropy: sum + normalisation in FP32 (no half-precision overflow)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("kind", SEVEN_KINDS)
+def test_fp16_cross_entropy_is_computed_in_fp32_for_every_architecture(kind: str) -> None:
+    """The reviewer's fp16 repro: a pure ``.half()`` model must not overflow the CE sum.
+
+    With vocab 128 the per-target CE is ~ln(128)=4.85 nats, so 512 x 32 = 16,384
+    valid targets sum to ~79k > fp16's 65,504 ceiling: the old half-precision
+    ``F.cross_entropy(..., reduction="sum") / valid`` produced ``inf`` here.  The
+    fixed loss casts the logits to fp32 before the sum, divides by an fp32
+    valid-target count, and returns an fp32 scalar.
+    """
+    ns, source = _fresh_model(_small_bp(kind), f"fp16_all_{kind}")
+    assert "shift_logits.float().reshape(-1, shift_logits.size(-1))" in source
+    assert "shift_logits.new_tensor(float(_valid_targets), dtype=torch.float32)" in source
+    assert "Dtype policy" in source
+
+    torch.manual_seed(0)
+    model = ns["WeaselLMModel"]().eval().half()
+    ids = torch.randint(0, 128, (512, 33))
+    with torch.no_grad():
+        logits = model(ids)
+        assert torch.isfinite(logits).all()
+        shift_logits = logits[:, :-1, :].contiguous()
+        shift_labels = ids[:, 1:].contiguous()
+        valid = int((shift_labels != -100).sum().item())
+        assert valid == 512 * 32
+        ce_sum = F.cross_entropy(
+            shift_logits.float().reshape(-1, shift_logits.size(-1)),
+            shift_labels.reshape(-1),
+            ignore_index=-100,
+            reduction="sum",
+        )
+        assert float(ce_sum) > 65504.0, "test configuration no longer overflows fp16"
+        reference = ce_sum / torch.tensor(float(valid), dtype=torch.float32)
+        _logits, loss, metrics = model(ids, labels=ids)
+
+    assert loss.dtype == torch.float32
+    assert metrics["ce_loss"].dtype == torch.float32
+    assert metrics["aux_loss"].dtype == torch.float32
+    assert loss.ndim == 0
+    assert torch.isfinite(loss).all()
+    assert torch.allclose(metrics["ce_loss"].detach(), reference, atol=1e-4, rtol=1e-6), (
+        f"fp16 CE loss {float(metrics['ce_loss'])} != fp32 reference {float(reference)}"
+    )
+
+
+def test_fp16_8192_targets_loss_is_finite_and_matches_fp32_reference() -> None:
+    """Exact reviewer repro: standard model, ``.half()``, batch [256, 33], 8,192 targets."""
+    bp = _small_bp("llama")
+    gc = bp.global_config
+    gc.vocab_size = 8192
+    gc.d_model = 16
+    gc.n_heads = 2
+    gc.n_kv_heads = 1
+    gc.n_layers = 1
+    gc.max_seq_len = 40
+    for node in bp.graph.nodes:
+        if node.type == "Repeat":
+            node.params["times"] = 1
+    ns, _source = _fresh_model(bp, "fp16_8192_targets")
+    torch.manual_seed(0)
+    model = ns["WeaselLMModel"]().eval().half()
+    ids = torch.randint(0, 8192, (256, 33))
+
+    with torch.no_grad():
+        logits = model(ids)
+        assert torch.isfinite(logits).all()
+        shift_logits = logits[:, :-1, :].contiguous()
+        shift_labels = ids[:, 1:].contiguous()
+        valid = int((shift_labels != -100).sum().item())
+        assert valid == 8192
+        ce_sum = F.cross_entropy(
+            shift_logits.float().reshape(-1, 8192),
+            shift_labels.reshape(-1),
+            ignore_index=-100,
+            reduction="sum",
+        )
+        assert float(ce_sum) > 65504.0, "the reported 8,192-target case no longer overflows fp16"
+        reference = ce_sum / torch.tensor(float(valid), dtype=torch.float32)
+        # Same logits, fp32 CE: ~ln(8192)=9.01 nats; the pre-fix half sum was ~74k -> inf.
+        assert 8.5 < float(reference) < 9.5, float(reference)
+        _logits, loss, metrics = model(ids, labels=ids)
+
+    assert loss.dtype == torch.float32
+    assert metrics["ce_loss"].dtype == torch.float32
+    assert torch.isfinite(loss).all()
+    assert torch.allclose(metrics["ce_loss"].detach(), reference, atol=1e-5, rtol=1e-6), (
+        f"fp16 CE loss {float(metrics['ce_loss'])} != fp32 reference {float(reference)}"
+    )
+
+    # Differentiable: gradients through the fp16 model stay finite and non-trivial.
+    model.train()
+    model.zero_grad(set_to_none=True)
+    _logits, loss2, _metrics = model(ids, labels=ids)
+    assert loss2.requires_grad
+    loss2.backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads
+    assert all(torch.isfinite(g).all() for g in grads)
+    assert any(float(g.abs().max().item()) > 0.0 for g in grads)
+
+
+@pytest.mark.parametrize("kind", SEVEN_KINDS)
+def test_fp16_all_masked_labels_return_fp32_zero_and_finite_grads(kind: str) -> None:
+    ns, _source = _fresh_model(_small_bp(kind), f"fp16_empty_{kind}")
+    torch.manual_seed(0)
+    model = ns["WeaselLMModel"]().train().half()
+    ids = torch.randint(0, 128, (2, 8))
+    labels = torch.full_like(ids, -100)
+    model.zero_grad(set_to_none=True)
+    _logits, total, metrics = model(ids, labels=labels)
+    assert total.dtype == torch.float32
+    assert metrics["ce_loss"].dtype == torch.float32
+    assert torch.isfinite(total).all()
+    assert float(metrics["ce_loss"].detach()) == 0.0
+    assert float(total.detach()) == 0.0
+    assert total.requires_grad
+    total.backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert grads
+    assert all(torch.isfinite(g).all() for g in grads)
+    assert all(float(g.abs().max().item()) == 0.0 for g in grads)
+
+
+# ---------------------------------------------------------------------------
+# 9. A default checkpoint resets construction-time RoPE defaults on load
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("kind", SEVEN_KINDS)
+def test_default_checkpoint_resets_mutated_rope_base_to_construction_defaults(kind: str) -> None:
+    ns, _source = _fresh_model(_small_bp(kind), f"rope_default_reset_{kind}")
+    torch.manual_seed(0)
+    default = ns["WeaselLMModel"]().eval()
+    ids = torch.randint(0, int(default.vocabulary()), (2, 8))
+    with torch.no_grad():
+        expected = default(ids).detach().clone()
+    checkpoint = default.state_dict()
+    assert not any("_weasel_rope_bases" in k for k in checkpoint), (
+        "a default-base checkpoint must not carry rope metadata"
+    )
+
+    # Wrong weights AND a mutated base: loading must replace both, including the base.
+    torch.manual_seed(1)
+    mutated = ns["WeaselLMModel"]().eval()
+    mutated.set_rope_base(1000.0)
+    with torch.no_grad():
+        mutated_logits = mutated(ids).detach().clone()
+    assert not torch.equal(mutated_logits, expected)
+    mutated.load_state_dict(checkpoint, strict=True)
+    with torch.no_grad():
+        restored = mutated(ids).detach().clone()
+    assert torch.equal(expected, restored), (
+        f"{kind}: default checkpoint left stale RoPE base, max|delta|="
+        f"{(expected - restored).abs().max().item():.3e}"
+    )
+    assert mutated.rope_bases() == default.rope_bases()
+
+
+# ---------------------------------------------------------------------------
+# 10. RoPE metadata at any module prefix (model nested in nn.ModuleDict)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("kind", SEVEN_KINDS)
+def test_nested_model_rope_metadata_roundtrips_strict_at_any_prefix(kind: str) -> None:
+    ns, _source = _fresh_model(_small_bp(kind), f"rope_nested_{kind}")
+    torch.manual_seed(0)
+    model = ns["WeaselLMModel"]().eval()
+    ids = torch.randint(0, int(model.vocabulary()), (2, 8))
+
+    # Custom base: metadata key is saved under ``net.`` and consumed under strict=True.
+    model.set_rope_base(1000.0)
+    with torch.no_grad():
+        expected_custom = model(ids).detach().clone()
+    custom_state = torch.nn.ModuleDict({"net": model}).state_dict()
+    assert "net._weasel_rope_bases" in custom_state
+    assert "_weasel_rope_bases" not in custom_state
+    fresh_parent = torch.nn.ModuleDict({"net": ns["WeaselLMModel"]().eval()})
+    fresh_parent.load_state_dict(custom_state, strict=True)
+    with torch.no_grad():
+        restored_custom = fresh_parent["net"](ids).detach().clone()
+    assert torch.equal(expected_custom, restored_custom), (
+        f"{kind}: nested custom-base checkpoint lost its RoPE base, max|delta|="
+        f"{(expected_custom - restored_custom).abs().max().item():.3e}"
+    )
+
+    # Default base: no metadata, and loading into a mutated nested model restores defaults.
+    torch.manual_seed(0)
+    default = ns["WeaselLMModel"]().eval()
+    with torch.no_grad():
+        expected_default = default(ids).detach().clone()
+    default_state = torch.nn.ModuleDict({"net": default}).state_dict()
+    assert not any("_weasel_rope_bases" in k for k in default_state)
+    nested_mutated = torch.nn.ModuleDict({"net": ns["WeaselLMModel"]().eval()})
+    nested_mutated["net"].set_rope_base(1000.0)
+    nested_mutated.load_state_dict(default_state, strict=True)
+    with torch.no_grad():
+        restored_default = nested_mutated["net"](ids).detach().clone()
+    assert torch.equal(expected_default, restored_default), (
+        f"{kind}: nested default checkpoint left stale RoPE base, max|delta|="
+        f"{(expected_default - restored_default).abs().max().item():.3e}"
+    )
+
+
+@pytest.mark.parametrize("kind", SEVEN_KINDS)
+def test_standalone_custom_rope_checkpoint_key_and_load_unchanged(kind: str) -> None:
+    """The standalone key stays ``_weasel_rope_bases`` and still round-trips strictly."""
+    ns, _source = _fresh_model(_small_bp(kind), f"rope_standalone_{kind}")
+    torch.manual_seed(0)
+    model = ns["WeaselLMModel"]().eval()
+    ids = torch.randint(0, int(model.vocabulary()), (2, 8))
+    model.set_rope_base(1000.0)
+    with torch.no_grad():
+        expected = model(ids).detach().clone()
+    state = model.state_dict()
+    assert "_weasel_rope_bases" in state
+    fresh = ns["WeaselLMModel"]().eval()
+    fresh.load_state_dict(state, strict=True)
+    with torch.no_grad():
+        restored = fresh(ids).detach().clone()
+    assert torch.equal(expected, restored)
