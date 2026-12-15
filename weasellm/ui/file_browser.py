@@ -34,7 +34,6 @@ the widgets use; they are not required by the parent's wiring.
 from __future__ import annotations
 
 import ctypes
-import json
 import math
 import os
 import re
@@ -45,6 +44,7 @@ from typing import Any, Callable, Iterable
 import dearpygui.dearpygui as dpg
 
 from weasellm import paths as weasellm_paths
+from weasellm.ui import browser_state
 from weasellm.ui.i18n import is_en, t
 from weasellm.ui.theme import (
     apply_global_theme,
@@ -70,8 +70,8 @@ __all__ = [
 FILE_BROWSER_MODES = ("save", "open", "directory")
 
 #: Environment override for the remembered-state JSON, used by tests and automation.
-STATE_ENV = "WEASELLM_FILE_BROWSER_STATE"
-STATE_FILENAME = "file_browser.json"
+STATE_ENV = browser_state.STATE_ENV
+STATE_FILENAME = browser_state.STATE_FILENAME
 
 #: The middle list is capped so a pathological directory cannot freeze the UI.
 MAX_ENTRIES = 500
@@ -219,21 +219,8 @@ def quick_places() -> list[tuple[str, Path]]:
 
 
 def _state_path() -> Path:
-    """Remembered-state file path.
-
-    Prefers ``weasellm.paths.state_dir()`` when the parent adds it; today it falls
-    back to the existing writable user-data directory, keeping the same JSON shape.
-    """
-    override = os.environ.get(STATE_ENV, "").strip()
-    if override:
-        return Path(override).expanduser()
-    state_dir = getattr(weasellm_paths, "state_dir", None)
-    if callable(state_dir):
-        try:
-            return Path(state_dir()) / STATE_FILENAME
-        except Exception:  # noqa: BLE001 - a broken helper must not break the dialog
-            pass
-    return weasellm_paths.get_user_data_dir() / STATE_FILENAME
+    """Remembered-state file path (delegates to :mod:`weasellm.ui.browser_state`)."""
+    return browser_state.state_path()
 
 
 def _estimate_text_width(text: str, scale: float = 1.0) -> int:
@@ -2136,12 +2123,8 @@ class FileBrowserDialog:
 
     # -- remembered state ------------------------------------------------------
     def _load_state(self) -> None:
-        path = _state_path()
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError):
-            return
-        if not isinstance(payload, dict):
+        payload = browser_state.read_state()
+        if not payload:
             return
         last = payload.get("last_dir")
         if isinstance(last, str) and last.strip():
@@ -2172,16 +2155,14 @@ class FileBrowserDialog:
         self._last_dir = resolved
         self._recent = [resolved] + [path for path in self._recent if path != resolved]
         self._recent = self._recent[:MAX_RECENT]
-        payload = {
-            "last_dir": str(resolved),
-            "recent": [str(path) for path in self._recent],
-        }
-        path = _state_path()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_name(path.name + ".tmp")
-            temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(temporary, path)
+            # Merge so unrelated keys (notably ``last_project_root``) survive.
+            browser_state.update_state(
+                **{
+                    browser_state.LAST_DIR_KEY: str(resolved),
+                    browser_state.RECENT_KEY: [str(path) for path in self._recent],
+                }
+            )
         except (OSError, ValueError):
             # Persisting the last folder is a convenience; never fail the dialog.
             pass

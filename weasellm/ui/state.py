@@ -1413,6 +1413,7 @@ class AppState:
                 else:
                     project.touch_model(entry.model_id)
                 self.project_root = project.root
+                self._remember_project_root(project.root)
             except Exception:  # noqa: BLE001 - keep the saved blueprint, report nothing
                 self.project_root = project.root
         else:
@@ -1420,6 +1421,16 @@ class AppState:
         self.dirty = False
         self.last_log = f"已保存工程: {target.name}"
         return target
+
+    @staticmethod
+    def _remember_project_root(root: Path) -> None:
+        """Persist the last project env for the studio's file-dialog defaults."""
+        try:
+            from weasellm.ui import browser_state
+
+            browser_state.remember_project_root(root)
+        except Exception:  # noqa: BLE001 - a convenience, never fail save/load
+            pass
 
     def save_project_package(self, loom_path: Path, package_dir: Path | None = None) -> Path:
         """Save the whole model as one project package folder.
@@ -1506,6 +1517,7 @@ class AppState:
             except Exception:  # noqa: BLE001
                 pass
             self.project_root = project.root
+            self._remember_project_root(project.root)
         else:
             self.project_root = None
         self.dirty = False

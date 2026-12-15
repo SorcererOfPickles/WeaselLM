@@ -61,6 +61,21 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _remember_project_used(root: Path) -> None:
+    """Record the project as the last environment used by the studio dialogs.
+
+    The state lives in the file browser's user-state JSON (see
+    :mod:`weasellm.ui.browser_state`); it is a convenience only, so a broken or
+    unwritable state file must never fail a project operation.
+    """
+    try:
+        from weasellm.ui import browser_state
+
+        browser_state.remember_project_root(root)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def clean_model_name(name: object) -> str:
     """Validate and normalise a user-visible model name (Unicode/spaces allowed)."""
     text = str(name if name is not None else "").strip()
@@ -193,12 +208,20 @@ class ModelEntry:
 
     @classmethod
     def from_dict(cls, raw: dict) -> "ModelEntry":
-        name = clean_model_name(raw.get("name") or raw.get("model_id") or "model")
+        path = str(raw.get("path") or "")
+        raw_name = str(raw.get("name") or "").strip()
+        if raw_name:
+            name = clean_model_name(raw_name)
+        elif path:
+            # No explicit project name: the loom file's stem is the default
+            # model/export name (Chinese names and spaces are preserved).
+            name = clean_model_name(Path(path).stem)
+        else:
+            name = clean_model_name(raw.get("model_id") or "model")
         default_py, default_cfg = _default_exports(name)
         exports = raw.get("exports") if isinstance(raw.get("exports"), dict) else {}
         python_path = str(exports.get("python") or raw.get("python") or default_py)
         config_path = str(exports.get("config") or raw.get("config") or default_cfg)
-        path = str(raw.get("path") or "")
         if not path:
             path = f"{MODELS_DIR}/{safe_filename(name)}.loom"
         return cls(
@@ -332,6 +355,7 @@ class Project:
         }
         project = cls(root_path, data)
         project.save()
+        _remember_project_used(project.root)
         return project
 
     @classmethod
@@ -358,7 +382,9 @@ class Project:
             raise ValueError(
                 f"project {index} was written by a newer version (schema {version})"
             )
-        return cls(root, data)
+        project = cls(root, data)
+        _remember_project_used(project.root)
+        return project
 
     @classmethod
     def is_project_dir(cls, path: str | Path) -> bool:
@@ -407,6 +433,7 @@ class Project:
             self.index_path,
             json.dumps(self._data, indent=2, ensure_ascii=False) + "\n",
         )
+        _remember_project_used(self.root)
 
     def reload(self) -> None:
         loaded = Project.open(self.root)
@@ -515,7 +542,7 @@ class Project:
 
     def add_model(
         self,
-        name: str,
+        name: str | None = None,
         blueprint: Any = None,
         *,
         source: str | Path | None = None,
@@ -524,8 +551,10 @@ class Project:
     ) -> ModelEntry:
         """Add a new model (blueprint object/text or an existing ``.loom`` path).
 
-        Same-name conflicts are resolved deterministically with a ``(2)`` suffix so
-        two models can never share an export file name.
+        When adding from an existing ``.loom`` file without an explicit ``name``,
+        the default model/export name is the file stem.  Same-name conflicts are
+        resolved deterministically with a ``(2)`` suffix so two models can never
+        share an export file name.
         """
         if source is None and isinstance(blueprint, (str, Path)):
             # Accept an existing .loom path positionally as well.
@@ -536,11 +565,15 @@ class Project:
                 pass
         if (blueprint is None) == (source is None):
             raise ValueError("add_model() needs exactly one of blueprint= or source=")
+        source_path: Path | None = None
         if source is not None:
-            text = Path(source).read_text(encoding="utf-8")
+            source_path = Path(source)
+            text = source_path.read_text(encoding="utf-8")
             _blueprint_text(text)  # validate before touching the project
         else:
             text = _blueprint_text(blueprint)
+        if source_path is not None and (name is None or not str(name).strip()):
+            name = source_path.stem
         final_name = self.unique_model_name(clean_model_name(name))
         if model_id is not None:
             if any(entry.model_id == model_id for entry in self._models):
@@ -581,7 +614,8 @@ class Project:
             raise ValueError(f"model files must live under {MODELS_DIR}/: {resolved}")
         text = resolved.read_text(encoding="utf-8")
         _blueprint_text(text)
-        final_name = self.unique_model_name(clean_model_name(name or resolved.stem))
+        requested_name = str(name).strip() if name is not None else ""
+        final_name = self.unique_model_name(clean_model_name(requested_name or resolved.stem))
         python_rel, config_rel = _default_exports(final_name)
         now = _now()
         entry = ModelEntry(

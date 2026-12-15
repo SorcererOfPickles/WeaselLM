@@ -27,7 +27,7 @@ import pytest
 from weasellm.presets.llama import build_llama_preset
 from weasellm.project import Project
 from weasellm.ui import app as app_module
-from weasellm.ui import file_browser
+from weasellm.ui import browser_state, file_browser
 from weasellm.ui.state import AppState
 
 
@@ -564,3 +564,206 @@ def test_project_panel_real_viewport_list_rename_duplicate_export(
     assert names.count("train.py") == 1
     assert not any(p.is_dir() for p in exports.iterdir())
     assert "已导出全部 3 个模型" in state.last_log
+
+
+# ---------------------------------------------------------------------------
+# Default model/export names follow the .loom file stem
+# ---------------------------------------------------------------------------
+def _loom_text() -> str:
+    return _small_llama().model_dump_json(indent=2, by_alias=True)
+
+
+def test_default_model_and_export_names_use_the_loom_file_stem(tmp_path: Path) -> None:
+    project = Project.create(tmp_path / "proj")
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    for filename in ("光子 模型.loom", "Photon loop ffn mod.loom"):
+        (sources / filename).write_text(_loom_text(), encoding="utf-8")
+
+    # Adding an existing .loom without an explicit name defaults to the file stem.
+    first = project.add_model(source=sources / "光子 模型.loom")
+    second = project.add_model(source=sources / "Photon loop ffn mod.loom")
+    assert first.name == "光子 模型"
+    assert second.name == "Photon loop ffn mod"
+    assert first.path == "models/光子 模型.loom"
+    assert second.path == "models/Photon loop ffn mod.loom"
+
+    results = {r.model_id: r for r in project.export_all()}
+    for entry, stem in ((first, "光子 模型"), (second, "Photon loop ffn mod")):
+        result = results[entry.model_id]
+        assert result.name == stem
+        assert result.python_path == project.exports_dir / f"{stem}.py"
+        assert result.config_path == project.exports_dir / f"{stem}.json"
+        config = json.loads(result.config_path.read_text(encoding="utf-8"))
+        assert config["model_file"] == f"{stem}.py"
+        assert config["model_name"] == stem
+
+    # A model that already has a project name keeps it (renamed models stay renamed).
+    renamed = project.rename_model(first.model_id, "改名 模型")
+    assert renamed.name == "改名 模型"
+    result = project.export_model(renamed.model_id)
+    assert result.name == "改名 模型"
+    assert result.python_path.name == "改名 模型.py"
+    assert not (project.exports_dir / "光子 模型.py").exists()
+
+
+def test_registered_loom_and_index_entry_without_name_use_the_stem(tmp_path: Path) -> None:
+    project = Project.create(tmp_path / "proj")
+    for stem in ("中文 模型", "name with spaces"):
+        source = tmp_path / f"{stem}.loom"
+        source.write_text(_loom_text(), encoding="utf-8")
+        target = project.models_dir / source.name
+        shutil.copy(source, target)
+        entry = project.register_model_file(target)
+        assert entry.name == stem
+        result = project.export_model(entry.model_id)
+        assert result.name == stem
+        assert result.python_path.name == f"{stem}.py"
+        assert result.config_path.name == f"{stem}.json"
+
+    # Hand-written / older project.json entries without a "name" fall back to the
+    # loom file's stem when the project is reopened.
+    unnamed = project.models_dir / "无 名 模型.loom"
+    unnamed.write_text(_loom_text(), encoding="utf-8")
+    index = json.loads(project.index_path.read_text(encoding="utf-8"))
+    index["models"].append(
+        {"model_id": "m_missing_name", "path": "models/无 名 模型.loom"}
+    )
+    project.index_path.write_text(
+        json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    reopened = Project.open(project.root)
+    entry = reopened.get_model("m_missing_name")
+    assert entry.name == "无 名 模型"
+    result = reopened.export_model(entry.model_id)
+    assert result.name == "无 名 模型"
+    assert result.python_path.name == "无 名 模型.py"
+    assert result.config_path.name == "无 名 模型.json"
+
+
+def test_saving_a_model_into_a_project_uses_the_stem_and_remembers_the_project(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv(file_browser.STATE_ENV, str(tmp_path / "file_browser.json"))
+    project = Project.create(tmp_path / "proj")
+    state = AppState()
+    state.blueprint = _small_llama()
+    target = project.models_dir / "光子 loop 模型.loom"
+    state.save_loom(target)
+
+    reopened = Project.open(project.root)
+    entry = reopened.model_for_path(target)
+    assert entry is not None
+    assert entry.name == "光子 loop 模型"
+    result = reopened.export_model(entry.model_id)
+    assert result.name == "光子 loop 模型"
+    assert result.python_path.name == "光子 loop 模型.py"
+    assert browser_state.last_project_root() == project.root
+
+
+def test_project_create_and_open_remember_the_last_environment(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv(file_browser.STATE_ENV, str(tmp_path / "file_browser.json"))
+    first = Project.create(tmp_path / "first")
+    assert browser_state.last_project_root() == first.root
+    second = Project.create(tmp_path / "second")
+    assert browser_state.last_project_root() == second.root
+    reopened = Project.open(first.root)
+    assert browser_state.last_project_root() == reopened.root
+    payload = json.loads((tmp_path / "file_browser.json").read_text(encoding="utf-8"))
+    assert payload["last_project_root"] == str(first.root)
+
+
+# ---------------------------------------------------------------------------
+# File-dialog defaults: current/last project environment
+# ---------------------------------------------------------------------------
+@pytest.fixture()
+def dpg(tmp_path: Path, monkeypatch):
+    """A headless DearPyGui context with an isolated remembered-state file."""
+    import dearpygui.dearpygui as module
+
+    try:
+        module.create_context()
+    except Exception as exc:  # noqa: BLE001 - no GL/X context
+        pytest.skip(f"GUI test skipped: dearpygui cannot create a context: {exc}")
+    monkeypatch.setenv(file_browser.STATE_ENV, str(tmp_path / "file_browser.json"))
+    try:
+        yield module
+    finally:
+        with contextlib.suppress(Exception):
+            module.destroy_context()
+
+
+def test_open_save_export_dialog_defaults_follow_the_current_project(dpg, tmp_path: Path) -> None:
+    project = Project.create(tmp_path / "proj")
+    loom = project.models_dir / "Photon loop ffn mod.loom"
+    loom.write_text(_loom_text(), encoding="utf-8")
+    state = AppState()
+    state.load_loom(loom)
+    assert state.project_root == project.root
+
+    tags = app_module.build_ui(state)
+    open_dialog = tags["open_browser"]("open")
+    assert open_dialog.current_dir == project.models_dir
+    save_dialog = tags["open_browser"]("save")
+    assert save_dialog.current_dir == project.models_dir
+    assert save_dialog.default_name == "Photon loop ffn mod"
+    export_dialog = tags["open_browser"]("export")
+    assert export_dialog.current_dir == project.exports_dir
+
+    # A browser navigation persists last_dir without erasing the project context.
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    assert export_dialog.navigate(scratch) is True
+    payload = json.loads((tmp_path / "file_browser.json").read_text(encoding="utf-8"))
+    assert payload["last_project_root"] == str(project.root)
+    assert payload["last_dir"] == str(scratch.resolve())
+
+
+def test_dialog_defaults_remember_last_project_across_app_restart(dpg, tmp_path: Path) -> None:
+    state_one = AppState()
+    tags_one = app_module.build_ui(state_one)
+    project = tags_one["project_new"](tmp_path / "proj")
+    assert project is not None
+    payload = json.loads((tmp_path / "file_browser.json").read_text(encoding="utf-8"))
+    assert payload["last_project_root"] == str(project.root)
+
+    # Simulate closing and reopening the studio: fresh state, no open project.
+    dpg.destroy_context()
+    dpg.create_context()
+    state_two = AppState()
+    assert state_two.project_root is None and state_two.project_path is None
+    tags_two = app_module.build_ui(state_two)
+    assert tags_two["open_browser"]("open").current_dir == project.models_dir
+    assert tags_two["open_browser"]("save").current_dir == project.models_dir
+    assert tags_two["open_browser"]("export").current_dir == project.exports_dir
+
+
+def test_standalone_loom_dialog_falls_back_to_the_document_folder(dpg, tmp_path: Path) -> None:
+    standalone = tmp_path / "solo" / "我的 模型.loom"
+    standalone.parent.mkdir(parents=True)
+    standalone.write_text(_loom_text(), encoding="utf-8")
+    state = AppState()
+    state.load_loom(standalone)
+    assert state.project_root is None
+
+    tags = app_module.build_ui(state)
+    dialog = tags["open_browser"]("save")
+    assert dialog.current_dir == standalone.parent.resolve()
+    assert dialog.default_name == "我的 模型"
+
+
+def test_project_export_current_defaults_to_the_loom_file_stem(dpg, tmp_path: Path) -> None:
+    project = Project.create(tmp_path / "proj")
+    loom = project.models_dir / "导出 当前 模型.loom"
+    loom.write_text(_loom_text(), encoding="utf-8")
+    state = AppState()
+    state.load_loom(loom)
+    tags = app_module.build_ui(state)
+
+    result = tags["project_export_current"]()
+    assert result is not None
+    assert result.name == "导出 当前 模型"
+    assert (project.exports_dir / "导出 当前 模型.py").is_file()
+    assert (project.exports_dir / "导出 当前 模型.json").is_file()

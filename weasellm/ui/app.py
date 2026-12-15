@@ -17,8 +17,11 @@ from weasellm.registry.nodes import NODE_REGISTRY, resolve_node_ports
 from weasellm.schema import ArchBlueprint, EdgeDef, NodeDef, NodeType
 from weasellm.runtime_caps import detect_compute_backend
 from weasellm.formatting import format_params
+from weasellm.project import EXPORTS_DIR as PROJECT_EXPORTS_DIR
+from weasellm.project import MODELS_DIR as PROJECT_MODELS_DIR
 from weasellm.project import PROJECT_INDEX as PROJECT_INDEX_NAME
 from weasellm.project import Project
+from weasellm.ui import browser_state
 from weasellm.ui.canvas import (
     canvas_center_graph_position,
     capture_live_sizes,
@@ -2960,12 +2963,70 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         state.export_dir = target
         _run_dry_run(verify=False)
 
+    def _current_project_root() -> Path | None:
+        """Project root that owns the current document or the open project."""
+        if state.project_path is not None:
+            try:
+                project = Project.find_for_path(state.project_path)
+            except Exception:  # noqa: BLE001 - a broken index must not break dialogs
+                project = None
+            if project is not None:
+                return project.root
+        if state.project_root is not None:
+            try:
+                return Project.open(state.project_root).root
+            except Exception:  # noqa: BLE001 - stale/deleted project folder
+                return None
+        return None
+
+    def _dialog_project_root() -> Path | None:
+        """Project context for file dialogs: current project, else last used."""
+        root = _current_project_root()
+        if root is None:
+            try:
+                root = browser_state.last_project_root()
+            except Exception:  # noqa: BLE001 - persisted state is only a convenience
+                root = None
+        if root is not None:
+            try:
+                browser_state.remember_project_root(root)
+            except Exception:  # noqa: BLE001
+                pass
+        return root
+
+    def _remember_project_root(root: Path) -> None:
+        try:
+            browser_state.remember_project_root(root)
+        except Exception:  # noqa: BLE001 - never fail a project action on the state file
+            pass
+
+    def _project_dialog_dir(project_root: Path, mode: str) -> Path:
+        """models/ for Open/Save, exports/ for Export; the root as a fallback."""
+        if mode == "export":
+            candidate = project_root / PROJECT_EXPORTS_DIR
+        else:
+            candidate = project_root / PROJECT_MODELS_DIR
+        try:
+            if candidate.is_dir():
+                return candidate
+        except OSError:
+            pass
+        return project_root
+
     def _open_browser(mode: str) -> FileBrowserDialog:
         """Open the studio's single in-app file browser (save / open / export)."""
         nonlocal _file_browser
         if _file_browser is not None:
             _file_browser.close()
-        project_dir = state.project_path.parent if state.project_path is not None else None
+        project_root = _dialog_project_root()
+        if project_root is not None:
+            project_dir = _project_dialog_dir(project_root, mode)
+        elif state.project_path is not None:
+            # Standalone .loom with no project context: keep the old behaviour of
+            # starting next to the current document.
+            project_dir = state.project_path.parent
+        else:
+            project_dir = None
         if mode == "open":
             dialog = FileBrowserDialog(
                 mode="open",
@@ -2975,14 +3036,16 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 on_accept=_load_loom_path,
             )
         elif mode == "export":
+            if project_root is not None:
+                export_start = project_dir
+            elif state.export_dir is not None:
+                export_start = Path(state.export_dir)
+            else:
+                export_start = Path.home() / "weasellm_exports"
             dialog = FileBrowserDialog(
                 mode="directory",
                 title="选择导出目录 / EXPORT TO…" if not is_en() else "EXPORT TO…",
-                start_dir=(
-                    Path(state.export_dir)
-                    if state.export_dir is not None
-                    else Path.home() / "weasellm_exports"
-                ),
+                start_dir=export_start,
                 extension="",
                 on_accept=_accept_export_dir,
             )
@@ -2991,7 +3054,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 mode="save",
                 title="保存工程 / SAVE PROJECT" if not is_en() else "SAVE PROJECT",
                 start_dir=project_dir,
-                default_name=state.project_path.name if state.project_path is not None else "untitled",
+                # The file extension is kept in the Type field; the default model
+                # name is the loom file stem.
+                default_name=state.project_path.stem if state.project_path is not None else "untitled",
                 extension=".loom",
                 # A first save stores the whole model as a project package folder
                 # (<name>/<name>.loom + full_model/ + wind_tunnel/); saving into an
@@ -3231,6 +3296,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             _log(f"新建工程失败: {exc}")
             return None
         state.project_root = project.root
+        _remember_project_root(project.root)
         project_ui["selected_id"] = None
         _project_refresh_panel()
         _log(f"已创建工程: {project.root}")
@@ -3244,7 +3310,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             mode="open",
             title="打开工程 / OPEN PROJECT" if not is_en() else "OPEN PROJECT",
             start_dir=(
-                state.project_root if state.project_root is not None else Path.home()
+                state.project_root
+                if state.project_root is not None
+                else browser_state.last_project_root() or Path.home()
             ),
             extension=".json",
             on_accept=_project_open_at,
@@ -3264,6 +3332,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             _log(f"打开工程失败: {exc}")
             return None
         state.project_root = project.root
+        _remember_project_root(project.root)
         project_ui["selected_id"] = None
         entry = project.current_model()
         if entry is not None and project.resolve_path(entry.path).is_file():
@@ -3298,6 +3367,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             return None
         state.project_path = project.resolve_path(entry.path)
         state.project_root = project.root
+        _remember_project_root(project.root)
         state.dirty = False
         project_ui["selected_id"] = entry.model_id
         _project_refresh_panel(entry.model_id)
