@@ -13,6 +13,17 @@ _TABLE: dict[str, tuple[str, str]] = {
     "menu.help": ("帮助", "Help"),
     "menu.language": ("语言", "Language"),
     "menu.add_node": ("添加节点", "Add Node"),
+    "menu.project": ("工程", "Project"),
+    # project (lightweight multi-model project)
+    "project.new": ("新建工程…", "New Project…"),
+    "project.open": ("打开工程…", "Open Project…"),
+    "project.models": ("模型列表", "Model List"),
+    "project.add_current": ("添加当前模型到工程", "Add Current Model"),
+    "project.open_selected": ("打开选中模型", "Open Selected Model"),
+    "project.rename": ("重命名模型…", "Rename Model…"),
+    "project.duplicate": ("复制模型", "Duplicate Model"),
+    "project.export_current": ("导出当前模型", "Export Current Model"),
+    "project.export_all": ("导出全部模型", "Export All Models"),
     # file menu
     "file.new": ("新建空白模型", "New Blank Model"),
     "file.open": ("打开工程 (.loom)…  [Ctrl+O]", "Open Project (.loom)…  [Ctrl+O]"),

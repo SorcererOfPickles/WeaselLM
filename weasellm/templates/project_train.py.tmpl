@@ -1,0 +1,336 @@
+"""Shared training entry for all models exported by a WeaselLM project.
+
+Every model has its own flat pair in ``exports/``: ``<name>.py`` (generated model
+source) and ``<name>.json`` (config).  This one script trains any of them:
+
+    python exports/train.py --model "exports/模型 A.py" --steps 10
+    python exports/train.py --model exports/lin.py --config exports/lin.json
+
+The model is loaded *by file path* with importlib (never ``import name``), so
+Unicode names and names with spaces work.  Only the documented name-free
+interface is used: ``SEMANTICS`` for the vocabulary/roles and the model's
+``FORWARD`` for the forward pass.  The config defaults to the same-stem JSON
+next to the model; an explicit --config is accepted after a compatibility check
+(model_file / semantics must match the loaded model).
+
+When run from inside a project, every run is stored under
+``runs/<model_id>/<run_id>/`` with an immutable ``architecture.json`` snapshot
+and a ``run.json`` record of the config and training parameters, so later model
+edits never rewrite history.  The generated model file itself is never touched.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import re
+import shutil
+import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+_ILLEGAL_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_SEMANTICS_KEYS = (
+    "embedding",
+    "head",
+    "layers",
+    "final_norm",
+    "extra_heads",
+    "tied",
+    "vocab_size",
+    "d_model",
+    "n_layers",
+)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _safe_stem(name: str) -> str:
+    cleaned = _ILLEGAL_FILENAME_CHARS.sub("_", str(name).strip()).rstrip(" .")
+    if not cleaned:
+        cleaned = "model"
+    if cleaned.upper() in {
+        "CON", "PRN", "AUX", "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }:
+        cleaned = f"_{cleaned}"
+    return cleaned
+
+
+def _import_model_file(path: Path):
+    """Execute one generated model file and return the module object."""
+    module_name = f"_weasellm_project_model_{uuid.uuid4().hex[:8]}"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"train.py: cannot import the generated model from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _project_root_for(model_path: Path) -> Path | None:
+    for candidate in (model_path.resolve(), Path(__file__).resolve()):
+        for parent in (candidate, *candidate.parents):
+            if (parent / "project.json").is_file():
+                return parent
+    return None
+
+
+def resolve_model_path(args, script_dir: Path, project_root: Path | None) -> Path:
+    if args.model:
+        return Path(args.model).expanduser()
+    if project_root is not None and (project_root / "project.json").is_file():
+        index = json.loads((project_root / "project.json").read_text(encoding="utf-8"))
+        entries = index.get("models") or []
+        current = index.get("current_model")
+        entry = next((e for e in entries if e.get("model_id") == current), None)
+        if entry is None and len(entries) == 1:
+            entry = entries[0]
+        if entry is not None:
+            exports = entry.get("exports") if isinstance(entry.get("exports"), dict) else {}
+            recorded = exports.get("python") or f"exports/{_safe_stem(entry.get('name', 'model'))}.py"
+            return (project_root / recorded).resolve()
+    raise SystemExit(
+        "train.py: --model is required (pass the path to an exported model .py)."
+    )
+
+
+def resolve_config_path(model_path: Path, explicit: str | None) -> Path:
+    """Default config is matched to the model by name (foo.py -> foo.json)."""
+    if explicit:
+        return Path(explicit).expanduser()
+    return model_path.with_suffix(".json")
+
+
+def load_config(config_path: Path, *, explicit: bool) -> dict:
+    if not config_path.is_file():
+        if explicit:
+            raise SystemExit(f"train.py: config not found: {config_path}")
+        raise SystemExit(
+            f"train.py: no config found next to {config_path.stem}.py; expected {config_path} "
+            "or pass --config <path>."
+        )
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"train.py: cannot read config {config_path}: {exc}") from None
+    if not isinstance(config, dict):
+        raise SystemExit(f"train.py: config {config_path} must be a JSON object")
+    return config
+
+
+def check_config_compatible(module, model_path: Path, config: dict, config_path: Path) -> None:
+    """Refuse a config that was exported for a different model/architecture."""
+    semantics = getattr(module, "SEMANTICS", None)
+    if not isinstance(semantics, dict):
+        raise SystemExit(f"train.py: {model_path.name} does not expose a SEMANTICS dict")
+    recorded = config.get("model_file") or config.get("model_path")
+    if isinstance(recorded, str) and recorded.strip():
+        recorded_name = Path(recorded.strip()).name
+        if recorded_name and recorded_name != model_path.name:
+            raise SystemExit(
+                f"train.py: config {config_path.name} was exported for model file "
+                f"{recorded_name!r}, not {model_path.name!r} (incompatible config)."
+            )
+    cfg_sem = config.get("semantics")
+    if isinstance(cfg_sem, dict):
+        for key in _SEMANTICS_KEYS:
+            if key in cfg_sem and key in semantics and cfg_sem[key] != semantics[key]:
+                raise SystemExit(
+                    f"train.py: config {config_path.name} does not match {model_path.name}: "
+                    f"semantics.{key} differs (config={cfg_sem[key]!r}, model={semantics[key]!r})."
+                )
+    for key in ("vocab_size", "d_model", "n_layers", "tied"):
+        if key in config and key in semantics and config[key] != semantics[key]:
+            raise SystemExit(
+                f"train.py: config {config_path.name} does not match {model_path.name}: "
+                f"{key} differs (config={config[key]!r}, model={semantics[key]!r})."
+            )
+
+
+def _model_identity(model_path: Path, config: dict) -> tuple[str, str]:
+    model_id = str(config.get("model_id") or "").strip()
+    model_name = str(config.get("model_name") or "").strip() or model_path.stem
+    if not model_id:
+        model_id = f"m_{hashlib.sha256(model_path.name.encode('utf-8')).hexdigest()[:12]}"
+    return model_id, model_name
+
+
+def _validate_run_id(run_id: str) -> str:
+    text = str(run_id).strip()
+    if not text or text in (".", "..") or any(sep in text for sep in ("/", "\\")):
+        raise SystemExit(f"train.py: invalid --run-id: {run_id!r}")
+    if _safe_stem(text) != text or text.endswith("."):
+        raise SystemExit(f"train.py: invalid --run-id: {run_id!r}")
+    return text
+
+
+def prepare_run(
+    args,
+    model_path: Path,
+    config: dict,
+    config_path: Path,
+    project_root: Path | None,
+) -> dict | None:
+    """Create runs/<model_id>/<run_id>/ with snapshot + initial record, or None."""
+    if args.no_record:
+        return None
+    if args.runs_dir:
+        runs_root = Path(args.runs_dir).expanduser().resolve()
+    elif project_root is not None:
+        runs_root = project_root / "runs"
+    else:
+        return None
+    model_id, model_name = _model_identity(model_path, config)
+    if args.run_id:
+        run_id = _validate_run_id(args.run_id)
+    else:
+        prefix = f"run-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+        while True:
+            run_id = f"{prefix}-{uuid.uuid4().hex[:6]}"
+            if not (runs_root / model_id / run_id).exists():
+                break
+    run_dir = runs_root / model_id / run_id
+    if run_dir.exists():
+        raise SystemExit(f"train.py: run already exists (immutable history): {run_dir}")
+    run_dir.mkdir(parents=True, exist_ok=False)
+    snapshot_path = run_dir / "architecture.json"
+    source_rel = config.get("source")
+    snapshot = None
+    if isinstance(source_rel, str) and source_rel.strip():
+        source_path = Path(source_rel)
+        if not source_path.is_absolute() and project_root is not None:
+            source_path = project_root / source_path
+        if source_path.is_file():
+            shutil.copyfile(source_path, snapshot_path)
+            snapshot = "architecture.json"
+    record = {
+        "schema_version": 1,
+        "model_id": model_id,
+        "model_name": model_name,
+        "run_id": run_id,
+        "created_at": _now(),
+        "status": "running",
+        "model_file": str(model_path.resolve()),
+        "config_file": str(config_path.resolve()),
+        "architecture_snapshot": snapshot,
+        "architecture_hash": (
+            "sha256:" + hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
+            if snapshot
+            else None
+        ),
+        "config": config,
+        "training": {
+            "steps": int(args.steps),
+            "batch_size": int(args.batch_size),
+            "seq_len": int(args.seq_len),
+            "device": str(args.device),
+        },
+        "results": {},
+    }
+    (run_dir / "run.json").write_text(
+        json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    return {"run_dir": run_dir, "record": record}
+
+
+def finish_run(run: dict | None, *, status: str, results: dict | None = None) -> None:
+    if run is None:
+        return
+    record = run["record"]
+    record["status"] = status
+    record["finished_at"] = _now()
+    if results:
+        record.setdefault("results", {}).update(results)
+    (run["run_dir"] / "run.json").write_text(
+        json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--model", default=None, help="path to the exported model .py")
+    parser.add_argument(
+        "--config",
+        default=None,
+        help="explicit config JSON (default: same-stem .json next to the model)",
+    )
+    parser.add_argument("--steps", type=int, default=10, help="training steps (default 10)")
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--seq-len", type=int, default=64)
+    parser.add_argument("--device", default="auto", help="auto, cpu, cuda or cuda:N")
+    parser.add_argument("--run-id", default=None, help="run id (default: timestamped)")
+    parser.add_argument("--runs-dir", default=None, help="override the runs directory")
+    parser.add_argument("--no-record", action="store_true", help="do not save a run record/checkpoint")
+    args = parser.parse_args(argv)
+
+    script_dir = Path(__file__).resolve().parent
+    project_root = _project_root_for(script_dir / "train.py")
+    model_path = resolve_model_path(args, script_dir, project_root)
+    if not model_path.is_file():
+        raise SystemExit(f"train.py: model file not found: {model_path}")
+    config_path = resolve_config_path(model_path, args.config)
+    config = load_config(config_path, explicit=bool(args.config))
+    module = _import_model_file(model_path)
+    check_config_compatible(module, model_path, config, config_path)
+    SEMANTICS = module.SEMANTICS
+    WeaselLMModel = module.WeaselLMModel
+
+    import torch
+
+    if args.device == "auto":
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    else:
+        device = torch.device(args.device)
+    run = prepare_run(args, model_path, config, config_path, project_root)
+    model = WeaselLMModel().to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=3e-4)
+    vocab_size = int(SEMANTICS["vocab_size"])
+    print(
+        f"model={model_path.resolve()} config={config_path.resolve()} "
+        f"embedding={SEMANTICS['embedding']} head={SEMANTICS['head']} "
+        f"layers={SEMANTICS['layers']} tied={SEMANTICS['tied']}"
+    )
+    if run is not None:
+        print(f"run={run['run_dir']}")
+    final_loss = None
+    try:
+        for step in range(1, args.steps + 1):
+            x = torch.randint(0, vocab_size, (args.batch_size, args.seq_len), device=device)
+            opt.zero_grad(set_to_none=True)
+            _, loss, _ = model.FORWARD(x, labels=x)
+            loss.backward()
+            opt.step()
+            final_loss = float(loss.item())
+            print(f"step {step:02d} | loss={final_loss:.4f}")
+        if run is not None:
+            checkpoint = {
+                "model_state_dict": model.state_dict(),
+                "config": config,
+                "semantics": SEMANTICS,
+                "steps": int(args.steps),
+                "final_loss": final_loss,
+            }
+            torch.save(checkpoint, run["run_dir"] / "checkpoint.pt")
+            finish_run(
+                run,
+                status="completed",
+                results={
+                    "final_loss": final_loss,
+                    "checkpoint": "checkpoint.pt",
+                },
+            )
+    except Exception:
+        finish_run(run, status="failed")
+        raise
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -16,6 +16,9 @@ from weasellm.compiler.weight_binding import BINDABLE_NODE_TYPES
 from weasellm.registry.nodes import NODE_REGISTRY, resolve_node_ports
 from weasellm.schema import ArchBlueprint, EdgeDef, NodeDef, NodeType
 from weasellm.runtime_caps import detect_compute_backend
+from weasellm.formatting import format_params
+from weasellm.project import PROJECT_INDEX as PROJECT_INDEX_NAME
+from weasellm.project import Project
 from weasellm.ui.canvas import (
     canvas_center_graph_position,
     capture_live_sizes,
@@ -507,6 +510,62 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.add_text(t("panel.log"), tag="log_title", color=get_tokens()["accent"])
             dpg.add_text(state.last_log, tag="log_text", wrap=560)
 
+    # Lightweight multi-model Project panel: model list, rename, duplicate and
+    # flat export (current / all).  Hidden until Project -> Model List is opened.
+    with dpg.window(
+        tag="project_window",
+        label="工程 / PROJECT",
+        show=False,
+        width=640,
+        height=540,
+        pos=[160, 110],
+    ):
+        dpg.add_text("当前工程: (未打开)" if not is_en() else "Project: (none)", tag="project_path_text", wrap=600)
+        with dpg.group(horizontal=True):
+            dpg.add_button(label=t("project.new"), tag="project_new_btn", callback=lambda: _project_new_dialog())
+            dpg.add_button(label=t("project.open"), tag="project_open_btn", callback=lambda: _project_open_dialog())
+            dpg.add_button(
+                label=t("project.add_current"),
+                tag="project_add_btn",
+                callback=lambda: _project_add_current(),
+            )
+        dpg.add_separator()
+        dpg.add_text("模型列表（名称 / 参数）" if not is_en() else "Models (name / params)", tag="project_list_title")
+        dpg.add_listbox(
+            [],
+            tag="project_model_list",
+            num_items=8,
+            width=-1,
+            callback=lambda _s, _a: _project_refresh_detail(),
+        )
+        dpg.add_text("", tag="project_model_detail", wrap=600)
+        dpg.add_button(
+            label=t("project.open_selected"),
+            tag="project_open_model_btn",
+            callback=lambda: _project_open_selected(),
+        )
+        with dpg.group(horizontal=True):
+            dpg.add_input_text(
+                tag="project_rename_input",
+                hint="新名称 / New name",
+                width=260,
+            )
+            dpg.add_button(label=t("project.rename"), tag="project_rename_btn", callback=lambda: _project_rename())
+            dpg.add_button(
+                label=t("project.duplicate"), tag="project_duplicate_btn", callback=lambda: _project_duplicate()
+            )
+        with dpg.group(horizontal=True):
+            dpg.add_button(
+                label=t("project.export_current"),
+                tag="project_export_current_btn",
+                callback=lambda: _project_export_current(),
+            )
+            dpg.add_button(
+                label=t("project.export_all"),
+                tag="project_export_all_btn",
+                callback=lambda: _project_export_all(),
+            )
+
     with dpg.window(tag="main_window", label="WeaselLM Studio (v0.4.0)"):
         with dpg.menu_bar():
             with dpg.menu(label=t("menu.file"), tag="menu_file"):
@@ -519,6 +578,19 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                     label="导出代码到… / Export Code to…",
                     callback=lambda: _open_export_panel(),
                 )
+            with dpg.menu(label=t("menu.project"), tag="menu_project"):
+                dpg.add_menu_item(label=t("project.new"), callback=lambda: _project_new_dialog())
+                dpg.add_menu_item(label=t("project.open"), callback=lambda: _project_open_dialog())
+                dpg.add_separator()
+                dpg.add_menu_item(label=t("project.models"), callback=lambda: _project_show_window())
+                dpg.add_menu_item(label=t("project.add_current"), callback=lambda: _project_add_current())
+                dpg.add_menu_item(label=t("project.rename"), callback=lambda: _project_show_window())
+                dpg.add_menu_item(label=t("project.duplicate"), callback=lambda: _project_duplicate())
+                dpg.add_separator()
+                dpg.add_menu_item(
+                    label=t("project.export_current"), callback=lambda: _project_export_current()
+                )
+                dpg.add_menu_item(label=t("project.export_all"), callback=lambda: _project_export_all())
             with dpg.menu(label=t("menu.presets"), tag="menu_presets"):
                 dpg.add_menu_item(label=t("preset.llama"), callback=lambda: _switch_preset("llama"))
                 dpg.add_menu_item(label=t("preset.looped"), callback=lambda: _switch_preset("looped"))
@@ -2343,6 +2415,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.configure_item("menu_edit", label=t("menu.edit"))
         if dpg.does_item_exist("menu_actions"):
             dpg.configure_item("menu_actions", label=t("menu.actions"))
+        if dpg.does_item_exist("menu_project"):
+            dpg.configure_item("menu_project", label=t("menu.project"))
+        _project_refresh_panel()
         if dpg.does_item_exist("wt_plot"):
             dpg.configure_item("wt_plot", label=t("panel.plot"))
         if dpg.does_item_exist("wt_x_axis"):
@@ -2867,6 +2942,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         _invalidate_camera_keys()
         zoom_state["refresh_all"] = True
         dpg.set_value("log_text", state.last_log)
+        _project_refresh_panel()
 
     def _on_loom_selected(sender=None, app_data=None) -> None:
         """Compatibility seam for callers handing over a native-dialog payload."""
@@ -2984,6 +3060,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                 dpg.set_value("log_text", state.last_log)
             return
         _set_title_from_project()
+        _project_refresh_panel()
         if dpg.does_item_exist("log_text"):
             dpg.set_value("log_text", state.last_log)
 
@@ -2999,7 +3076,379 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.set_value("log_text", state.last_log)
             return
         _set_title_from_project()
+        _project_refresh_panel()
         dpg.set_value("log_text", state.last_log)
+
+    # ------------------------------------------------------------------
+    # Lightweight Project manager: several independent models, one flat exports/
+    # ------------------------------------------------------------------
+    project_ui: dict[str, object] = {"selected_id": None}
+
+    def _project() -> Project | None:
+        if state.project_root is None:
+            return None
+        try:
+            project = Project.open(state.project_root)
+        except Exception as exc:  # noqa: BLE001 - a bad index must not crash the studio
+            _log(f"工程索引读取失败: {exc}")
+            return None
+        if state.project_root != project.root:
+            state.project_root = project.root
+        return project
+
+    def _project_selected_entry(project: Project | None = None):
+        project = project or _project()
+        if project is None:
+            return None
+        raw = None
+        if dpg.does_item_exist("project_model_list"):
+            try:
+                raw = dpg.get_value("project_model_list")
+            except Exception:  # noqa: BLE001
+                raw = None
+        if raw:
+            for entry in project.list_models():
+                if entry.name == str(raw):
+                    project_ui["selected_id"] = entry.model_id
+                    return entry
+        selected_id = project_ui.get("selected_id")
+        if selected_id:
+            try:
+                return project.get_model(str(selected_id))
+            except KeyError:
+                project_ui["selected_id"] = None
+        return project.current_model()
+
+    def _model_params_hint(project: Project, entry) -> str:
+        try:
+            active = (
+                project.model_for_path(state.project_path)
+                if state.project_path is not None
+                else None
+            )
+            if active is not None and active.model_id == entry.model_id and state.inf_full is not None:
+                return format_params(state.inf_full.ledger.total_params)
+            snapshot = project.snapshot_model(entry)
+            if snapshot.get("params") is not None:
+                return format_params(int(snapshot["params"]))
+        except Exception:  # noqa: BLE001 - the hint is informational only
+            pass
+        return "—"
+
+    def _project_refresh_detail() -> None:
+        if not dpg.does_item_exist("project_model_detail"):
+            return
+        project = _project()
+        if project is None:
+            dpg.set_value("project_model_detail", "")
+            return
+        entry = _project_selected_entry(project)
+        if entry is None:
+            dpg.set_value(
+                "project_model_detail",
+                "（尚无模型，点击“添加当前模型到工程”）" if not is_en() else "(no models yet)",
+            )
+            return
+        exported = (
+            project.resolve_path(entry.python_path).is_file()
+            and project.resolve_path(entry.config_path).is_file()
+        )
+        dpg.set_value(
+            "project_model_detail",
+            f"{entry.name}\nmodel_id: {entry.model_id}\n蓝图: {entry.path}\n"
+            f"导出: {entry.python_path if exported else '未导出'}  "
+            f"参数: {_model_params_hint(project, entry)}",
+        )
+
+    def _project_refresh_panel(select_id: str | None = None) -> None:
+        if not dpg.does_item_exist("project_model_list"):
+            return
+        project = _project()
+        if project is None:
+            dpg.configure_item("project_model_list", items=[])
+            if dpg.does_item_exist("project_path_text"):
+                dpg.set_value(
+                    "project_path_text",
+                    "当前工程: (未打开)" if not is_en() else "Project: (none)",
+                )
+            project_ui["selected_id"] = None
+            _project_refresh_detail()
+            return
+        entries = project.list_models()
+        names = [entry.name for entry in entries]
+        ids = {entry.model_id for entry in entries}
+        target_id = select_id or project_ui.get("selected_id")
+        if target_id not in ids:
+            current = project.current_model()
+            target_id = (
+                current.model_id
+                if current is not None
+                else (entries[0].model_id if entries else None)
+            )
+        project_ui["selected_id"] = target_id
+        dpg.configure_item("project_model_list", items=names)
+        selected_name = next(
+            (entry.name for entry in entries if entry.model_id == target_id), ""
+        )
+        try:
+            dpg.set_value("project_model_list", selected_name)
+        except Exception:  # noqa: BLE001
+            pass
+        if dpg.does_item_exist("project_path_text"):
+            dpg.set_value("project_path_text", f"当前工程: {project.root}")
+        _project_refresh_detail()
+
+    def _project_show_window() -> None:
+        if dpg.does_item_exist("project_window"):
+            dpg.configure_item("project_window", show=True)
+        project = _project()
+        _project_refresh_panel()
+        if project is None:
+            _log("尚未打开工程：请先新建或打开工程（工程菜单）" if not is_en() else "No project open")
+
+    def _project_new_dialog():
+        nonlocal _file_browser
+        if _file_browser is not None:
+            _file_browser.close()
+        dialog = FileBrowserDialog(
+            mode="save",
+            title="新建工程 / NEW PROJECT" if not is_en() else "NEW PROJECT",
+            start_dir=Path.home(),
+            default_name="weasellm_project",
+            extension="",
+            package=False,
+            on_accept=_project_create_at,
+        )
+        _file_browser = dialog
+        dialog.open()
+        return dialog
+
+    def _project_create_at(path) -> None:
+        target = Path(path)
+        try:
+            project = Project.create(target)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"新建工程失败: {exc}")
+            return None
+        state.project_root = project.root
+        project_ui["selected_id"] = None
+        _project_refresh_panel()
+        _log(f"已创建工程: {project.root}")
+        return project
+
+    def _project_open_dialog():
+        nonlocal _file_browser
+        if _file_browser is not None:
+            _file_browser.close()
+        dialog = FileBrowserDialog(
+            mode="open",
+            title="打开工程 / OPEN PROJECT" if not is_en() else "OPEN PROJECT",
+            start_dir=(
+                state.project_root if state.project_root is not None else Path.home()
+            ),
+            extension=".json",
+            on_accept=_project_open_at,
+        )
+        _file_browser = dialog
+        dialog.open()
+        return dialog
+
+    def _project_open_at(path) -> None:
+        candidate = Path(path)
+        try:
+            if candidate.is_file() and candidate.name != PROJECT_INDEX_NAME:
+                project = Project.find_for_path(candidate) or Project.open(candidate.parent)
+            else:
+                project = Project.open(candidate.parent if candidate.is_file() else candidate)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"打开工程失败: {exc}")
+            return None
+        state.project_root = project.root
+        project_ui["selected_id"] = None
+        entry = project.current_model()
+        if entry is not None and project.resolve_path(entry.path).is_file():
+            _load_loom_path(project.resolve_path(entry.path))
+            _set_title_from_project()
+            _log(f"已打开工程: {project.root}（当前模型: {entry.name}）")
+        elif entry is not None:
+            _log(f"已打开工程: {project.root}（模型文件缺失: {entry.path}）")
+        else:
+            _log(f"已打开工程: {project.root}（尚无模型）")
+        _project_refresh_panel()
+        return project
+
+    def _project_add_current():
+        project = _project()
+        if project is None:
+            _log("尚未打开工程：请先新建或打开工程" if not is_en() else "No project open")
+            return None
+        if state.project_path is not None and state.project_root == project.root:
+            existing = project.model_for_path(state.project_path)
+            if existing is not None:
+                project.set_current(existing.model_id)
+                project_ui["selected_id"] = existing.model_id
+                _project_refresh_panel(existing.model_id)
+                _log(f"当前模型已在工程中: {existing.name}")
+                return existing
+        name = state.project_path.stem if state.project_path is not None else "model"
+        try:
+            entry = project.add_model(name, state.blueprint, activate=True)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"添加模型失败: {exc}")
+            return None
+        state.project_path = project.resolve_path(entry.path)
+        state.project_root = project.root
+        state.dirty = False
+        project_ui["selected_id"] = entry.model_id
+        _project_refresh_panel(entry.model_id)
+        _set_title_from_project()
+        _log(f"已添加模型到工程: {entry.name} (model_id={entry.model_id})")
+        return entry
+
+    def _project_open_selected():
+        project = _project()
+        if project is None:
+            _log("尚未打开工程：请先新建或打开工程" if not is_en() else "No project open")
+            return None
+        entry = _project_selected_entry(project)
+        if entry is None:
+            _log("工程中还没有模型" if not is_en() else "The project has no models yet")
+            return None
+        path = project.resolve_path(entry.path)
+        if not path.is_file():
+            _log(f"模型文件不存在: {path}")
+            return None
+        _load_loom_path(path)
+        _set_title_from_project()
+        project_ui["selected_id"] = entry.model_id
+        _project_refresh_panel(entry.model_id)
+        return entry
+
+    def _same_resolved(first, second) -> bool:
+        try:
+            return Path(first).resolve() == Path(second).resolve()
+        except OSError:
+            return False
+
+    def _project_rename(new_name: str | None = None):
+        project = _project()
+        if project is None:
+            _log("尚未打开工程：请先新建或打开工程" if not is_en() else "No project open")
+            return None
+        entry = _project_selected_entry(project)
+        if entry is None:
+            _log("工程中还没有模型" if not is_en() else "The project has no models yet")
+            return None
+        if new_name is None and dpg.does_item_exist("project_rename_input"):
+            new_name = dpg.get_value("project_rename_input")
+        name = str(new_name or "").strip()
+        if not name:
+            _log("请输入新的模型名称" if not is_en() else "Enter a new model name")
+            return None
+        old_name = entry.name
+        was_open = state.project_path is not None and _same_resolved(
+            state.project_path, project.resolve_path(entry.path)
+        )
+        try:
+            renamed = project.rename_model(entry.model_id, name)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"重命名失败: {exc}")
+            return None
+        if was_open:
+            state.project_path = project.resolve_path(renamed.path)
+            state.project_root = project.root
+            _set_title_from_project()
+        project_ui["selected_id"] = renamed.model_id
+        _project_refresh_panel(renamed.model_id)
+        if dpg.does_item_exist("project_rename_input"):
+            try:
+                dpg.set_value("project_rename_input", "")
+            except Exception:  # noqa: BLE001
+                pass
+        _log(f"已重命名模型: {old_name} -> {renamed.name}")
+        return renamed
+
+    def _project_duplicate():
+        project = _project()
+        if project is None:
+            _log("尚未打开工程：请先新建或打开工程" if not is_en() else "No project open")
+            return None
+        entry = _project_selected_entry(project)
+        if entry is None:
+            _log("工程中还没有模型" if not is_en() else "The project has no models yet")
+            return None
+        try:
+            duplicate = project.duplicate_model(entry.model_id)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"复制模型失败: {exc}")
+            return None
+        project_ui["selected_id"] = duplicate.model_id
+        _project_refresh_panel(duplicate.model_id)
+        _log(
+            f"已复制模型: {entry.name} -> {duplicate.name} "
+            f"(model_id={duplicate.model_id})"
+        )
+        return duplicate
+
+    def _save_editor_to_project_model(project: Project):
+        """Persist the open editor blueprint into its project model (if any)."""
+        if state.project_path is None or state.project_root != project.root:
+            return None
+        entry = project.model_for_path(state.project_path)
+        if entry is None:
+            return None
+        try:
+            state.save_loom()
+        except Exception as exc:  # noqa: BLE001
+            _log(f"保存模型失败: {exc}")
+            return None
+        return entry
+
+    def _project_export_current():
+        project = _project()
+        if project is None:
+            _log("尚未打开工程：请先新建或打开工程" if not is_en() else "No project open")
+            return None
+        entry = _save_editor_to_project_model(project)
+        if entry is None:
+            entry = _project_selected_entry(project) or project.current_model()
+        if entry is None:
+            _log("工程中还没有模型可导出" if not is_en() else "The project has no models to export")
+            return None
+        try:
+            result = project.export_model(entry.model_id)
+        except Exception as exc:  # noqa: BLE001
+            state.last_export_ok = False
+            _log(f"导出当前模型失败: {exc}")
+            return None
+        state.last_export_ok = True
+        project_ui["selected_id"] = entry.model_id
+        _project_refresh_panel(entry.model_id)
+        _log(
+            f"已导出当前模型: {result.name} -> {result.python_path}\n"
+            f"配置: {result.config_path}\n训练入口: {result.train_path}"
+        )
+        return result
+
+    def _project_export_all():
+        project = _project()
+        if project is None:
+            _log("尚未打开工程：请先新建或打开工程" if not is_en() else "No project open")
+            return []
+        if state.project_path is not None and state.project_root == project.root:
+            _save_editor_to_project_model(project)
+        try:
+            results = project.export_all()
+        except Exception as exc:  # noqa: BLE001
+            state.last_export_ok = False
+            _log(f"导出全部模型失败: {exc}")
+            return []
+        state.last_export_ok = True
+        _project_refresh_panel()
+        lines = [f"已导出全部 {len(results)} 个模型到 {project.exports_dir}"]
+        lines.extend(f"- {result.name}: {result.python_path.name}" for result in results)
+        _log("\n".join(lines))
+        return results
 
     def _export_png() -> None:
         from weasellm.paths import get_exports_dir
@@ -3927,6 +4376,22 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["export_code"] = lambda verify=False: _run_dry_run(verify=verify)  # type: ignore[assignment]
     tags["save_loom"] = _save_loom  # type: ignore[assignment]
     tags["on_loom_selected"] = _on_loom_selected  # type: ignore[assignment]
+    # Lightweight Project manager entry points (the same callbacks the Project menu
+    # and the project panel's buttons use).
+    tags["project"] = lambda: _project()  # type: ignore[assignment]
+    tags["project_show"] = _project_show_window  # type: ignore[assignment]
+    tags["project_refresh"] = _project_refresh_panel  # type: ignore[assignment]
+    tags["project_new_dialog"] = _project_new_dialog  # type: ignore[assignment]
+    tags["project_new"] = _project_create_at  # type: ignore[assignment]
+    tags["project_open_dialog"] = _project_open_dialog  # type: ignore[assignment]
+    tags["project_open"] = _project_open_at  # type: ignore[assignment]
+    tags["project_add_current"] = _project_add_current  # type: ignore[assignment]
+    tags["project_selected"] = lambda: _project_selected_entry()  # type: ignore[assignment]
+    tags["project_open_selected"] = _project_open_selected  # type: ignore[assignment]
+    tags["project_rename"] = _project_rename  # type: ignore[assignment]
+    tags["project_duplicate"] = _project_duplicate  # type: ignore[assignment]
+    tags["project_export_current"] = _project_export_current  # type: ignore[assignment]
+    tags["project_export_all"] = _project_export_all  # type: ignore[assignment]
     # RC2 node editing entry points (the same callbacks menus / hotkeys / the canvas
     # context menu use, so tests and the dogfood driver drive the real code paths).
     tags["add_node"] = _add_node  # type: ignore[assignment]

@@ -410,6 +410,9 @@ class AppState:
         self.export_verify: bool = False
         self.last_export_ok: bool = False
         self.project_path: Path | None = None
+        #: Root of the lightweight multi-model Project that owns ``project_path``
+        #: (``<root>/models/<name>.loom``).  ``None`` for a standalone ``.loom``.
+        self.project_root: Path | None = None
         # Where "Export Code" and the Wind Tunnel write their bundle.  ``None`` means
         # the default (~/weasellm_exports); the studio can pick another folder.
         self.export_dir: Path | None = None
@@ -1393,6 +1396,27 @@ class AppState:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(self.blueprint.model_dump_json(indent=2, by_alias=True), encoding="utf-8")
         self.project_path = target
+        # When the file lives in a lightweight Project's models/ folder, saving also
+        # refreshes that model's entry in project.json (registering it if it was
+        # dropped into models/ by hand).  Standalone .loom files keep working.
+        try:
+            from weasellm.project import Project
+
+            project = Project.find_for_path(target)
+        except Exception:  # noqa: BLE001 - a save must never fail because of the index
+            project = None
+        if project is not None:
+            try:
+                entry = project.model_for_path(target)
+                if entry is None:
+                    entry = project.register_model_file(target)
+                else:
+                    project.touch_model(entry.model_id)
+                self.project_root = project.root
+            except Exception:  # noqa: BLE001 - keep the saved blueprint, report nothing
+                self.project_root = project.root
+        else:
+            self.project_root = None
         self.dirty = False
         self.last_log = f"已保存工程: {target.name}"
         return target
@@ -1464,6 +1488,26 @@ class AppState:
             migrations.insert(0, missing_schema_version_diagnostic())
         self.project_path = path
         self.export_dir = project_package_dir(path)
+        # A .loom under <project>/models/ belongs to a lightweight Project: remember
+        # the project and make that model the project's current model.  A standalone
+        # file clears the association again (projects are never required).
+        try:
+            from weasellm.project import Project
+
+            project = Project.find_for_path(path)
+        except Exception:  # noqa: BLE001 - loading a model must not fail on the index
+            project = None
+        if project is not None:
+            try:
+                entry = project.model_for_path(path)
+                if entry is None:
+                    entry = project.register_model_file(path)
+                project.set_current(entry.model_id)
+            except Exception:  # noqa: BLE001
+                pass
+            self.project_root = project.root
+        else:
+            self.project_root = None
         self.dirty = False
         self.active_graph = "diagram"
         self.nav_stack = [("L0", "模型总览")]

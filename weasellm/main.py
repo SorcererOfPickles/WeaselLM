@@ -22,6 +22,7 @@ from weasellm.compiler.proxy_scale import (
 )
 from weasellm.compiler.resolve import resolve_blueprint
 from weasellm.compiler.shape_infer import infer_shapes_and_ledger
+from weasellm.compiler.weight_binding import resolve_weight_bindings
 from weasellm.formatting import format_params
 from weasellm.presets import (
     build_llama_preset,
@@ -36,6 +37,49 @@ from weasellm.registry.nodes import derive_model_semantics
 from weasellm.schema import ArchBlueprint
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
+
+
+def generate_model_artifacts(
+    blueprint: ArchBlueprint,
+    *,
+    allow_legacy_mod: bool = False,
+    migration_log: list[str] | None = None,
+):
+    """Validate a blueprint and compile its full-model source + config.
+
+    Shared by :func:`export_blueprint` (the nested bundle layout) and the
+    lightweight Project flat export so both always use the exact same compiler
+    path.  Returns ``(export_bp, art_full, semantics_full, dag_full, inf_full)``.
+    Nothing here changes model semantics or the generated runtime.
+    """
+    # Legacy operator parameters are migrated *on a copy* first and every rewrite is
+    # reported: an old project carrying the deprecated linear-mask alias (or an old MoD
+    # node with no routing_mode) keeps working, and the proxy (generated from the same
+    # blueprint) cannot disagree with the full model.
+    export_bp, migrations = migrate_legacy_blueprint(blueprint)
+    for diagnostic in migrations:
+        print(f"[weasellm] WARNING: {diagnostic.message}")
+        if migration_log is not None:
+            migration_log.append(diagnostic.message)
+    # Full model
+    res_full = resolve_blueprint(export_bp, proxy=False)
+    dag_full = analyze_dag(res_full.blueprint)
+    errors = [d for d in dag_full.diagnostics if d.level == "error"]
+    wb_plan = resolve_weight_bindings(res_full.blueprint)
+    wb_errors = [d for d in wb_plan.diagnostics if d.level == "error"]
+    if errors or wb_errors:
+        msgs = [f"- {d.message}" for d in errors + wb_errors]
+        raise ValueError("Cannot export an invalid blueprint:\n" + "\n".join(msgs))
+    inf_full = infer_shapes_and_ledger(res_full.blueprint, dag_full)
+    art_full = generate_pytorch(
+        res_full.blueprint, dag_full, allow_legacy_mod=allow_legacy_mod, ledger=inf_full.ledger
+    )
+    semantics_full = derive_model_semantics(
+        res_full.blueprint,
+        binding_plan=wb_plan,
+        total_layers=dag_full.total_residual_layers,
+    )
+    return export_bp, art_full, semantics_full, dag_full, inf_full
 
 
 def export_blueprint(
@@ -55,34 +99,10 @@ def export_blueprint(
     ``migration_log`` (optional) collects the human-readable migration/warning messages so
     callers that do not show stdout (the studio's log panel) can surface them too.
     """
-    # Legacy operator parameters are migrated *on a copy* first and every rewrite is
-    # reported: an old project carrying the deprecated linear-mask alias (or an old MoD
-    # node with no routing_mode) keeps working, and the proxy (generated from the same
-    # blueprint) cannot disagree with the full model.
-    export_bp, migrations = migrate_legacy_blueprint(blueprint)
-    for diagnostic in migrations:
-        print(f"[weasellm] WARNING: {diagnostic.message}")
-        if migration_log is not None:
-            migration_log.append(diagnostic.message)
-    # Full model
-    res_full = resolve_blueprint(export_bp, proxy=False)
-    dag_full = analyze_dag(res_full.blueprint)
-    errors = [d for d in dag_full.diagnostics if d.level == "error"]
-    from weasellm.compiler.weight_binding import resolve_weight_bindings
-
-    wb_plan = resolve_weight_bindings(res_full.blueprint)
-    wb_errors = [d for d in wb_plan.diagnostics if d.level == "error"]
-    if errors or wb_errors:
-        msgs = [f"- {d.message}" for d in errors + wb_errors]
-        raise ValueError("Cannot export an invalid blueprint:\n" + "\n".join(msgs))
-    inf_full = infer_shapes_and_ledger(res_full.blueprint, dag_full)
-    art_full = generate_pytorch(
-        res_full.blueprint, dag_full, allow_legacy_mod=allow_legacy_mod, ledger=inf_full.ledger
-    )
-    semantics_full = derive_model_semantics(
-        res_full.blueprint,
-        binding_plan=wb_plan,
-        total_layers=dag_full.total_residual_layers,
+    export_bp, art_full, semantics_full, dag_full, inf_full = generate_model_artifacts(
+        blueprint,
+        allow_legacy_mod=allow_legacy_mod,
+        migration_log=migration_log,
     )
 
     out_dir.mkdir(parents=True, exist_ok=True)
