@@ -8,6 +8,7 @@ A *project* is a plain folder that holds several independent models::
     <project>/exports/<name>.json generated config, matched to the model by name
     <project>/exports/train.py    ONE shared training entry for all models
     <project>/runs/<model_id>/<run_id>/architecture.json + run.json + checkpoint
+    <project>/.weasellm/export_bundle/  Wind-Tunnel / explicit verify bundle only
 
 Everything stored in ``project.json`` is relative to the project folder, so the
 whole directory can be moved without breaking any reference.  A model's identity
@@ -15,6 +16,15 @@ is its immutable ``model_id``: renaming changes its display name and file names
 but keeps the id (and therefore its run history); duplicating a model creates a
 new id.  Exports are flat - one ``.py`` + ``.json`` pair per model - never a
 timestamped directory and never a second copy of the source under another name.
+
+``exports/`` is reserved for the flat layout: project export never writes the
+old bundle (``full_model/``, ``wind_tunnel/``, ``architecture.json``,
+``requirements.txt``) there, and exporting removes any such leftovers from an
+older version (while keeping flat exports of other models and unrelated user
+files).  The bundle layout still exists for the Wind Tunnel and the explicit
+"Export & Verify" flow, but it lives in the hidden
+``<project>/.weasellm/export_bundle/`` cache and is only created when one of
+those flows runs.  A standalone (non-project) export keeps its bundle layout.
 
 The compiler is untouched: this module calls the same validation/codegen path as
 :func:`weasellm.main.export_blueprint` and only chooses where the artefacts land.
@@ -41,6 +51,12 @@ EXPORTS_DIR = "exports"
 RUNS_DIR = "runs"
 TRAIN_SCRIPT = "train.py"
 SCHEMA_VERSION = 1
+#: Hidden per-project cache for the Wind-Tunnel / explicit-verify bundle.
+BUNDLE_CACHE_DIR = ".weasellm"
+BUNDLE_DIR = "export_bundle"
+#: Entries written by the old bundle export; project exports clean them up.
+LEGACY_BUNDLE_DIRS = ("full_model", "wind_tunnel")
+LEGACY_BUNDLE_FILES = ("model.py", "architecture.json", "requirements.txt")
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 _TRAIN_TEMPLATE = _TEMPLATES_DIR / "project_train.py.tmpl"
@@ -316,6 +332,11 @@ class Project:
     @property
     def runs_dir(self) -> Path:
         return self.root / RUNS_DIR
+
+    @property
+    def bundle_dir(self) -> Path:
+        """Where the Wind-Tunnel / explicit-verify bundle lands (never in exports/)."""
+        return self.root / BUNDLE_CACHE_DIR / BUNDLE_DIR
 
     def resolve_path(self, path: str | Path) -> Path:
         """Resolve a project-relative path against the project root."""
@@ -780,14 +801,58 @@ class Project:
         _atomic_write_text(target, _TRAIN_TEMPLATE.read_text(encoding="utf-8"))
         return target
 
+    def _flat_export_targets(self) -> set[Path]:
+        """Flat ``exports/<stem>.py`` / ``.json`` targets claimed by the models."""
+        targets: set[Path] = set()
+        for entry in self._models:
+            python_rel, config_rel = _default_exports(entry.name)
+            targets.add(self.resolve_path(python_rel))
+            targets.add(self.resolve_path(config_rel))
+        return targets
+
+    def clean_legacy_exports(self) -> list[str]:
+        """Remove leftover old-bundle artefacts from ``exports/``.
+
+        Old versions wrote ``full_model/``, ``wind_tunnel/``, ``architecture.json``,
+        ``requirements.txt`` and a duplicate ``model.py`` into the export folder.
+        The flat project layout owns only ``<stem>.py``, ``<stem>.json`` and
+        ``train.py``, so those known bundle entries are removed on export/rename.
+        Unrelated user files are left alone, and a legacy file name that is also a
+        current model's flat target (a model named ``model`` or ``architecture``)
+        is kept until that model's own export replaces it.
+        """
+        removed: list[str] = []
+        exports = self.exports_dir
+        if not exports.is_dir():
+            return removed
+        keep = self._flat_export_targets()
+        for name in LEGACY_BUNDLE_DIRS:
+            path = exports / name
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+                removed.append(f"{name}/")
+        # Bytecode caches are runtime artefacts, not part of the export layout.
+        pycache = exports / "__pycache__"
+        if pycache.is_dir() and not pycache.is_symlink():
+            shutil.rmtree(pycache)
+            removed.append("__pycache__/")
+        for name in LEGACY_BUNDLE_FILES:
+            path = exports / name
+            if path.is_file() and path.resolve() not in keep:
+                path.unlink()
+                removed.append(name)
+        return removed
+
     def export_model(self, model_ref: str | ModelEntry | None = None) -> ExportResult:
         """Flat-export one model to ``exports/<name>.py`` + ``exports/<name>.json``.
 
-        Also refreshes the single shared ``exports/train.py``.  The generated model
-        code is produced by the same compiler path as the bundle export; only the
-        config metadata records the flat file name, model id/name and relative
-        blueprint path so the shared trainer can match config to model and record
-        runs under the stable id.
+        Also refreshes the single shared ``exports/train.py`` and cleans leftover
+        old-bundle output from ``exports/``.  The generated model code is produced
+        by the same compiler path as the bundle export; only the config metadata
+        records the flat file name, model id/name and relative blueprint path so
+        the shared trainer can match config to model and record runs under the
+        stable id.  The export paths are always derived from the model's *current*
+        name (never a stale/legacy path stored in an old ``project.json``).
         """
         entry = self.get_model(model_ref)
         model_path = self.resolve_path(entry.path)
@@ -798,8 +863,11 @@ class Project:
         blueprint = self.read_model_blueprint(entry)
         _export_bp, art, _semantics, _dag, _inf = generate_model_artifacts(blueprint)
         config = json.loads(art.config_json)
-        python_path = self.resolve_path(entry.python_path)
-        config_path = self.resolve_path(entry.config_path)
+        python_rel, config_rel = _default_exports(entry.name)
+        python_path = self.resolve_path(python_rel)
+        config_path = self.resolve_path(config_rel)
+        self.exports_dir.mkdir(parents=True, exist_ok=True)
+        self.clean_legacy_exports()
         python_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write_text(python_path, art.model_py)
@@ -812,6 +880,12 @@ class Project:
             json.dumps(config, indent=2, ensure_ascii=False) + "\n",
         )
         train_path = self._ensure_train_script()
+        if (entry.python_path, entry.config_path) != (python_rel, config_rel):
+            # Migrate an index written by an older/legacy layout to flat paths.
+            entry.python_path = python_rel
+            entry.config_path = config_rel
+            entry.updated_at = _now()
+            self.save()
         return ExportResult(
             model_id=entry.model_id,
             name=entry.name,
@@ -824,6 +898,7 @@ class Project:
     def export_all(self) -> list[ExportResult]:
         """Export every model into the one flat ``exports/`` directory."""
         self.exports_dir.mkdir(parents=True, exist_ok=True)
+        self.clean_legacy_exports()
         # The shared trainer always exists, even before the first model is exported.
         self._ensure_train_script()
         return [self.export_model(entry) for entry in self._models]

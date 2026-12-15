@@ -2956,12 +2956,49 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _accept_export_dir(folder) -> None:
         """Export target picked in the browser: remember it and run the fast export."""
         target = Path(folder)
+        project, _entry = _current_project_model()
+        if project is not None:
+            try:
+                resolved = target.resolve()
+                exports_dir = project.exports_dir.resolve()
+            except OSError:
+                resolved = target
+                exports_dir = project.exports_dir
+            if resolved == exports_dir or exports_dir in resolved.parents:
+                # A project's exports/ is flat-only: accepting the default export
+                # folder exports the current model as <stem>.py + <stem>.json +
+                # train.py instead of writing the old bundle layout into it.
+                try:
+                    target.mkdir(parents=True, exist_ok=True)
+                except OSError as exc:
+                    raise RuntimeError(f"无法创建导出目录: {exc}") from exc
+                state.export_dir = target
+                _project_export_current()
+                return
         try:
             target.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise RuntimeError(f"无法创建导出目录: {exc}") from exc
         state.export_dir = target
         _run_dry_run(verify=False)
+
+    def _current_project_model():
+        """The Project and ModelEntry owning the open ``.loom``, if any."""
+        if state.project_path is None:
+            return None, None
+        try:
+            project = Project.find_for_path(state.project_path)
+        except Exception:  # noqa: BLE001 - broken index must not break exporting
+            project = None
+        if project is None:
+            return None, None
+        try:
+            entry = project.model_for_path(state.project_path)
+        except Exception:  # noqa: BLE001
+            entry = None
+        if entry is None:
+            return None, None
+        return project, entry
 
     def _current_project_root() -> Path | None:
         """Project root that owns the current document or the open project."""
@@ -4345,7 +4382,18 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.set_value("log_text", state.last_log)
 
     def _export_target() -> Path:
-        """Directory that Export Code / Wind Tunnel write into (user-selectable)."""
+        """Directory that Export Code / Wind Tunnel write into (user-selectable).
+
+        In a lightweight Project the editable model lives in ``models/`` and the
+        flat exports live in ``exports/``.  The bundle required by the Wind Tunnel
+        and the explicit "Export & Verify" flow is cached under the project's
+        hidden ``.weasellm/export_bundle/`` folder, never inside ``exports/``.
+        A standalone (non-project) document keeps the old user-selectable bundle
+        target.
+        """
+        project, _entry = _current_project_model()
+        if project is not None:
+            return project.bundle_dir
         chosen = getattr(state, "export_dir", None)
         if chosen is not None:
             return Path(chosen)

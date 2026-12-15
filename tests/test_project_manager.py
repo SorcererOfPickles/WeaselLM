@@ -767,3 +767,218 @@ def test_project_export_current_defaults_to_the_loom_file_stem(dpg, tmp_path: Pa
     assert result.name == "导出 当前 模型"
     assert (project.exports_dir / "导出 当前 模型.py").is_file()
     assert (project.exports_dir / "导出 当前 模型.json").is_file()
+
+
+# ---------------------------------------------------------------------------
+# Flat project exports: exact layout, cleanup, and the bundle cache
+# ---------------------------------------------------------------------------
+def test_project_export_is_flat_and_named_after_the_loom_stems(dpg, tmp_path: Path) -> None:
+    project = Project.create(tmp_path / "proj")
+    linear_loom = project.models_dir / "linear.loom"
+    photon_loom = project.models_dir / "光子 模型.loom"
+    linear_loom.write_text(_loom_text(), encoding="utf-8")
+    photon_bp = _small_llama(vocab_size=48)
+    photon_loom.write_text(photon_bp.model_dump_json(indent=2, by_alias=True), encoding="utf-8")
+    project.register_model_file(linear_loom)
+    project.register_model_file(photon_loom)
+
+    state = AppState()
+    state.load_loom(linear_loom)
+    assert state.project_root == project.root
+    tags = app_module.build_ui(state)
+
+    # "Export current model" writes the open model flat, named after its .loom.
+    result = tags["project_export_current"]()
+    assert result is not None
+    assert result.name == "linear"
+    assert sorted(p.name for p in project.exports_dir.iterdir()) == [
+        "linear.json",
+        "linear.py",
+        "train.py",
+    ]
+
+    # "Export all models" produces exactly the flat layout (no bundle folders).
+    results = tags["project_export_all"]()
+    assert [r.name for r in results] == ["linear", "光子 模型"]
+    exports = project.exports_dir
+    assert sorted(p.name for p in exports.iterdir()) == sorted(
+        [
+            "linear.py",
+            "linear.json",
+            "光子 模型.py",
+            "光子 模型.json",
+            "train.py",
+        ]
+    )
+    assert not any(p.is_dir() for p in exports.iterdir())
+    for legacy in ("full_model", "wind_tunnel", "architecture.json", "requirements.txt", "model.py"):
+        assert not (exports / legacy).exists()
+
+    linear_code = (exports / "linear.py").read_text(encoding="utf-8")
+    photon_code = (exports / "光子 模型.py").read_text(encoding="utf-8")
+    for code in (linear_code, photon_code):
+        assert "class WeaselLMModel" in code
+        assert "SEMANTICS" in code
+        assert "PARAM_ROLES" in code
+        assert "def FORWARD" in code
+
+    linear_config = json.loads((exports / "linear.json").read_text(encoding="utf-8"))
+    photon_config = json.loads((exports / "光子 模型.json").read_text(encoding="utf-8"))
+    assert linear_config["model_file"] == "linear.py"
+    assert linear_config["model_name"] == "linear"
+    assert linear_config["source"] == "models/linear.loom"
+    assert linear_config["semantics"]["vocab_size"] == 64
+    assert photon_config["model_file"] == "光子 模型.py"
+    assert photon_config["model_name"] == "光子 模型"
+    assert photon_config["source"] == "models/光子 模型.loom"
+    assert photon_config["semantics"]["vocab_size"] == 48
+
+    # The shared trainer can be invoked by path with --help...
+    help_run = subprocess.run(
+        [
+            sys.executable,
+            str(exports / "train.py"),
+            "--model",
+            str(exports / "linear.py"),
+            "--help",
+        ],
+        cwd=project.root,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert help_run.returncode == 0, help_run.stdout + help_run.stderr
+    assert "--model" in help_run.stdout
+    # ...and a short training run works against the flat exported model.
+    short = _run_train(project, exports / "linear.py", "--run-id", "flat-short")
+    assert short.returncode == 0, short.stdout + short.stderr
+    assert "step 01" in short.stdout
+    assert (project.runs_dir / results[0].model_id / "flat-short" / "run.json").is_file()
+
+    # Renaming and re-exporting moves the files and removes the old flat pair.
+    reopened = Project.open(project.root)
+    renamed = reopened.rename_model("linear", "Renamed Linear")
+    reexported = reopened.export_model(renamed.model_id)
+    assert reexported.python_path == exports / "Renamed Linear.py"
+    assert not (exports / "linear.py").exists()
+    assert not (exports / "linear.json").exists()
+    renamed_config = json.loads((exports / "Renamed Linear.json").read_text(encoding="utf-8"))
+    assert renamed_config["model_name"] == "Renamed Linear"
+    assert renamed_config["model_file"] == "Renamed Linear.py"
+    assert sorted(p.name for p in exports.iterdir()) == sorted(
+        [
+            "Renamed Linear.py",
+            "Renamed Linear.json",
+            "光子 模型.py",
+            "光子 模型.json",
+            "train.py",
+        ]
+    )
+
+
+def test_project_export_cleans_old_bundle_leftovers_and_keeps_user_files(
+    tmp_path: Path,
+) -> None:
+    project = Project.create(tmp_path / "proj")
+    linear = project.add_model("linear", _small_llama(vocab_size=64))
+    photon = project.add_model("光子 模型", _small_llama(vocab_size=48))
+    project.export_all()
+    exports = project.exports_dir
+    flat_before = sorted(p.name for p in exports.iterdir())
+
+    # Simulate a leftover old bundle written by the legacy export path.
+    (exports / "full_model").mkdir()
+    (exports / "full_model" / "model.py").write_text("# old bundle\n", encoding="utf-8")
+    (exports / "full_model" / "config.json").write_text("{}", encoding="utf-8")
+    (exports / "full_model" / "train_example.py").write_text("# old\n", encoding="utf-8")
+    (exports / "wind_tunnel").mkdir()
+    (exports / "wind_tunnel" / "bench.py").write_text("# old bench\n", encoding="utf-8")
+    (exports / "architecture.json").write_text("{}", encoding="utf-8")
+    (exports / "requirements.txt").write_text("torch>=2.2\n", encoding="utf-8")
+    (exports / "model.py").write_text("# legacy duplicate model\n", encoding="utf-8")
+    (exports / "my notes.txt").write_text("unrelated user file\n", encoding="utf-8")
+
+    project.export_model(linear.model_id)
+
+    assert not (exports / "full_model").exists()
+    assert not (exports / "wind_tunnel").exists()
+    for legacy in ("model.py", "architecture.json", "requirements.txt"):
+        assert not (exports / legacy).exists()
+    # Existing flat files of the other model and unrelated user files survive.
+    assert (exports / "光子 模型.py").is_file()
+    assert (exports / "光子 模型.json").is_file()
+    assert (exports / "my notes.txt").read_text(encoding="utf-8") == "unrelated user file\n"
+    assert sorted(p.name for p in exports.iterdir()) == sorted([*flat_before, "my notes.txt"])
+
+
+def test_project_export_migrates_legacy_index_export_paths(tmp_path: Path) -> None:
+    project = Project.create(tmp_path / "proj")
+    entry = project.add_model("linear", _small_llama())
+    # Old index entries pointed at the bundle paths inside exports/.
+    index = json.loads(project.index_path.read_text(encoding="utf-8"))
+    index["models"][0]["exports"] = {
+        "python": "exports/full_model/model.py",
+        "config": "exports/full_model/config.json",
+    }
+    project.index_path.write_text(
+        json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    (project.exports_dir / "full_model").mkdir(parents=True)
+    (project.exports_dir / "full_model" / "model.py").write_text("# legacy\n", encoding="utf-8")
+
+    reopened = Project.open(project.root)
+    result = reopened.export_model(entry.model_id)
+    assert result.python_path == reopened.exports_dir / "linear.py"
+    assert result.config_path == reopened.exports_dir / "linear.json"
+    assert not (reopened.exports_dir / "full_model").exists()
+    saved = json.loads(reopened.index_path.read_text(encoding="utf-8"))
+    assert saved["models"][0]["exports"] == {
+        "python": "exports/linear.py",
+        "config": "exports/linear.json",
+    }
+
+
+def test_project_gui_export_dialog_stays_flat_and_bundle_lives_in_cache(
+    dpg, tmp_path: Path
+) -> None:
+    project = Project.create(tmp_path / "proj")
+    loom = project.models_dir / "linear.loom"
+    loom.write_text(_loom_text(), encoding="utf-8")
+    state = AppState()
+    state.load_loom(loom)
+    tags = app_module.build_ui(state)
+
+    # The export browser still opens at <project>/exports...
+    dialog = tags["open_browser"]("export")
+    assert dialog.current_dir == project.exports_dir
+    # ...and accepting that default writes the flat layout, never the old bundle.
+    dialog.accept()
+    exports = project.exports_dir
+    assert sorted(p.name for p in exports.iterdir()) == ["linear.json", "linear.py", "train.py"]
+    assert not (exports / "full_model").exists()
+    assert not (exports / "wind_tunnel").exists()
+
+    # The browser opens at <project>/exports and its folder listing contains the
+    # flat files (directory mode shows folders, so inspect the raw entries).
+    listing = tags["open_browser"]("export")
+    assert listing.current_dir == project.exports_dir
+    assert sorted(entry.name for entry in listing._entries) == [
+        "linear.json",
+        "linear.py",
+        "train.py",
+    ]
+    assert listing.entries == []  # no legacy bundle directories to show
+
+    # Wind Tunnel / Export & Verify use the hidden project cache, not exports/.
+    assert tags["export_target"]() == project.bundle_dir
+    assert project.exports_dir not in project.bundle_dir.parents
+    tags["export_code"](False)
+    assert (project.bundle_dir / "full_model" / "model.py").is_file()
+    assert (project.bundle_dir / "wind_tunnel" / "bench.py").is_file()
+    assert sorted(p.name for p in exports.iterdir()) == ["linear.json", "linear.py", "train.py"]
+    assert not (exports / "full_model").exists()
+
+    # Calling the state export directly with the exports folder is still flat.
+    state.export_code_subprocess(exports)
+    assert sorted(p.name for p in exports.iterdir()) == ["linear.json", "linear.py", "train.py"]
+    assert not (exports / "full_model").exists()

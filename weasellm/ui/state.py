@@ -1663,6 +1663,36 @@ class AppState:
             proxy_bp,
         )
 
+    def _project_export_context(self):
+        """(Project, ModelEntry) when the open document belongs to a project."""
+        if self.project_path is None:
+            return None, None
+        try:
+            from weasellm.project import Project
+
+            project = Project.find_for_path(self.project_path)
+        except Exception:  # noqa: BLE001 - a broken index must not break exporting
+            return None, None
+        if project is None:
+            return None, None
+        try:
+            entry = project.model_for_path(self.project_path)
+        except Exception:  # noqa: BLE001
+            entry = None
+        if entry is None:
+            return None, None
+        return project, entry
+
+    @staticmethod
+    def _path_within(path: Path, parent: Path) -> bool:
+        """True when ``path`` is ``parent`` or lives below it."""
+        try:
+            resolved = Path(path).resolve()
+            root = Path(parent).resolve()
+        except OSError:
+            return False
+        return resolved == root or root in resolved.parents
+
     def export_code_subprocess(self, out_dir: Path, verify: bool = False) -> str:
         """Export the bundle and return immediately.
 
@@ -1671,11 +1701,32 @@ class AppState:
         import + a 200 M-parameter build, up to a 300 s budget), which made the
         button feel stuck.  Verification is now explicit opt-in (``verify=True``)
         and reports its own honest timing.
+
+        When the open document belongs to a lightweight Project, an export target
+        inside ``<project>/exports/`` uses the flat project layout instead of
+        writing the old bundle there; the verification bundle is cached under
+        ``<project>/.weasellm/export_bundle/``.
         """
         from weasellm.main import export_blueprint
 
         start = time.perf_counter()
         migration_notes: list[str] = []
+        project, entry = self._project_export_context()
+        if project is not None and self._path_within(Path(out_dir), project.exports_dir):
+            project.export_model(entry.model_id)
+            export_s = time.perf_counter() - start
+            self.last_export_ok = True
+            self.last_dry_run_ok = False
+            lines = [f"已导出到 {project.exports_dir}", f"导出完成 ({export_s:.1f} s)"]
+            if verify:
+                bundle_dir = project.bundle_dir
+                export_blueprint(self.blueprint, bundle_dir, migration_log=migration_notes)
+                lines.append(self._verify_export(bundle_dir))
+            if migration_notes:
+                lines.append("迁移 / migrated:")
+                lines.extend(migration_notes)
+            self.last_log = "\n".join(lines)
+            return self.last_log
         export_blueprint(self.blueprint, out_dir, migration_log=migration_notes)
         export_s = time.perf_counter() - start
         target = Path(out_dir).resolve()
@@ -2113,6 +2164,12 @@ class AppState:
         from weasellm.main import export_blueprint
 
         from weasellm.runtime_caps import detect_compute_backend
+
+        # The Wind Tunnel needs the bundle (proxy model + bench.py), but inside a
+        # project it must live in the hidden cache - never in the flat exports/.
+        project, _entry = self._project_export_context()
+        if project is not None and self._path_within(Path(out_dir), project.exports_dir):
+            out_dir = project.bundle_dir
 
         backend = detect_compute_backend()
         if not backend.wind_tunnel_available:

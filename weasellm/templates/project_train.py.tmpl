@@ -70,7 +70,13 @@ def _import_model_file(path: Path):
         raise SystemExit(f"train.py: cannot import the generated model from {path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[module_name] = module
-    spec.loader.exec_module(module)
+    # Keep the flat exports/ folder free of __pycache__ runtime artefacts.
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
     return module
 
 
