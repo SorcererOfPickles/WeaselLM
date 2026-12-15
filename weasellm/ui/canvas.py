@@ -158,6 +158,26 @@ def _safe_bind_theme(item_tag, theme) -> bool:
     return True
 
 
+def _safe_apply_theme(item_tag, factory, *args, **kwargs) -> bool:
+    """Resolve a theme with ``factory`` and bind it; never raise.
+
+    ``factory`` used to be evaluated as an argument to ``_safe_bind_theme``, so an
+    exception from theme creation itself escaped before the guard ran - and out of
+    the node editor's ``with`` block, corrupting the container stack.  Both halves
+    are guarded here: a bad theme degrades colours, it never aborts the render.
+    """
+    try:
+        theme = factory(*args, **kwargs)
+    except Exception:  # noqa: BLE001 - cosmetics must never break a render
+        return False
+    if theme is None:
+        return False
+    try:
+        return _safe_bind_theme(item_tag, theme)
+    except Exception:  # noqa: BLE001 - even the guarded bind must not escape
+        return False
+
+
 def _safe_delete(tag) -> None:
     if not _item_alive(tag):
         return
@@ -165,6 +185,46 @@ def _safe_delete(tag) -> None:
         dpg.delete_item(tag)
     except Exception:  # noqa: BLE001 - already gone
         pass
+
+
+def _alias_taken(tag) -> bool:
+    """True when DearPyGui's alias table still owns ``tag``."""
+    try:
+        return bool(dpg.does_alias_exist(tag))
+    except Exception:  # noqa: BLE001 - old DearPyGui without does_alias_exist
+        return False
+
+
+def free_dangling_ui_tag(tag) -> bool:
+    """Free ``tag`` when its alias outlived its item; True when usable.
+
+    DearPyGui 2.3.1 checks the alias table when adding a widget but resolves
+    ``does_item_exist`` through the item table.  An alias whose item is already
+    gone therefore passes ``does_item_exist`` yet makes the next ``add_*`` raise
+    "Alias already exists" inside a ``with`` block - and the context manager's
+    ``finally`` then pops a container that was never pushed.  Reuse the alias id
+    when it resolves, otherwise drop the alias, so the caller can safely create
+    the widget.  Returns False when a live item still owns the tag.
+    """
+    if _item_alive(tag):
+        return False
+    if not _alias_taken(tag):
+        return True
+    alias_id = 0
+    try:
+        alias_id = dpg.get_alias_id(tag)
+    except Exception:  # noqa: BLE001
+        alias_id = 0
+    if alias_id:
+        try:
+            dpg.delete_item(alias_id)
+        except Exception:  # noqa: BLE001 - already gone
+            pass
+    try:
+        dpg.remove_alias(tag)
+    except Exception:  # noqa: BLE001 - alias already gone
+        pass
+    return not _alias_taken(tag)
 
 
 def _safe_configure(tag, **kwargs) -> bool:
@@ -979,10 +1039,7 @@ def render_node_canvas(
             lid = dpg.add_node_link(src_tag, dst_tag, parent=sender)
             link_to_edge_id[lid] = eid
             _LIVE_LINK_TAGS[str(eid)] = lid
-            try:
-                dpg.bind_item_theme(lid, get_node_link_theme("main"))
-            except Exception:  # noqa: BLE001 - cosmetics must not break linking
-                pass
+            _safe_apply_theme(lid, get_node_link_theme, "main")
             if on_graph_change is not None:
                 on_graph_change()
 
@@ -1052,7 +1109,7 @@ def render_node_canvas(
         callback=_on_link,
         delink_callback=_on_delink,
     ) as editor_id:
-        _safe_bind_theme(editor_id, get_soft_grid_theme())
+        _safe_apply_theme(editor_id, get_soft_grid_theme)
 
         if plain_mode:
             if graph_key == "root":
@@ -1118,7 +1175,9 @@ def render_node_canvas(
                 _LIVE_DRAWN_PLACEMENT = _LIVE_PLACEMENT
                 _LIVE_NODE_TAGS[node.id] = (nid_tag, viewport.zoom)
                 _LIVE_TAG_TO_NODE_ID[nid_tag] = node.id
-                _safe_bind_theme(nid_tag, get_node_theme(node.type, shared_weight=is_shared_weight))
+                _safe_apply_theme(
+                    nid_tag, get_node_theme, node.type, shared_weight=is_shared_weight
+                )
 
                 # Dive-in target: a Repeat opens its subgraph, a module opens L2/L3.
                 # DearPyGui item click handlers are unreliable on node items, so the
@@ -1193,7 +1252,7 @@ def render_node_canvas(
                                 user_data=node.id,
                                 callback=lambda s, a, u: on_jump_subgraph(u),
                             )
-                            _safe_bind_theme(btn_dive, get_accent_button_theme())
+                            _safe_apply_theme(btn_dive, get_accent_button_theme)
                             with dpg.tooltip(btn_dive):
                                 dpg.add_text(
                                     "双击已选中的节点也可进入内部"
@@ -1253,11 +1312,8 @@ def render_node_canvas(
                 lid = dpg.add_node_link(src_id, dst_id, parent=editor_id)
                 link_to_edge_id[lid] = edge.id
                 _LIVE_LINK_TAGS[str(edge.id)] = lid
-                try:
-                    kind = edge_kinds.get(str(edge.id), "main")
-                    dpg.bind_item_theme(lid, get_node_link_theme(kind))
-                except Exception:  # noqa: BLE001 - link styling is cosmetic
-                    pass
+                kind = edge_kinds.get(str(edge.id), "main")
+                _safe_apply_theme(lid, get_node_link_theme, kind)
 
     _LIVE_EDITOR_ID = editor_id
 
@@ -1376,12 +1432,15 @@ def render_node_canvas(
         ``dpg.window`` ("[1009] No container to pop") can never run and unbalance the
         container stack of the node editor.
         """
-        if dpg.does_item_exist(ctx_tag):
+        if _item_alive(ctx_tag):
             try:
                 dpg.delete_item(ctx_tag)
             except Exception:  # noqa: BLE001 - a stale menu must never break the canvas
                 pass
-        if dpg.does_item_exist(ctx_tag):
+        # An alias whose item is already gone passes does_item_exist but still
+        # makes add_window raise "Alias already exists" inside __enter__.
+        free_dangling_ui_tag(ctx_tag)
+        if _item_alive(ctx_tag) or _alias_taken(ctx_tag):
             raise RuntimeError(
                 f"stale context-menu tag {ctx_tag!r} could not be deleted; "
                 "skipping the menu instead of corrupting the container stack"
@@ -1397,13 +1456,9 @@ def render_node_canvas(
     except Exception as exc:  # noqa: BLE001 - degraded but alive beats a crash
         _log_ctx_menu_failure(exc)
 
-    try:
-        from weasellm.ui.theme import get_compact_panel_theme
+    from weasellm.ui.theme import get_compact_panel_theme
 
-        if _item_alive(ctx_tag):
-            dpg.bind_item_theme(ctx_tag, get_compact_panel_theme())
-    except Exception:  # noqa: BLE001 - cosmetics must never break a frame
-        pass
+    _safe_apply_theme(ctx_tag, get_compact_panel_theme)
 
     def _open_ctx() -> None:
         global _LIVE_CTX_GRAPH_ANCHOR
@@ -1416,8 +1471,15 @@ def render_node_canvas(
 
     ctx_hr = "canvas_ctx_handler_reg"
     _safe_delete(ctx_hr)
-    with dpg.handler_registry(tag=ctx_hr):
-        dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right, callback=lambda: _open_ctx())
+    free_dangling_ui_tag(ctx_hr)
+    if not _alias_taken(ctx_hr):
+        try:
+            with dpg.handler_registry(tag=ctx_hr):
+                dpg.add_mouse_click_handler(
+                    button=dpg.mvMouseButton_Right, callback=lambda: _open_ctx()
+                )
+        except Exception:  # noqa: BLE001 - a missing right-click handler is degraded, not fatal
+            pass
 
 
 def get_canvas_editor_id() -> int | str | None:

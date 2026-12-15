@@ -24,6 +24,7 @@ from weasellm.ui.canvas import (
     creation_position,
     cursor_graph_position,
     edges_near_point,
+    free_dangling_ui_tag,
     get_canvas_content_bounds,
     get_canvas_editor_id,
     get_canvas_origin,
@@ -2006,6 +2007,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         tag = "diagram_context_menu"
         if dpg.does_item_exist(tag):
             dpg.delete_item(tag)
+        if not free_dangling_ui_tag(tag):
+            return
         tokens = get_tokens()
         with dpg.window(tag=tag, popup=True, show=False, no_title_bar=True,
                         no_resize=True, autosize=False, width=260):
@@ -2034,8 +2037,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
 
         if dpg.does_item_exist("diagram_ctx_handler_reg"):
             dpg.delete_item("diagram_ctx_handler_reg")
-        with dpg.handler_registry(tag="diagram_ctx_handler_reg"):
-            dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right, callback=lambda: _open_diagram_ctx())
+        if free_dangling_ui_tag("diagram_ctx_handler_reg"):
+            with dpg.handler_registry(tag="diagram_ctx_handler_reg"):
+                dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right, callback=lambda: _open_diagram_ctx())
 
     def _render_active_view() -> None:
         _track_preview_edit()
@@ -2135,6 +2139,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             capture_live_sizes()
             dpg.delete_item("canvas_container", children_only=True)
             dpg.configure_item("canvas_container", width=-1, height=-1)
+            free_dangling_ui_tag("l3_editor_wrap")
             with dpg.child_window(parent="canvas_container", tag="l3_editor_wrap", border=False):
                 pass
             render_node_canvas(
@@ -2991,6 +2996,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         tag = "tab_search_popup"
         if dpg.does_item_exist(tag):
             dpg.delete_item(tag)
+        if not free_dangling_ui_tag(tag):
+            return
         pos = dpg.get_mouse_pos(local=False) or [300, 300]
         # The palette floats under the cursor: remember the graph-space spot it was
         # opened at so the chosen node lands there, not under the row the user clicks.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+import threading
 from typing import Any
 
 import dearpygui.dearpygui as dpg
@@ -117,117 +119,258 @@ def get_tokens() -> dict[str, Any]:
     return THEME_TOKENS[_ACTIVE_THEME]
 
 
+# ---------------------------------------------------------------------------
+# Resilient theme creation
+#
+# DearPyGui 2.3.1 keeps the *alias* table (checked by ``add_theme`` -> "Alias
+# already exists") and the *item* table (checked by ``does_item_exist``) as two
+# separate registries.  Some delete/rebuild paths leave an alias behind whose
+# item is unreachable: ``does_item_exist(tag)`` is False while
+# ``does_alias_exist(tag)`` is True and ``get_alias_id(tag)`` returns the dead
+# id.  The old ``if dpg.does_item_exist(tag): return tag`` guard missed exactly
+# that state, so ``dpg.theme(tag=tag)`` raised inside ``contextlib.__enter__``,
+# its ``finally`` popped a container that had never been pushed, and the
+# enclosing ``with dpg.node_editor(...)`` then died with "[1009] No container to
+# pop" - taking the whole studio down.  Every theme creator below goes through
+# ``_create_theme`` so a bad alias only ever costs colours.
+# ---------------------------------------------------------------------------
+
+#: requested base tag -> tag of the live theme actually created for it.
+_THEME_TAG_CACHE: dict[str, str] = {}
+_THEME_TAG_LOCK = threading.RLock()
+
+
+def _theme_item_alive(tag: Any) -> bool:
+    """``does_item_exist`` that never raises (context may be torn down)."""
+    try:
+        return bool(dpg.does_item_exist(tag))
+    except Exception:  # noqa: BLE001 - item registry unavailable
+        return False
+
+
+def _theme_alias_taken(tag: str) -> bool:
+    """True when DearPyGui's alias registry already owns ``tag``."""
+    try:
+        return bool(dpg.does_alias_exist(tag))
+    except Exception:  # noqa: BLE001 - old DearPyGui without does_alias_exist
+        return False
+
+
+def _live_theme_tag(tag: str) -> bool:
+    """True when ``tag`` resolves to an existing *theme* item."""
+    if not _theme_item_alive(tag):
+        return False
+    try:
+        return str(dpg.get_item_type(tag)).endswith("mvTheme")
+    except Exception:  # noqa: BLE001 - item vanished between the two calls
+        return False
+
+
+def _discard_dangling_alias(tag: str) -> bool:
+    """Free an alias whose item is unreachable; True when ``tag`` is usable.
+
+    An existing item is never touched (an alias owned by a non-theme item is
+    left alone so the caller falls back to a unique tag instead).  When the
+    alias resolves to a dead id, that id is deleted through the alias and the
+    alias entry itself is removed via ``remove_alias``.
+    """
+    if _theme_item_alive(tag):
+        return _live_theme_tag(tag)
+    if not _theme_alias_taken(tag):
+        return True
+    alias_id: Any = 0
+    try:
+        alias_id = dpg.get_alias_id(tag)
+    except Exception:  # noqa: BLE001
+        alias_id = 0
+    if alias_id:
+        try:
+            dpg.delete_item(alias_id)
+        except Exception:  # noqa: BLE001 - already gone
+            pass
+    try:
+        dpg.remove_alias(tag)
+    except Exception:  # noqa: BLE001 - alias already gone
+        pass
+    return not _theme_alias_taken(tag)
+
+
+def _free_theme_tag(base: str) -> str:
+    """Return ``base`` if its alias is free, else a deterministic unique tag."""
+    if not _theme_alias_taken(base):
+        return base
+    for index in itertools.count(1):
+        candidate = f"{base}__{index}"
+        if not _theme_alias_taken(candidate):
+            return candidate
+    return base  # pragma: no cover - itertools.count never ends
+
+
+def _create_theme(base_tag: str, populate: Any) -> int | str | None:
+    """Create (or reuse) a theme without ever raising into the UI loop.
+
+    ``populate(theme_id)`` adds the components/colours/styles using explicit
+    ``parent=`` arguments (never the ``with dpg.theme(...)`` context manager), so
+    even a surprise failure cannot unbalance DearPyGui's container stack.  The
+    resolved tag (which may be a unique fallback) is cached; if no theme can be
+    created at all this returns ``None`` and callers simply skip the binding.
+    """
+    with _THEME_TAG_LOCK:
+        cached = _THEME_TAG_CACHE.get(base_tag)
+        if cached and _live_theme_tag(cached):
+            return cached
+        if _live_theme_tag(base_tag):
+            _THEME_TAG_CACHE[base_tag] = base_tag
+            return base_tag
+        # Recover the exact failure mode from the crash: alias registered but
+        # the item behind it is gone.
+        if _theme_alias_taken(base_tag) and not _theme_item_alive(base_tag):
+            _discard_dangling_alias(base_tag)
+        tag = _free_theme_tag(base_tag)
+        for _attempt in range(4):
+            if _theme_alias_taken(tag):
+                tag = _free_theme_tag(base_tag)
+            theme_id = None
+            try:
+                theme_id = dpg.add_theme(tag=tag)
+            except Exception:  # noqa: BLE001 - e.g. Alias already exists
+                theme_id = None
+            if theme_id is None:
+                # A failed add_theme may still have registered the alias.
+                _discard_dangling_alias(tag)
+                tag = _free_theme_tag(base_tag)
+                continue
+            try:
+                populate(theme_id)
+            except Exception:  # noqa: BLE001 - keep the partial theme: colours degrade
+                pass
+            _THEME_TAG_CACHE[base_tag] = tag
+            return tag
+        _THEME_TAG_CACHE.pop(base_tag, None)
+        return None
+
+
+def _theme_component(theme_id: int | str, item_type: int) -> int | str:
+    """Add a theme component with an explicit parent (no context manager)."""
+    return dpg.add_theme_component(item_type, parent=theme_id)
+
+
 def apply_global_theme() -> None:
     """Bind a clean, unified global theme to DearPyGui based on active tokens."""
     tok = get_tokens()
-    tag = f"weasellm_global_theme_{_ACTIVE_THEME}"
-    if not dpg.does_item_exist(tag):
+    base_tag = f"weasellm_global_theme_{_ACTIVE_THEME}"
+
+    def _populate(theme_id):
         rnd = tok["rounding"]
-        with dpg.theme(tag=tag):
-            with dpg.theme_component(dpg.mvAll):
-                dpg.add_theme_style(dpg.mvStyleVar_WindowRounding, rnd)
-                dpg.add_theme_style(dpg.mvStyleVar_ChildRounding, rnd)
-                dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, rnd)
-                dpg.add_theme_style(dpg.mvStyleVar_PopupRounding, rnd)
-                dpg.add_theme_style(dpg.mvStyleVar_ScrollbarRounding, rnd)
-                dpg.add_theme_style(dpg.mvStyleVar_GrabRounding, rnd)
-                dpg.add_theme_style(dpg.mvStyleVar_TabRounding, rnd)
-                dpg.add_theme_style(dpg.mvStyleVar_WindowBorderSize, tok["border_size"])
-                dpg.add_theme_style(dpg.mvStyleVar_ChildBorderSize, tok["border_size"])
-                dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, tok["border_size"])
-                dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, *tok["window_padding"])
-                dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, *tok["item_spacing"])
-                dpg.add_theme_color(dpg.mvThemeCol_WindowBg, tok["bg_window"])
-                dpg.add_theme_color(dpg.mvThemeCol_ChildBg, tok["bg_panel"])
-                dpg.add_theme_color(dpg.mvThemeCol_PopupBg, tok["bg_panel"])
-                dpg.add_theme_color(dpg.mvThemeCol_MenuBarBg, tok["bg_panel"])
-                dpg.add_theme_color(dpg.mvThemeCol_Border, tok.get("border_l1_ctrl", tok["border"]))
-                dpg.add_theme_color(dpg.mvThemeCol_Separator, tok.get("border_l1_ctrl", tok["border"]))
-                dpg.add_theme_color(dpg.mvThemeCol_Text, tok["text_primary"])
-                dpg.add_theme_color(dpg.mvThemeCol_TextDisabled, tok["text_secondary"])
-                dpg.add_theme_color(dpg.mvThemeCol_FrameBg, tok["frame_bg"])
-                dpg.add_theme_color(dpg.mvThemeCol_FrameBgHovered, tok["frame_bg_hover"])
-                dpg.add_theme_color(dpg.mvThemeCol_FrameBgActive, tok["frame_bg_active"])
-                dpg.add_theme_color(dpg.mvThemeCol_Header, tok["header_bg"])
-                dpg.add_theme_color(dpg.mvThemeCol_HeaderHovered, tok["header_hover"])
-                dpg.add_theme_color(dpg.mvThemeCol_HeaderActive, tok["header_active"])
-                dpg.add_theme_color(dpg.mvThemeCol_CheckMark, tok["accent"])
-                dpg.add_theme_color(dpg.mvThemeCol_Button, tok["button_bg"])
-                dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, tok["button_hover"])
-                dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, tok["button_active"])
-                # Node-editor colors also live in the global theme: some DPG builds
-                # ignore per-item node themes for the grid/link colors.
-                dpg.add_theme_color(dpg.mvNodeCol_GridBackground, tok["bg_canvas"], category=dpg.mvThemeCat_Nodes)
-                dpg.add_theme_color(dpg.mvNodeCol_GridLine, tok["grid_line"], category=dpg.mvThemeCat_Nodes)
-                dpg.add_theme_color(dpg.mvNodeCol_Link, tok["link_color"], category=dpg.mvThemeCat_Nodes)
-                dpg.add_theme_color(dpg.mvNodeCol_LinkHovered, tok["link_hovered"], category=dpg.mvThemeCat_Nodes)
-                dpg.add_theme_color(dpg.mvNodeCol_NodeBackground, tok["bg_card"], category=dpg.mvThemeCat_Nodes)
-                dpg.add_theme_color(dpg.mvNodeCol_NodeBackgroundHovered, tok["node_bg_hovered"], category=dpg.mvThemeCat_Nodes)
-                dpg.add_theme_color(dpg.mvNodeCol_NodeBackgroundSelected, tok["node_bg_selected"], category=dpg.mvThemeCat_Nodes)
-                dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok.get("border_l2_panel", tok["border"]), category=dpg.mvThemeCat_Nodes)
-                if hasattr(dpg, "mvNodeCol_NodeOutlineSelected"):
-                    dpg.add_theme_color(dpg.mvNodeCol_NodeOutlineSelected, tok.get("border_l3_active", tok["accent"]), category=dpg.mvThemeCat_Nodes)
-                dpg.add_theme_color(dpg.mvNodeCol_Pin, tok["pin_color"], category=dpg.mvThemeCat_Nodes)
-                dpg.add_theme_style(dpg.mvNodeStyleVar_NodeCornerRounding, tok["node_rounding"], category=dpg.mvThemeCat_Nodes)
-                dpg.add_theme_style(dpg.mvNodeStyleVar_NodePadding, *tok["node_padding"], category=dpg.mvThemeCat_Nodes)
-                dpg.add_theme_style(dpg.mvNodeStyleVar_LinkThickness, tok["link_thickness"], category=dpg.mvThemeCat_Nodes)
-                # Plot colors
-                dpg.add_theme_color(dpg.mvPlotCol_FrameBg, tok["bg_panel"], category=dpg.mvThemeCat_Plots)
-                dpg.add_theme_color(dpg.mvPlotCol_PlotBg, tok["bg_canvas"], category=dpg.mvThemeCat_Plots)
-                dpg.add_theme_color(dpg.mvPlotCol_PlotBorder, tok["border"], category=dpg.mvThemeCat_Plots)
-                dpg.add_theme_color(dpg.mvPlotCol_LegendBg, tok["bg_panel"], category=dpg.mvThemeCat_Plots)
-                dpg.add_theme_color(dpg.mvPlotCol_LegendBorder, tok["border"], category=dpg.mvThemeCat_Plots)
-                dpg.add_theme_color(dpg.mvPlotCol_LegendText, tok["text_primary"], category=dpg.mvThemeCat_Plots)
-                dpg.add_theme_color(dpg.mvPlotCol_TitleText, tok["text_primary"], category=dpg.mvThemeCat_Plots)
-                dpg.add_theme_color(dpg.mvPlotCol_InlayText, tok["text_secondary"], category=dpg.mvThemeCat_Plots)
-    dpg.bind_theme(tag)
+        comp = _theme_component(theme_id, dpg.mvAll)
+        dpg.add_theme_style(dpg.mvStyleVar_WindowRounding, rnd, parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_ChildRounding, rnd, parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, rnd, parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_PopupRounding, rnd, parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_ScrollbarRounding, rnd, parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_GrabRounding, rnd, parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_TabRounding, rnd, parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_WindowBorderSize, tok["border_size"], parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_ChildBorderSize, tok["border_size"], parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, tok["border_size"], parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, *tok["window_padding"], parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, *tok["item_spacing"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_WindowBg, tok["bg_window"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_ChildBg, tok["bg_panel"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_PopupBg, tok["bg_panel"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_MenuBarBg, tok["bg_panel"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_Border, tok.get("border_l1_ctrl", tok["border"]), parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_Separator, tok.get("border_l1_ctrl", tok["border"]), parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_Text, tok["text_primary"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_TextDisabled, tok["text_secondary"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_FrameBg, tok["frame_bg"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_FrameBgHovered, tok["frame_bg_hover"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_FrameBgActive, tok["frame_bg_active"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_Header, tok["header_bg"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_HeaderHovered, tok["header_hover"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_HeaderActive, tok["header_active"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_CheckMark, tok["accent"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_Button, tok["button_bg"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, tok["button_hover"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, tok["button_active"], parent=comp)
+        # Node-editor colors also live in the global theme: some DPG builds
+        # ignore per-item node themes for the grid/link colors.
+        dpg.add_theme_color(dpg.mvNodeCol_GridBackground, tok["bg_canvas"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_GridLine, tok["grid_line"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_Link, tok["link_color"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_LinkHovered, tok["link_hovered"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_NodeBackground, tok["bg_card"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_NodeBackgroundHovered, tok["node_bg_hovered"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_NodeBackgroundSelected, tok["node_bg_selected"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok.get("border_l2_panel", tok["border"]), parent=comp, category=dpg.mvThemeCat_Nodes)
+        if hasattr(dpg, "mvNodeCol_NodeOutlineSelected"):
+            dpg.add_theme_color(dpg.mvNodeCol_NodeOutlineSelected, tok.get("border_l3_active", tok["accent"]), parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_Pin, tok["pin_color"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_style(dpg.mvNodeStyleVar_NodeCornerRounding, tok["node_rounding"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_style(dpg.mvNodeStyleVar_NodePadding, *tok["node_padding"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_style(dpg.mvNodeStyleVar_LinkThickness, tok["link_thickness"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        # Plot colors
+        dpg.add_theme_color(dpg.mvPlotCol_FrameBg, tok["bg_panel"], parent=comp, category=dpg.mvThemeCat_Plots)
+        dpg.add_theme_color(dpg.mvPlotCol_PlotBg, tok["bg_canvas"], parent=comp, category=dpg.mvThemeCat_Plots)
+        dpg.add_theme_color(dpg.mvPlotCol_PlotBorder, tok["border"], parent=comp, category=dpg.mvThemeCat_Plots)
+        dpg.add_theme_color(dpg.mvPlotCol_LegendBg, tok["bg_panel"], parent=comp, category=dpg.mvThemeCat_Plots)
+        dpg.add_theme_color(dpg.mvPlotCol_LegendBorder, tok["border"], parent=comp, category=dpg.mvThemeCat_Plots)
+        dpg.add_theme_color(dpg.mvPlotCol_LegendText, tok["text_primary"], parent=comp, category=dpg.mvThemeCat_Plots)
+        dpg.add_theme_color(dpg.mvPlotCol_TitleText, tok["text_primary"], parent=comp, category=dpg.mvThemeCat_Plots)
+        dpg.add_theme_color(dpg.mvPlotCol_InlayText, tok["text_secondary"], parent=comp, category=dpg.mvThemeCat_Plots)
+
+    tag = _create_theme(base_tag, _populate)
+    if tag is None:
+        return
+    try:
+        dpg.bind_theme(tag)
+    except Exception:  # noqa: BLE001 - degraded styling must not abort startup
+        pass
 
 
 def get_soft_grid_theme() -> int | str:
     tok = get_tokens()
-    tag = f"theme_soft_grid_{_ACTIVE_THEME}"
-    if dpg.does_item_exist(tag):
-        return tag
-    with dpg.theme(tag=tag):
-        with dpg.theme_component(dpg.mvAll):
-            dpg.add_theme_color(dpg.mvNodeCol_GridBackground, tok["bg_canvas"], category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_color(dpg.mvNodeCol_GridLine, tok["grid_line"], category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_color(dpg.mvNodeCol_Link, tok["link_color"], category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_color(dpg.mvNodeCol_LinkHovered, tok["link_hovered"], category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_color(dpg.mvNodeCol_NodeBackground, tok["bg_card"], category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_color(dpg.mvNodeCol_NodeBackgroundHovered, tok["node_bg_hovered"], category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_color(dpg.mvNodeCol_NodeBackgroundSelected, tok["node_bg_selected"], category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok["border"], category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_style(dpg.mvNodeStyleVar_NodeCornerRounding, tok["node_rounding"], category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_style(dpg.mvNodeStyleVar_NodePadding, *tok["node_padding"], category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_style(dpg.mvNodeStyleVar_LinkThickness, tok["link_thickness"], category=dpg.mvThemeCat_Nodes)
-    return tag
+    base_tag = f"theme_soft_grid_{_ACTIVE_THEME}"
+
+    def _populate(theme_id):
+        comp = _theme_component(theme_id, dpg.mvAll)
+        dpg.add_theme_color(dpg.mvNodeCol_GridBackground, tok["bg_canvas"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_GridLine, tok["grid_line"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_Link, tok["link_color"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_LinkHovered, tok["link_hovered"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_NodeBackground, tok["bg_card"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_NodeBackgroundHovered, tok["node_bg_hovered"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_NodeBackgroundSelected, tok["node_bg_selected"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok["border"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_style(dpg.mvNodeStyleVar_NodeCornerRounding, tok["node_rounding"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_style(dpg.mvNodeStyleVar_NodePadding, *tok["node_padding"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_style(dpg.mvNodeStyleVar_LinkThickness, tok["link_thickness"], parent=comp, category=dpg.mvThemeCat_Nodes)
+
+    return _create_theme(base_tag, _populate)
 
 
 def get_primary_button_theme() -> int | str:
     tok = get_tokens()
-    tag = f"theme_primary_green_btn_{_ACTIVE_THEME}"
-    if dpg.does_item_exist(tag):
-        return tag
-    with dpg.theme(tag=tag):
-        with dpg.theme_component(dpg.mvButton):
-            dpg.add_theme_color(dpg.mvThemeCol_Button, tok["primary_btn_bg"])
-            dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, tok["primary_btn_hover"])
-            dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, tok["primary_btn_active"])
-            dpg.add_theme_color(dpg.mvThemeCol_Text, tok["primary_btn_text"])
-            dpg.add_theme_color(dpg.mvThemeCol_Border, tok.get("border_l3_active", tok["success"]))
-            dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, tok["rounding"])
-            dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, tok["border_size"])
-    return tag
+    base_tag = f"theme_primary_green_btn_{_ACTIVE_THEME}"
+
+    def _populate(theme_id):
+        comp = _theme_component(theme_id, dpg.mvButton)
+        dpg.add_theme_color(dpg.mvThemeCol_Button, tok["primary_btn_bg"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, tok["primary_btn_hover"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, tok["primary_btn_active"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_Text, tok["primary_btn_text"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_Border, tok.get("border_l3_active", tok["success"]), parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, tok["rounding"], parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, tok["border_size"], parent=comp)
+
+    return _create_theme(base_tag, _populate)
 
 
 def get_node_link_theme(kind: str = "main") -> int | str:
     """Edge style: main data flow (amber) vs cross-layer residual (sage, thinner)."""
     tok = get_tokens()
     kind = "residual" if str(kind) == "residual" else "main"
-    tag = f"theme_node_link_{kind}_{_ACTIVE_THEME}"
-    if dpg.does_item_exist(tag):
-        return tag
+    base_tag = f"theme_node_link_{kind}_{_ACTIVE_THEME}"
     if kind == "residual":
         color = tok["success"]
         hovered = (206, 222, 162, 255)
@@ -236,73 +379,75 @@ def get_node_link_theme(kind: str = "main") -> int | str:
         color = tok["link_color"]
         hovered = tok["link_hovered"]
         thickness = tok["link_thickness"]
-    with dpg.theme(tag=tag):
-        with dpg.theme_component(dpg.mvNodeLink):
-            dpg.add_theme_color(dpg.mvNodeCol_Link, color, category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_color(dpg.mvNodeCol_LinkHovered, hovered, category=dpg.mvThemeCat_Nodes)
-            dpg.add_theme_style(
-                dpg.mvNodeStyleVar_LinkThickness, thickness, category=dpg.mvThemeCat_Nodes
-            )
-    return tag
+
+    def _populate(theme_id):
+        comp = _theme_component(theme_id, dpg.mvNodeLink)
+        dpg.add_theme_color(dpg.mvNodeCol_Link, color, parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(dpg.mvNodeCol_LinkHovered, hovered, parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_style(
+            dpg.mvNodeStyleVar_LinkThickness, thickness, parent=comp, category=dpg.mvThemeCat_Nodes
+        )
+
+    return _create_theme(base_tag, _populate)
 
 
 def get_compact_panel_theme() -> int | str:
     """Slightly tighter spacing for dense report panels (ledger)."""
-    tag = f"theme_compact_panel_{_ACTIVE_THEME}"
-    if dpg.does_item_exist(tag):
-        return tag
-    with dpg.theme(tag=tag):
-        with dpg.theme_component(dpg.mvAll):
-            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 8, 6)
-            dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 6, 3)
-    return tag
+    base_tag = f"theme_compact_panel_{_ACTIVE_THEME}"
+
+    def _populate(theme_id):
+        comp = _theme_component(theme_id, dpg.mvAll)
+        dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 8, 6, parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 6, 3, parent=comp)
+
+    return _create_theme(base_tag, _populate)
 
 
 def get_compact_log_theme() -> int | str:
     """Tighter padding/spacing so the narrow run-log card can show two lines."""
-    tag = f"theme_compact_log_{_ACTIVE_THEME}"
-    if dpg.does_item_exist(tag):
-        return tag
-    with dpg.theme(tag=tag):
-        with dpg.theme_component(dpg.mvAll):
-            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 8, 4)
-            dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 6, 4)
-    return tag
+    base_tag = f"theme_compact_log_{_ACTIVE_THEME}"
+
+    def _populate(theme_id):
+        comp = _theme_component(theme_id, dpg.mvAll)
+        dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 8, 4, parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 6, 4, parent=comp)
+
+    return _create_theme(base_tag, _populate)
 
 
 def get_accent_button_theme() -> int | str:
     """Subtle outlined button used for in-canvas 'dive inside' actions."""
     tok = get_tokens()
-    tag = f"theme_accent_btn_{_ACTIVE_THEME}"
-    if dpg.does_item_exist(tag):
-        return tag
-    with dpg.theme(tag=tag):
-        with dpg.theme_component(dpg.mvButton):
-            dpg.add_theme_color(dpg.mvThemeCol_Button, tok["accent_btn_bg"])
-            dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, tok["accent_btn_hover"])
-            dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, tok["accent_btn_active"])
-            dpg.add_theme_color(dpg.mvThemeCol_Text, tok["accent_btn_text"])
-            dpg.add_theme_color(dpg.mvThemeCol_Border, tok["accent_btn_border"])
-            dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, tok["rounding"])
-            dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, 1)
-    return tag
+    base_tag = f"theme_accent_btn_{_ACTIVE_THEME}"
+
+    def _populate(theme_id):
+        comp = _theme_component(theme_id, dpg.mvButton)
+        dpg.add_theme_color(dpg.mvThemeCol_Button, tok["accent_btn_bg"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, tok["accent_btn_hover"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, tok["accent_btn_active"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_Text, tok["accent_btn_text"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_Border, tok["accent_btn_border"], parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, tok["rounding"], parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, 1, parent=comp)
+
+    return _create_theme(base_tag, _populate)
 
 
 def get_danger_button_theme() -> int | str:
     tok = get_tokens()
-    tag = f"theme_danger_red_btn_{_ACTIVE_THEME}"
-    if dpg.does_item_exist(tag):
-        return tag
-    with dpg.theme(tag=tag):
-        with dpg.theme_component(dpg.mvButton):
-            dpg.add_theme_color(dpg.mvThemeCol_Button, tok["danger_btn_bg"])
-            dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, tok["danger_btn_hover"])
-            dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, tok["danger_btn_active"])
-            dpg.add_theme_color(dpg.mvThemeCol_Text, tok["danger_btn_text"])
-            dpg.add_theme_color(dpg.mvThemeCol_Border, tok["error"])
-            dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, tok["rounding"])
-            dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, tok["border_size"])
-    return tag
+    base_tag = f"theme_danger_red_btn_{_ACTIVE_THEME}"
+
+    def _populate(theme_id):
+        comp = _theme_component(theme_id, dpg.mvButton)
+        dpg.add_theme_color(dpg.mvThemeCol_Button, tok["danger_btn_bg"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, tok["danger_btn_hover"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, tok["danger_btn_active"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_Text, tok["danger_btn_text"], parent=comp)
+        dpg.add_theme_color(dpg.mvThemeCol_Border, tok["error"], parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, tok["rounding"], parent=comp)
+        dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, tok["border_size"], parent=comp)
+
+    return _create_theme(base_tag, _populate)
 
 
 def get_danger_red_button_theme() -> int | str:
@@ -313,56 +458,59 @@ def get_danger_red_button_theme() -> int | str:
 def get_node_theme(node_type: str, shared_weight: bool = False) -> int | str:
     tok = get_tokens()
     suffix = "_shared" if shared_weight else ""
-    tag = f"theme_node_{_ACTIVE_THEME}_{node_type}{suffix}"
-    if dpg.does_item_exist(tag):
-        return tag
+    base_tag = f"theme_node_{_ACTIVE_THEME}_{node_type}{suffix}"
     colors_map = tok["node_colors"]
     r, g, b = colors_map.get(node_type, (78, 72, 44) if _ACTIVE_THEME == "amber" else (90, 96, 112))
-    with dpg.theme(tag=tag):
-        with dpg.theme_component(dpg.mvAll):
-            dpg.add_theme_color(dpg.mvNodeCol_TitleBar, (r, g, b, 255), category=dpg.mvThemeCat_Nodes)
+
+    def _populate(theme_id):
+        comp = _theme_component(theme_id, dpg.mvAll)
+        dpg.add_theme_color(dpg.mvNodeCol_TitleBar, (r, g, b, 255), parent=comp, category=dpg.mvThemeCat_Nodes)
+        dpg.add_theme_color(
+            dpg.mvNodeCol_TitleBarHovered,
+            (min(255, r + 22), min(255, g + 22), min(255, b + 20), 255),
+            parent=comp,
+            category=dpg.mvThemeCat_Nodes,
+        )
+        dpg.add_theme_color(
+            dpg.mvNodeCol_TitleBarSelected,
+            (min(255, r + 36), min(255, g + 34), min(255, b + 28), 255),
+            parent=comp,
+            category=dpg.mvThemeCat_Nodes,
+        )
+        dpg.add_theme_style(dpg.mvNodeStyleVar_NodeCornerRounding, tok["node_rounding"], parent=comp, category=dpg.mvThemeCat_Nodes)
+        if _ACTIVE_THEME == "amber" and not shared_weight:
+            dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok.get("border_l2_panel", tok["border"]), parent=comp, category=dpg.mvThemeCat_Nodes)
+            dpg.add_theme_style(dpg.mvNodeStyleVar_NodeBorderThickness, 2.0, parent=comp, category=dpg.mvThemeCat_Nodes)
+        if not shared_weight and hasattr(dpg, "mvNodeCol_NodeOutlineSelected"):
+            # #FFD166 L3-active outline: the first click selects/highlights (dive = 2nd click).
             dpg.add_theme_color(
-                dpg.mvNodeCol_TitleBarHovered,
-                (min(255, r + 22), min(255, g + 22), min(255, b + 20), 255),
+                dpg.mvNodeCol_NodeOutlineSelected,
+                tok.get("border_l3_active", tok["accent"]),
+                parent=comp,
                 category=dpg.mvThemeCat_Nodes,
             )
-            dpg.add_theme_color(
-                dpg.mvNodeCol_TitleBarSelected,
-                (min(255, r + 36), min(255, g + 34), min(255, b + 28), 255),
-                category=dpg.mvThemeCat_Nodes,
-            )
-            dpg.add_theme_style(dpg.mvNodeStyleVar_NodeCornerRounding, tok["node_rounding"], category=dpg.mvThemeCat_Nodes)
-            if _ACTIVE_THEME == "amber" and not shared_weight:
-                dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok.get("border_l2_panel", tok["border"]), category=dpg.mvThemeCat_Nodes)
-                dpg.add_theme_style(dpg.mvNodeStyleVar_NodeBorderThickness, 2.0, category=dpg.mvThemeCat_Nodes)
-            if not shared_weight and hasattr(dpg, "mvNodeCol_NodeOutlineSelected"):
-                # #FFD166 L3-active outline: the first click selects/highlights (dive = 2nd click).
-                dpg.add_theme_color(
-                    dpg.mvNodeCol_NodeOutlineSelected,
-                    tok.get("border_l3_active", tok["accent"]),
-                    category=dpg.mvThemeCat_Nodes,
-                )
-            if shared_weight:
-                dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok["success"], category=dpg.mvThemeCat_Nodes)
-                dpg.add_theme_style(dpg.mvNodeStyleVar_NodeBorderThickness, 2.0, category=dpg.mvThemeCat_Nodes)
-    return tag
+        if shared_weight:
+            dpg.add_theme_color(dpg.mvNodeCol_NodeOutline, tok["success"], parent=comp, category=dpg.mvThemeCat_Nodes)
+            dpg.add_theme_style(dpg.mvNodeStyleVar_NodeBorderThickness, 2.0, parent=comp, category=dpg.mvThemeCat_Nodes)
+
+    return _create_theme(base_tag, _populate)
 
 
 def get_splitter_theme() -> int | str:
     """Nearly invisible 7px bar used as a draggable divider between right-panel sections."""
     tok = get_tokens()
-    tag = f"theme_splitter_{_ACTIVE_THEME}"
-    if dpg.does_item_exist(tag):
-        return tag
-    with dpg.theme(tag=tag):
-        with dpg.theme_component(dpg.mvButton):
-            dpg.add_theme_color(dpg.mvThemeCol_Button, tok["bg_panel"], category=dpg.mvThemeCat_Core)
-            dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, tok["border_l1_ctrl"], category=dpg.mvThemeCat_Core)
-            dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, tok["accent"], category=dpg.mvThemeCat_Core)
-            dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, 0, category=dpg.mvThemeCat_Core)
-            dpg.add_theme_style(dpg.mvStyleVar_FramePadding, 0, 0, category=dpg.mvThemeCat_Core)
-            dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, 0, category=dpg.mvThemeCat_Core)
-    return tag
+    base_tag = f"theme_splitter_{_ACTIVE_THEME}"
+
+    def _populate(theme_id):
+        comp = _theme_component(theme_id, dpg.mvButton)
+        dpg.add_theme_color(dpg.mvThemeCol_Button, tok["bg_panel"], parent=comp, category=dpg.mvThemeCat_Core)
+        dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, tok["border_l1_ctrl"], parent=comp, category=dpg.mvThemeCat_Core)
+        dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, tok["accent"], parent=comp, category=dpg.mvThemeCat_Core)
+        dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, 0, parent=comp, category=dpg.mvThemeCat_Core)
+        dpg.add_theme_style(dpg.mvStyleVar_FramePadding, 0, 0, parent=comp, category=dpg.mvThemeCat_Core)
+        dpg.add_theme_style(dpg.mvStyleVar_FrameBorderSize, 0, parent=comp, category=dpg.mvThemeCat_Core)
+
+    return _create_theme(base_tag, _populate)
 
 
 def draw_inverted_header(
@@ -409,15 +557,15 @@ def get_plot_series_theme(primary: bool = True) -> int | str:
     """Theme for Wind Tunnel plot line series."""
     tok = get_tokens()
     kind = "primary" if primary else "secondary"
-    tag = f"theme_plot_series_{_ACTIVE_THEME}_{kind}"
-    if dpg.does_item_exist(tag):
-        return tag
+    base_tag = f"theme_plot_series_{_ACTIVE_THEME}_{kind}"
     color = tok["plot_line_primary"] if primary else tok["plot_line_secondary"]
-    with dpg.theme(tag=tag):
-        with dpg.theme_component(dpg.mvLineSeries):
-            dpg.add_theme_color(dpg.mvPlotCol_Line, color, category=dpg.mvThemeCat_Plots)
-            dpg.add_theme_style(dpg.mvPlotStyleVar_LineWeight, 2.0, category=dpg.mvThemeCat_Plots)
-    return tag
+
+    def _populate(theme_id):
+        comp = _theme_component(theme_id, dpg.mvLineSeries)
+        dpg.add_theme_color(dpg.mvPlotCol_Line, color, parent=comp, category=dpg.mvThemeCat_Plots)
+        dpg.add_theme_style(dpg.mvPlotStyleVar_LineWeight, 2.0, parent=comp, category=dpg.mvThemeCat_Plots)
+
+    return _create_theme(base_tag, _populate)
 
 
 def draw_ermine_emblem(dl_id: int | str, cx: float, cy: float, r: float) -> None:
