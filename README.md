@@ -15,6 +15,20 @@
 
 ---
 
+## 先看一眼
+
+<p align="center">
+  <img src="docs/screenshots/zh/07_auto_layout_photon.png" alt="PHOTON MoD Loop 语义布局：encoder / bottleneck / decoder / head 四泳道" width="100%">
+</p>
+<p align="center"><sub><b>PHOTON MoD Loop</b>（按 <code>G</code> 语义布局）— encoder / bottleneck / decoder / head 四泳道，Chunk/Unchunk 镜像对称，skip 走外圈，残差汇合贴 Add</sub></p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/zh/01_l0_overview.png" alt="L0 模型总览：Llama 预设" width="100%"><br><b>L0 模型总览</b> — Llama 预设，16 层标准堆叠，连线带张量形状</td>
+    <td width="50%"><img src="docs/screenshots/zh/02_block_editor.png" alt="L1 块编辑器：RMSNorm → Attention → Add → FFN → Add" width="100%"><br><b>L1 块编辑器</b> — 节点画布与右侧实时资源账本</td>
+  </tr>
+</table>
+
 ## 它能做什么
 
 - **四级 Houdini 式钻取**
@@ -79,20 +93,12 @@
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/zh/01_l0_overview.png" alt="L0 模型总览：Llama 预设"><br><b>L0 模型总览</b> — Llama 预设，16 层标准堆叠，连线带张量形状</td>
-    <td width="50%"><img src="docs/screenshots/zh/02_block_editor.png" alt="L1 块编辑器：RMSNorm → Attention → Add → FFN → Add"><br><b>L1 块编辑器</b> — 节点画布与右侧实时资源账本</td>
-  </tr>
-  <tr>
     <td width="50%"><img src="docs/screenshots/zh/03_attention_l3.png" alt="L3 注意力算子图（只读派生视图）"><br><b>L3 算子图</b> — Attention 的只读派生视图，“转换为可编辑子图”是明确动作</td>
-    <td width="50%"><img src="docs/screenshots/zh/07_auto_layout_photon.png" alt="PHOTON MoD Loop 的语义 U 形自动布局"><br><b>PHOTON MoD Loop 语义布局</b> — 按 <code>G</code> 后的 encoder / bottleneck / decoder / head 四泳道</td>
-  </tr>
-  <tr>
     <td width="50%"><img src="docs/screenshots/zh/04_wind_tunnel.png" alt="风洞面板：一次完成的合成数据实验"><br><b>风洞</b> — 一次已完成的合成数据实验（CPU / fp32），显示 status、PPL、FLOPs 与基线对比</td>
-    <td width="50%"><img src="docs/screenshots/zh/05_project_manager.png" alt="工程管理器：多个模型"><br><b>工程管理器</b> — 同一工程里的四个模型，含参数与导出状态</td>
   </tr>
   <tr>
+    <td width="50%"><img src="docs/screenshots/zh/05_project_manager.png" alt="工程管理器：多个模型"><br><b>工程管理器</b> — 同一工程里的四个模型，含参数与导出状态</td>
     <td width="50%"><img src="docs/screenshots/zh/06_file_browser.png" alt="内置文件浏览器打开工程"><br><b>内置文件浏览器</b> — 打开工程时显示 <code>models/</code> 下的 <code>.loom</code> 文件</td>
-    <td width="50%"></td>
   </tr>
 </table>
 

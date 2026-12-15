@@ -16,6 +16,20 @@ been tested yet is written plainly in [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.m
 
 ---
 
+## A quick look
+
+<p align="center">
+  <img src="docs/screenshots/en/07_auto_layout_photon.png" alt="PHOTON MoD Loop after the semantic U-shaped auto layout: encoder / bottleneck / decoder / head lanes" width="100%">
+</p>
+<p align="center"><sub><b>PHOTON MoD Loop</b> (semantic layout via <code>G</code>) — encoder / bottleneck / decoder / head lanes, mirrored Chunk/Unchunk, skips routed outside, Adds hugging their merges</sub></p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/en/01_l0_overview.png" alt="L0 overview: Llama preset" width="100%"><br><b>L0 overview</b> — the Llama preset, a standard 16-layer stack, with tensor-shape capsules on edges</td>
+    <td width="50%"><img src="docs/screenshots/en/02_block_editor.png" alt="L1 block editor: RMSNorm → Attention → Add → FFN → Add" width="100%"><br><b>L1 block editor</b> — node canvas and the live resource ledger on the right</td>
+  </tr>
+</table>
+
 ## What it can do
 
 - **Four-level Houdini-style drill-down**
@@ -91,20 +105,12 @@ through the real viewport and UI callbacks.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/en/01_l0_overview.png" alt="L0 overview: Llama preset"><br><b>L0 overview</b> — the Llama preset, a standard 16-layer stack, with tensor-shape capsules on edges</td>
-    <td width="50%"><img src="docs/screenshots/en/02_block_editor.png" alt="L1 block editor: RMSNorm → Attention → Add → FFN → Add"><br><b>L1 block editor</b> — node canvas and the live resource ledger on the right</td>
-  </tr>
-  <tr>
     <td width="50%"><img src="docs/screenshots/en/03_attention_l3.png" alt="L3 attention operator graph (read-only derived view)"><br><b>L3 operator graph</b> — a read-only derived view of Attention; “Convert to editable subgraph” is a deliberate action</td>
-    <td width="50%"><img src="docs/screenshots/en/07_auto_layout_photon.png" alt="PHOTON MoD Loop after the semantic U-shaped auto layout"><br><b>PHOTON MoD Loop semantic layout</b> — the encoder / bottleneck / decoder / head lanes after pressing <code>G</code></td>
-  </tr>
-  <tr>
     <td width="50%"><img src="docs/screenshots/en/04_wind_tunnel.png" alt="Wind Tunnel panel: a completed synthetic run"><br><b>Wind Tunnel</b> — a completed synthetic run (CPU / fp32) showing status, PPL, FLOPs and the baseline comparison</td>
-    <td width="50%"><img src="docs/screenshots/en/05_project_manager.png" alt="Project manager: multiple models"><br><b>Project manager</b> — four models in one project, with parameters and export status</td>
   </tr>
   <tr>
+    <td width="50%"><img src="docs/screenshots/en/05_project_manager.png" alt="Project manager: multiple models"><br><b>Project manager</b> — four models in one project, with parameters and export status</td>
     <td width="50%"><img src="docs/screenshots/en/06_file_browser.png" alt="Open Project in the built-in file browser"><br><b>Built-in file browser</b> — Open Project shows the <code>.loom</code> files under <code>models/</code></td>
-    <td width="50%"></td>
   </tr>
 </table>
 
