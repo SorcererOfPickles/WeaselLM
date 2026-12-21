@@ -7,6 +7,7 @@ name = "weasellm"
 version = "0.4.0"
 description = "Native desktop CAD and zero-runtime PyTorch compiler for LLM architecture ablation"
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 # The editor is the product, so DearPyGui is a base dependency: `pip install -e .` and
 # `uv run weasellm ui` must work on a fresh machine (F-07). PyTorch stays optional so a

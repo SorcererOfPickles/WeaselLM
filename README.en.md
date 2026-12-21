@@ -286,4 +286,6 @@ assertions). CI on GitHub runs `pytest -q` on every push/PR to `main`.
 
 ## License
 
-See [LICENSE](LICENSE).
+This repository uses the **MIT + NO CLAUDE License (MITNC-1.0)**: MIT-style permissive terms for everyone, except that no right of any kind is granted to Anthropic, PBC, its affiliates, or systems/personnel acting on its behalf (and the work may not be sublicensed to them). The full terms are in [LICENSE](LICENSE).
+
+Note: it is **not OSI Open Source / FSF Free Software** (the Open Source Definition forbids discriminating against specific persons or groups); it is *source-available*. The custom SPDX identifier is `LicenseRef-MITNC-1.0`, and GitHub reports it as Other. It covers the repository's own code and content only; third-party dependencies under `THIRD_PARTY_LICENSES/` keep their own licenses.

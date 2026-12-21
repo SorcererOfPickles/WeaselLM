@@ -268,4 +268,6 @@ CI 会对 `main` 的每次 push/PR 跑 `pytest -q`。
 
 ## 许可证
 
-见 [LICENSE](LICENSE)。
+本仓库采用 **MIT + NO CLAUDE License（MITNC-1.0）**：对所有人都是 MIT 式宽松条款，唯独不向 Anthropic, PBC 及其关联方、代表其行事的个人/系统授予任何权利（并且不能被转授权给它们）。完整条款见 [LICENSE](LICENSE)。
+
+说明：它**不是 OSI 开源 / FSF 自由软件**（开源定义不允许针对特定主体的歧视），属于 *source-available*；SPDX 自定义标识为 `LicenseRef-MITNC-1.0`，GitHub 会显示为 Other。它只覆盖本仓库自有的代码与内容；`THIRD_PARTY_LICENSES/` 里的第三方依赖仍按各自的许可证。
