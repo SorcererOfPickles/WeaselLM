@@ -172,6 +172,33 @@ def test_real_inspector_labels_loop_body_and_sharing_controls_bilingual(dpg_cont
     assert dpg.get_value(widgets["loop_share_norm"][0]) is True
 
 
+def test_inspector_callbacks_stay_within_dearpygui_three_arg_limit(dpg_context) -> None:
+    """DearPyGui fills every callback parameter beyond the third with ``None``.
+
+    It passes ``(sender, app_data, user_data)`` and then ``None`` for each extra
+    parameter.  A closure captured through a 4th default parameter therefore
+    arrives as ``None`` on a real click -- the Loop Weight Sharing checkbox used to
+    raise ``TypeError: 'NoneType' object is not callable`` that way.  Every
+    Inspector callback must keep the DearPyGui arity at three or fewer.
+    """
+
+    import inspect
+
+    state, repeat = _looped_state(times=4, body_layers=16)
+    _render_inspector(state, repeat.id)
+    widgets = _widgets()
+    assert "loop_share_attention" in widgets
+    for key, (_item, cfg) in widgets.items():
+        callback = cfg.get("callback")
+        if callback is None:
+            continue
+        params = len(inspect.signature(callback).parameters)
+        assert params <= 3, (
+            f"Inspector widget {key!r} callback declares {params} parameters; "
+            "DearPyGui would pass None for parameters 4+"
+        )
+
+
 class _LedgerStub:
     physical_depth = 1
     execution_depth = 8

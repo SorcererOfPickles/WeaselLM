@@ -453,18 +453,33 @@ def render_inspector_panel(
                 default_label = next(
                     (label for label, value in mapping.items() if value == current), current
                 )
+
+                def _make_combo_callback(_mapping, _key):
+                    # DearPyGui fills every parameter beyond the third with ``None``
+                    # (it passes sender/app_data/user_data, then None for arity > 3).
+                    # Capturing the label table as a 4th default parameter therefore
+                    # handed the callback ``None`` on a real click and crashed the edit.
+                    # Capture through a closure and keep the DPG signature exactly 3.
+                    def _on_combo(_sender, _app_data, _user_data):
+                        _set_node_param(
+                            _key,
+                            _combo_value(
+                                _mapping,
+                                _app_data,
+                                node_type=sel_node.type,
+                                parameter=_key,
+                            ),
+                        )
+
+                    return _on_combo
+
                 combo = dpg.add_combo(
                     label=display_label,
                     items=labels,
                     default_value=default_label,
                     user_data=k,
                     parent=parent_tag,
-                    callback=lambda s, a, key, mapping=mapping: _set_node_param(
-                        key,
-                        _combo_value(
-                            mapping, a, node_type=sel_node.type, parameter=key
-                        ),
-                    ),
+                    callback=_make_combo_callback(mapping, k),
                 )
                 param_widgets[k] = combo
                 tooltip_lines, summary = _option_notes(sel_node.type, k)
@@ -560,22 +575,31 @@ def render_inspector_panel(
 
                     all_shared = bool(members) and all(_is_shared(sn) for sn in members)
 
-                    def _set_group_shared(shared: bool, _members=members) -> None:
-                        state.history.push(state.blueprint)
-                        for sn in _members:
-                            sn.params["weight_binding"] = {
-                                "mode": "repeat_shared" if shared else "unique"
-                            }
-                        state.recompute()
-                        on_change()
-
                     label = t(f"loop.sharing.{group_key}")
+
+                    def _make_group_callback(_members):
+                        # Same DPG arity rule as the combo above: never use a 4th
+                        # default parameter to capture the member list -- DearPyGui
+                        # would pass None for it and the checkbox would raise
+                        # ``TypeError: 'NoneType' object is not callable``.
+                        def _on_group(_sender, _app_data, _user_data):
+                            shared = bool(_app_data)
+                            state.history.push(state.blueprint)
+                            for sn in _members:
+                                sn.params["weight_binding"] = {
+                                    "mode": "repeat_shared" if shared else "unique"
+                                }
+                            state.recompute()
+                            on_change()
+
+                        return _on_group
+
                     widget = dpg.add_checkbox(
                         label=label,
                         default_value=all_shared,
                         user_data=f"loop_share_{group_key}",
                         parent=parent_tag,
-                        callback=lambda s, a, key, _cb=_set_group_shared: _cb(bool(a)),
+                        callback=_make_group_callback(members),
                     )
                     param_widgets[f"loop_share_{group_key}"] = widget
                     if all_shared:
