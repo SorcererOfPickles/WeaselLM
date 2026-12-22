@@ -7,7 +7,7 @@ from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
-from weasellm.compiler.loop_semantics import repeat_spec
+from weasellm.compiler.loop_semantics import node_loop_spec
 from weasellm.hardware import PROFILE_SPECS, detect_hardware_profile, resolve_profile
 from weasellm.registry.capabilities import (
     DEFAULT_MOD_ROUTING_MODE,
@@ -413,8 +413,8 @@ def render_inspector_panel(
                     callback=lambda s, a, key: _set_heads(key, a),
                 )
                 continue
-            if k == "subgraph" and sel_node.type == "Repeat":
-                # B2: the Repeat target is chosen from the registered subgraphs (the
+            if k == "subgraph" and sel_node.type in ("Repeat", "Loop"):
+                # B2: the Repeat/Loop target is chosen from the registered subgraphs (the
                 # "New Block Subgraph" action therefore shows up here immediately).
                 options = sorted(state.blueprint.subgraphs)
                 current = str(v)
@@ -547,8 +547,8 @@ def render_inspector_panel(
 
         # Loop node: per-component weight sharing across passes.  The controls write the
         # same node-level weight_binding the compiler reads (explicit + serializable).
-        if sel_node.type == "Repeat":
-            spec = repeat_spec(sel_node.params, state.blueprint)
+        if sel_node.type in ("Repeat", "Loop"):
+            spec = node_loop_spec(sel_node.type, sel_node.params, state.blueprint)
             dpg.add_separator(parent=parent_tag)
             dpg.add_text(t("loop.sharing.title"), parent=parent_tag, color=(130, 200, 255))
             if spec.is_loop:

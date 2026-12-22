@@ -17,7 +17,6 @@ def build_selectively_tied_preset() -> ArchBlueprint:
     for node in bp.graph.nodes:
         if node.type == "Repeat":
             node.params["times"] = 4
-            node.params["mode"] = "stack"
     if "llama_block" in bp.subgraphs:
         for node in bp.subgraphs["llama_block"].nodes:
             if node.type in ("Attention", "RMSNorm"):

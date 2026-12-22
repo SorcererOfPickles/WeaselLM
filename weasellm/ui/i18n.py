@@ -244,6 +244,12 @@ _TABLE: dict[str, tuple[str, str]] = {
     ),
 }
 
+# The dedicated Loop node uses the same parameter labels as a legacy loop-mode
+# Repeat (display-only aliases; the stored keys never change).
+for _key, _value in list(_TABLE.items()):
+    if _key.startswith("param.Repeat."):
+        _TABLE.setdefault(_key.replace("param.Repeat.", "param.Loop."), _value)
+
 #: Loop-related parameters whose Inspector label/hint is localized.  This table is
 #: **display-only**: the stored parameter keys (``mode``, ``body_layers``, ``times``, ...)
 #: and their values in a blueprint/export are never renamed.
@@ -254,6 +260,16 @@ LOOP_PARAMETERS: dict[str, tuple[str, ...]] = {
         "times",
         "inner_layers",
         "share_weights",
+        "loop_norm",
+        "dynamic_t",
+        "bptt_steps",
+        "t_mean",
+        "t_min",
+        "t_max",
+    ),
+    "Loop": (
+        "body_layers",
+        "times",
         "loop_norm",
         "dynamic_t",
         "bptt_steps",

@@ -101,7 +101,6 @@ def build_llama_preset() -> ArchBlueprint:
                 type="Repeat",
                 params={
                     "subgraph": "llama_block",
-                    "mode": "stack",
                     "times": "$n_layers",
                     "scalable": True,
                 },

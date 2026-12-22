@@ -191,7 +191,7 @@ def _trace_output_projection(
         node = node_map[nid]
         if node.type in _OUTPUT_PROJECTION_TYPES:
             return nid
-        if node.type == "Repeat":
+        if node.type in ("Repeat", "Loop"):
             continue
         frontier.extend(_producers_of(edges, nid))
     return None
@@ -213,7 +213,7 @@ def _final_norms(
                 continue
             visited.add(nid)
             node = node_map.get(nid)
-            if node is None or node.type == "Repeat":
+            if node is None or node.type in ("Repeat", "Loop"):
                 # The repeated stack is a module boundary: a norm inside it is the
                 # block's pre-norm, not the model's final norm.
                 continue
@@ -315,7 +315,7 @@ def derive_model_semantics(
     param_roles, embedding, head, final_norm, extra_heads = _roles_for_graph(
         graph.nodes, graph.edges
     )
-    layers = tuple(n.id for n in graph.nodes if n.type == "Repeat")
+    layers = tuple(n.id for n in graph.nodes if n.type in ("Repeat", "Loop"))
 
     tie_map: dict[str, str] = {}
     for head_id in head:
@@ -1119,6 +1119,29 @@ def _repeat_validate_config(
     return []
 
 
+def _loop_validate_config(
+    node_id: str, p: dict[str, Any], subgraph_id: str | None
+) -> list[dict[str, Any]]:
+    """Validate a first-class Loop node (no legacy ``mode`` field)."""
+    sg_name = str(p.get("subgraph", ""))
+    if not sg_name:
+        return [
+            {
+                "node_id": node_id,
+                "subgraph_id": subgraph_id,
+                "level": "error",
+                "message": "Loop subgraph must be non-empty",
+            }
+        ]
+    for name in ("times", "body_layers"):
+        if name not in p:
+            continue
+        issues = _validate_loop_depth(node_id, name, p[name], subgraph_id)
+        if issues:
+            return issues
+    return []
+
+
 def _mod_infer_shape(
     p: dict[str, Any], in_shapes: dict[str, TensorShape], ctx: ResourceContext
 ) -> dict[str, TensorShape]:
@@ -1391,10 +1414,16 @@ def _repeat_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, 
     * full-tie loops may own one ``loop_norm`` RMSNorm
     * block-scoped MoD owns one router per scheduled layer
     """
-    dim = int(ctx.d_model)
-    from weasellm.compiler.loop_semantics import repeat_spec
+    from weasellm.compiler.loop_semantics import node_loop_spec
 
-    spec = repeat_spec(p)
+    return _loop_wrapper_count(p, ctx, "Repeat")
+
+
+def _loop_wrapper_count(p: dict[str, Any], ctx: ResourceContext, node_type: str) -> tuple[int, int, int]:
+    from weasellm.compiler.loop_semantics import node_loop_spec
+
+    dim = int(ctx.d_model)
+    spec = node_loop_spec(node_type, p)
     use_loop_norm = bool(
         p.get("loop_norm", spec.is_loop and (spec.body_layers > 1 or bool(p.get("dynamic_t", False))))
     )
@@ -1403,6 +1432,10 @@ def _repeat_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, 
     if mod_cap < 1.0 and str(p.get("mod_scope", "block")) == "block":
         owned += dim * spec.copies_per_pass
     return (owned, owned, 0)
+
+
+def _loop_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, int, int]:
+    return _loop_wrapper_count(p, ctx, "Loop")
 
 
 def _repeat_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
@@ -1636,7 +1669,8 @@ _COVERAGE_NOTES: dict[str, str] = {
     "RoPE": "no parameters; rotary application is elementwise (FLOPs estimated)",
     "Activation": "no parameters; activation arithmetic FLOPs are estimated",
     "MathOp": "no parameters; elementwise op (FLOPs estimated)",
-    "Repeat": "wrapper owns optional loop_norm + MoD router; the inner graph is counted recursively by shape_infer",
+    "Repeat": "static expanded stack; wrapper owns optional MoD router and counts the inner graph recursively by shape_infer",
+    "Loop": "Loop node with outputs out + state; owns body_layers independent blocks x times passes (optional loop_norm + MoD router), inner graph counted recursively by shape_infer",
     "MoD": "wrapper modifier only: realised through Repeat.mod_capacity / SwiGLU mod_capacity and not part of schema.NodeType, so it cannot be declared as a node or emitted as a module",
     "Norm": "implements both rmsnorm (dim weights) and layernorm (2*dim)",
 }
@@ -1817,9 +1851,7 @@ _RAW_NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         outputs=("out",),
         default_params={
             "subgraph": "",
-            "mode": "stack",
             "times": "$n_layers",
-            "body_layers": 1,
             "param_scope": "per_layer",
             "scalable": True,
             # MoD is a wrapper modifier, not a node (see the registry's "MoD" note).
@@ -1837,6 +1869,36 @@ _RAW_NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         count_params=_repeat_count_params,
         estimate_flops=_repeat_estimate_flops,
         validate_config=_repeat_validate_config,
+    ),
+    "Loop": NodeSpec(
+        node_type="Loop",
+        category="Control",
+        inputs=("x",),
+        # out = final loop result; state = the re-injected loop feedback value.
+        # For a pure feedback body the two are the same tensor, exposed as two outputs
+        # so downstream graphs can read either explicitly.
+        outputs=("out", "state"),
+        default_params={
+            "subgraph": "",
+            "times": "$n_layers",
+            "body_layers": 1,
+            "loop_norm": False,
+            "dynamic_t": False,
+            "bptt_steps": 0,
+            "t_mean": 4.0,
+            "t_min": 1,
+            "t_max": 8,
+            "param_scope": "per_layer",
+            "scalable": True,
+            "mod_capacity": 1.0,
+            "mod_scope": "block",
+            "routing_mode": DEFAULT_MOD_ROUTING_MODE,
+        },
+        milestone="M0",
+        infer_shape=_repeat_infer_shape,
+        count_params=_loop_count_params,
+        estimate_flops=_repeat_estimate_flops,
+        validate_config=_loop_validate_config,
     ),
     "Chunk": NodeSpec(
         node_type="Chunk",
@@ -2118,6 +2180,10 @@ def resolve_node_ports(
         if attn_mode == "cross":
             return (("q", "kv"), ("out",))
         return (("x",), ("out",))
+
+    if node.type == "Loop":
+        # Dedicated Loop node: one feedback input, two outputs (final result + state).
+        return (("x",), ("out", "state"))
 
     if node.type == "Repeat":
         sg_name = str(node.params.get("subgraph", ""))

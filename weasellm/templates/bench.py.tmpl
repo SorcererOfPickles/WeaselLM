@@ -1101,7 +1101,7 @@ def _depth_of_graph(nodes: list[dict], subgraphs: dict, variables: dict, proxy: 
     visited = set() if visited is None else visited
     total = 0
     for node in nodes or []:
-        if node.get("type") != "Repeat":
+        if node.get("type") not in ("Repeat", "Loop"):
             continue
         params = node.get("params") or {}
         times = _resolve_scalar(params.get("times", 1), variables)
@@ -1109,9 +1109,12 @@ def _depth_of_graph(nodes: list[dict], subgraphs: dict, variables: dict, proxy: 
             times = int(times)
         except (TypeError, ValueError):
             times = 1
-        mode = params.get("mode")
-        if mode is None:
-            mode = "loop" if bool(params.get("share_weights", False)) else "stack"
+        if node.get("type") == "Loop":
+            mode = "loop"
+        else:
+            mode = params.get("mode")
+            if mode is None:
+                mode = "loop" if bool(params.get("share_weights", False)) else "stack"
         if mode == "loop":
             body_raw = params.get("body_layers", params.get("inner_layers", 1))
             try:
@@ -1173,7 +1176,7 @@ def _residual_signature(architecture: dict) -> tuple[int, tuple[int, ...]]:
     root_adds = sum(1 for n in ((architecture.get("graph") or {}).get("nodes") or []) if n.get("type") == "Add")
     per_block: set[int] = set()
     for node in (architecture.get("graph") or {}).get("nodes") or []:
-        if node.get("type") != "Repeat":
+        if node.get("type") not in ("Repeat", "Loop"):
             continue
         sg = subgraphs.get((node.get("params") or {}).get("subgraph"), {})
         per_block.add(sum(1 for n in (sg.get("nodes") or []) if n.get("type") == "Add"))

@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 
 from weasellm.compiler.dag import CompiledDAG, _kahn_sort
-from weasellm.compiler.loop_semantics import repeat_spec
+from weasellm.compiler.loop_semantics import node_loop_spec, repeat_spec
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.hardware import resolve_profile
 from weasellm.registry.capabilities import (
@@ -1328,6 +1328,7 @@ CODEGEN_NODE_TYPES: frozenset[str] = frozenset(
         "Linear",
         "Add",
         "Repeat",
+        "Loop",
         "Chunk",
         "Unchunk",
         "Split",
@@ -1499,10 +1500,10 @@ def _emit_module_init(
             f"in_dim={int(p.get('in_dim', d_model))}, out_dim={int(p.get('out_dim', d_model))}, "
             f"intra_chunk_ar={bool(p.get('intra_chunk_ar', False))})"
         )
-    if node.type == "Repeat":
+    if node.type in ("Repeat", "Loop"):
         sg_name = str(p.get("subgraph", ""))
         cls_name = f"Subgraph_{_camel_case(sg_name)}"
-        spec = repeat_spec(p, blueprint)
+        spec = node_loop_spec(node.type, p, blueprint)
         times = spec.times
         inner_layers = spec.body_layers
         mod_cap = float(p.get("mod_capacity", 1.0))
@@ -1589,7 +1590,13 @@ def _emit_module_init(
 
 
 def _repeat_inputs(node: NodeDef, blueprint: ArchBlueprint) -> tuple[str, ...]:
-    """Ports a Repeat node exposes = the inputs of the subgraph it repeats."""
+    """Ports a Repeat/Loop node exposes.
+
+    A Repeat exposes the inputs of the subgraph it repeats.  A dedicated Loop node
+    has one feedback input ``x`` (the body is fed from the loop's state).
+    """
+    if node.type == "Loop":
+        return ("x",)
     sg = blueprint.subgraphs.get(str(node.params.get("subgraph", "")))
     return tuple(sg.inputs) if sg is not None else ("x",)
 
@@ -1822,7 +1829,7 @@ def _emit_forward_lines(
                 for e_def in edges:
                     if e_def.source.split(":", 1)[0] == chunk_id:
                         tgt_id = e_def.target.split(":", 1)[0]
-                        if tgt_id in node_map and node_map[tgt_id].type == "Repeat":
+                        if tgt_id in node_map and node_map[tgt_id].type in ("Repeat", "Loop"):
                             enc_var = f"v_{_safe_ident(tgt_id)}_out"
                             break
                 lines.append(f"if self.training and v_{snid}_out.device.type != 'meta':")
@@ -1883,12 +1890,12 @@ def _emit_forward_lines(
             a_arg = src_expr_by_target[f"{nid}:a"]
             b_arg = src_expr_by_target[f"{nid}:b"]
             lines.append(f"v_{snid}_out = self.{snid}({a_arg}, {b_arg})")
-        elif node.type == "Repeat":
+        elif node.type in ("Repeat", "Loop"):
             in_ports = _repeat_inputs(node, blueprint)
             first = in_ports[0] if in_ports else "x"
             extra_args = [src_expr_by_target.get(f"{nid}:{p}", "x") for p in in_ports[1:]]
             call_args = ", ".join([f"v_{snid}_out", *extra_args])
-            spec_r = repeat_spec(node.params, blueprint)
+            spec_r = node_loop_spec(node.type, node.params, blueprint)
             times = spec_r.times
             inner_layers = spec_r.body_layers
             is_loop = spec_r.is_loop
@@ -2039,6 +2046,11 @@ def _emit_forward_lines(
                 else:
                     lines.append(f"for _block in self.{snid}:")
                     lines.append(f"    v_{snid}_out = _block({call_args})")
+            if node.type == "Loop":
+                # Two outputs: out = final pass result; state = the value fed back
+                # into the next iteration (the top of the loop).  For a pure
+                # feedback body (x -> y fed as next x) both are the same tensor.
+                lines.append(f"v_{snid}_state = v_{snid}_out")
         elif node.type == "MTP":
             arg = src_expr_by_target[f"{nid}:x"]
             lines.append(f"v_{snid}_out = {arg}")
@@ -2253,13 +2265,13 @@ def _emit_weight_binding_lines(
     # 2. Repeat blocks with repeat_shared / group_shared / explicit nodes
     for nid in root_order:
         node = root_nodes[nid]
-        if node.type != "Repeat":
+        if node.type not in ("Repeat", "Loop"):
             continue
         sg_name = str(node.params.get("subgraph", ""))
         if sg_name not in blueprint.subgraphs:
             continue
         sg = blueprint.subgraphs[sg_name]
-        spec = repeat_spec(node.params, blueprint)
+        spec = node_loop_spec(node.type, node.params, blueprint)
         times = spec.times
         inner_layers = spec.body_layers
         if spec.is_loop:
@@ -2582,7 +2594,7 @@ def mod_causality_findings(blueprint: ArchBlueprint) -> list[dict[str, str]]:
     findings: list[dict[str, str]] = []
     for subgraph_id, graph in _all_blueprint_graphs(blueprint):
         for node in graph.nodes:
-            if node.type not in ("Repeat", "SwiGLU") or not _mod_routing_is_active(node.params):
+            if node.type not in ("Repeat", "Loop", "SwiGLU") or not _mod_routing_is_active(node.params):
                 continue
             mode = _mod_routing_mode(node.params)
             if mode in CAUSAL_MOD_ROUTING_MODES:
@@ -2811,7 +2823,7 @@ def generate_pytorch(
         ffn_mod_cap = 1.0
         ffn_routing_mode: str | None = None
         for rn in blueprint.graph.nodes:
-            if rn.type == "Repeat" and str(rn.params.get("subgraph", "")) == sg_id:
+            if rn.type in ("Repeat", "Loop") and str(rn.params.get("subgraph", "")) == sg_id:
                 if str(rn.params.get("mod_scope", "block")) == "ffn_only" and float(rn.params.get("mod_capacity", 1.0)) < 1.0:
                     ffn_mod_cap = float(rn.params.get("mod_capacity", 1.0))
                     ffn_routing_mode = _mod_routing_mode(rn.params)

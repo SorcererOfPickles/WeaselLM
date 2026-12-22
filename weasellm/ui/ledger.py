@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dearpygui.dearpygui as dpg
 
-from weasellm.compiler.loop_semantics import repeat_spec
+from weasellm.compiler.loop_semantics import node_loop_spec
 from weasellm.compiler.weight_binding import BINDABLE_NODE_TYPES, resolve_weight_bindings
 from weasellm.formatting import format_params
 from weasellm.ui.diagram import MOD_COMMENT_EN, MOD_COMMENT_ZH
@@ -85,10 +85,12 @@ def _resolved_repeat_times(node: object, blueprint: object) -> int:
 
 
 def _has_weight_shared_loop(blueprint: object) -> bool:
-    """True when any graph owns a Loop node (``Repeat.mode="loop"``)."""
+    """True when any graph owns a Loop node (or a legacy loop-mode Repeat)."""
     return any(
-        getattr(node, "type", None) == "Repeat"
-        and repeat_spec(getattr(node, "params", {}), blueprint).is_loop
+        getattr(node, "type", None) in ("Repeat", "Loop")
+        and node_loop_spec(
+            getattr(node, "type", "Repeat"), getattr(node, "params", {}), blueprint
+        ).is_loop
         for graph in _all_graphs(blueprint)
         for node in getattr(graph, "nodes", [])
     )
@@ -97,7 +99,7 @@ def _has_weight_shared_loop(blueprint: object) -> bool:
 def _loop_components_shared(blueprint: object, node: object) -> tuple[bool, bool]:
     """(any_shared, any_unique) over the bindable components of a loop body."""
     params = getattr(node, "params", {})
-    spec = repeat_spec(params, blueprint)
+    spec = node_loop_spec(getattr(node, "type", "Repeat"), params, blueprint)
     if spec.is_loop and spec.legacy_all_shared:
         return True, False
     sg = getattr(blueprint, "subgraphs", {}).get(str(params.get("subgraph", "")))
@@ -127,9 +129,11 @@ def loop_chip_status(blueprint: object) -> tuple[str, bool]:
     passes = 0
     for graph in _all_graphs(blueprint):
         for node in getattr(graph, "nodes", []):
-            if getattr(node, "type", None) != "Repeat":
+            if getattr(node, "type", None) not in ("Repeat", "Loop"):
                 continue
-            spec = repeat_spec(getattr(node, "params", {}), blueprint)
+            spec = node_loop_spec(
+                getattr(node, "type", "Repeat"), getattr(node, "params", {}), blueprint
+            )
             if spec.is_loop and spec.times > 1:
                 passes += spec.times
     if passes:
@@ -142,9 +146,11 @@ def tie_chip_status(blueprint: object) -> tuple[str, bool]:
     has_loop_shared = False
     for graph in _all_graphs(blueprint):
         for node in getattr(graph, "nodes", []):
-            if getattr(node, "type", None) != "Repeat":
+            if getattr(node, "type", None) not in ("Repeat", "Loop"):
                 continue
-            spec = repeat_spec(getattr(node, "params", {}), blueprint)
+            spec = node_loop_spec(
+                getattr(node, "type", "Repeat"), getattr(node, "params", {}), blueprint
+            )
             if not spec.is_loop:
                 continue
             shared, unique = _loop_components_shared(blueprint, node)
@@ -300,7 +306,7 @@ def _render_amber_telemetry(parent_tag: int | str, state: AppState, show_header:
     # execution) and weight tying are shown as two separate chips.
     mod_val: float | None = None
     for n in state.blueprint.graph.nodes:
-        if n.type == "Repeat":
+        if n.type in ("Repeat", "Loop"):
             cap = float(n.params.get("mod_capacity", 1.0))
             if cap < 1.0:
                 mod_val = cap if mod_val is None else min(mod_val, cap)
@@ -383,7 +389,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
     # Capacity (target) is a schedule knob; only a wind-tunnel run measures the real rate.
     mod_cap: float | None = None
     for node in state.blueprint.graph.nodes:
-        if node.type == "Repeat":
+        if node.type in ("Repeat", "Loop"):
             cap = float(node.params.get("mod_capacity", 1.0))
             if cap < 1.0:
                 mod_cap = cap if mod_cap is None else min(mod_cap, cap)
@@ -464,7 +470,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
             dpg.add_text(
                 f"• Loop node: {lf.physical_depth} distinct block(s) with unique weights "
                 f"executed for {lf.execution_depth} block execution(s) per forward "
-                f"(execution depth = Repeat.times × body_layers; runtime num_loops overrides "
+                f"(execution depth = Loop.times × body_layers; runtime num_loops overrides "
                 f"the pass count); shared components are counted once, per-component "
                 f"weight_binding decides cross-pass sharing.",
                 parent=parent_tag,
@@ -519,7 +525,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
         if is_looped:
             dpg.add_text(
                 f"• 已启用 Loop 节点：{lf.physical_depth} 个不同权重的层，每次前向执行 "
-                f"{lf.execution_depth} 个层执行（执行深度 = Repeat.times × body_layers，"
+                f"{lf.execution_depth} 个层执行（执行深度 = Loop.times × body_layers，"
                 f"运行时可用 num_loops 覆盖遍数）；每个组件由自己的 weight_binding "
                 f"决定是否跨遍共享，共享组件只计一次。",
                 parent=parent_tag,

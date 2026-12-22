@@ -18,6 +18,7 @@ AMBER_NODE_COLORS: dict[str, tuple[int, int, int]] = {
     "SwiGLU": (48, 60, 32),
     "MoE": (82, 48, 24),
     "Repeat": (92, 46, 24),
+    "Loop": (104, 40, 46),
     "Add": (46, 44, 24),
     "Chunk": (44, 56, 34),
     "Unchunk": (44, 56, 34),

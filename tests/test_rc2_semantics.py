@@ -204,7 +204,7 @@ def test_semantics_roles_are_derived_structurally_from_every_preset() -> None:
         assert sem.final_norm, builder.__name__
         assert all(nodes[nid].type in ("RMSNorm", "Norm") for nid in sem.final_norm)
         assert all(nodes[nid].type == "MTP" for nid in sem.extra_heads)
-        assert all(nodes[nid].type == "Repeat" for nid in sem.layers)
+        assert all(nodes[nid].type in ("Repeat", "Loop") for nid in sem.layers)
 
         assert set(sem.param_roles) == set(nodes), "every root node must have exactly one role"
         assert set(sem.param_roles.values()) <= set(PARAM_CLASSIFICATION_ROLES)

@@ -186,7 +186,7 @@ def _residual_signature(blueprint: ArchBlueprint) -> tuple[int, tuple[int, ...]]
     root_adds = sum(1 for node in blueprint.graph.nodes if node.type == "Add")
     per_block: set[int] = set()
     for node in blueprint.graph.nodes:
-        if node.type != "Repeat":
+        if node.type not in ("Repeat", "Loop"):
             continue
         subgraph = blueprint.subgraphs.get(str(node.params.get("subgraph", "")))
         if subgraph is not None:
@@ -1199,15 +1199,20 @@ class AppState:
         n_layers = max(1, self.blueprint.global_config.n_layers)
         fallback = next(iter(self.blueprint.subgraphs.keys()), "llama_block")
         start = 0
+        from weasellm.compiler.loop_semantics import node_loop_spec
+
         for node in self.blueprint.graph.nodes:
-            if node.type != "Repeat":
+            if node.type == "Loop":
+                spec = node_loop_spec(node.type, node.params, self.blueprint)
+                count = max(1, spec.body_layers)
+            elif node.type == "Repeat":
+                raw = node.params.get("times", n_layers)
+                count = max(1, n_layers if raw == "$n_layers" else int(raw))
+            else:
                 continue
-            raw = node.params.get("times", n_layers)
-            times = n_layers if raw == "$n_layers" else int(raw)
-            times = max(1, times)
-            if start < layer <= start + times:
+            if start < layer <= start + count:
                 return str(node.params.get("subgraph", "")) or fallback
-            start += times
+            start += count
         return fallback
 
     def set_attention_mode(self, module_id: str, mode: str) -> None:
@@ -1333,7 +1338,7 @@ class AppState:
         # RC1 B2: a newly added Repeat used to point at the empty/missing subgraph
         # name and could never be wired up on a blank project.  Auto-create a valid
         # block subgraph (and bind the node to it) instead of leaving it dangling.
-        if node_type == "Repeat":
+        if node_type in ("Repeat", "Loop"):
             target = str(node.params.get("subgraph", ""))
             if target not in self.blueprint.subgraphs:
                 node.params["subgraph"] = self._register_block_subgraph()

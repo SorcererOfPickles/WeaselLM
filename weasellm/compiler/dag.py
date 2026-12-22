@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 
-from weasellm.compiler.loop_semantics import repeat_spec
+from weasellm.compiler.loop_semantics import node_loop_spec
 from weasellm.registry.nodes import resolve_node_ports
 from weasellm.schema import ArchBlueprint, EdgeDef, LintDiagnostic, NodeDef
 
@@ -104,7 +104,7 @@ def _check_subgraph_cycles(blueprint: ArchBlueprint, diagnostics: list[LintDiagn
             return
         state[sg_id] = 1
         for node in blueprint.subgraphs[sg_id].nodes:
-            if node.type == "Repeat":
+            if node.type in ("Repeat", "Loop"):
                 target_sg = str(node.params.get("subgraph", ""))
                 if target_sg:
                     dfs(target_sg)
@@ -145,9 +145,9 @@ def _count_residual_layers(
         visited = set()
     total = 0
     for node in nodes:
-        if node.type == "Repeat":
+        if node.type in ("Repeat", "Loop"):
             sg_id = str(node.params.get("subgraph", ""))
-            spec = repeat_spec(node.params, blueprint)
+            spec = node_loop_spec(node.type, node.params, blueprint)
             # Physical unique depth: loop body blocks (body_layers) for a Loop node;
             # the expanded layer count (times) for a static stack.
             phys_count = max(1, spec.physical_count)
@@ -178,10 +178,10 @@ def _count_execution_layers(
         visited = set()
     total = 0
     for node in nodes:
-        if node.type != "Repeat":
+        if node.type not in ("Repeat", "Loop"):
             continue
         sg_id = str(node.params.get("subgraph", ""))
-        spec = repeat_spec(node.params, blueprint)
+        spec = node_loop_spec(node.type, node.params, blueprint)
         exec_count = max(1, spec.execution_count)
         if sg_id in blueprint.subgraphs and sg_id not in visited:
             inner = _count_execution_layers(

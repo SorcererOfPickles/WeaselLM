@@ -66,7 +66,7 @@ def build_yoco_preset() -> ArchBlueprint:
     for node in bp.graph.nodes:
         if node.type == "Repeat":
             node.id = "lower_layers"
-            node.params.update({"subgraph": "llama_block", "mode": "stack", "times": 8, "scalable": True})
+            node.params.update({"subgraph": "llama_block", "times": 8, "scalable": True})
             node.position = (240.0, 220.0)
 
     # Rebuild root edges against the renamed repeat node and append the upper half.
@@ -82,7 +82,6 @@ def build_yoco_preset() -> ArchBlueprint:
             type="Repeat",
             params={
                 "subgraph": "yoco_cross",
-                "mode": "stack",
                 "times": 8,
                 "scalable": True,
             },

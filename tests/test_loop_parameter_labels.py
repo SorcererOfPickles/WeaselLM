@@ -1,4 +1,4 @@
-"""Loop node labels and the per-component Weight Sharing controls.
+"""Dedicated Loop node labels and the per-component Weight Sharing controls.
 
 The Inspector says **循环体层数 / Body layers** for the loop body and
 **执行遍数 / Execution passes** for ``times``; Weight Sharing is a separate section
@@ -61,10 +61,9 @@ def _looped_state(times: int = 8, body_layers: int | None = None):
     gc = state.blueprint.global_config
     gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 256, 64, 4, 2
     gc.n_layers = body_layers or 16
-    repeat = next(n for n in state.blueprint.graph.nodes if n.type == "Repeat")
+    repeat = next(n for n in state.blueprint.graph.nodes if n.type == "Loop")
     repeat.params["times"] = times
     repeat.params["body_layers"] = body_layers if body_layers is not None else "$n_layers"
-    repeat.params["mode"] = "loop"
     repeat.params["scalable"] = False
     state.recompute()
     return state, repeat
@@ -129,8 +128,9 @@ def test_real_inspector_labels_loop_body_and_sharing_controls_bilingual(dpg_cont
     _render_inspector(state, repeat.id)
     widgets = _widgets()
 
-    # Loop node params: mode, body blocks, execution passes.
-    assert widgets["mode"][1]["label"] == "循环模式 / Loop mode"
+    # Dedicated Loop node params: body blocks, execution passes (no Repeat mode field).
+    assert repeat.type == "Loop"
+    assert "mode" not in widgets
     assert widgets["body_layers"][1]["label"] == "循环体层数 / Body layers"
     assert widgets["body_layers"][1]["user_data"] == "body_layers"
     assert widgets["times"][1]["label"] == "执行遍数 / Execution passes"
@@ -229,10 +229,10 @@ def test_ledger_panel_shows_execution_passes_for_loop_model() -> None:
         gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 256, 64, 4, 2
         gc.n_layers = 8
         for node in bp.graph.nodes:
-            if node.type == "Repeat":
+            if node.type == "Loop":
                 node.params["times"] = 8
                 node.params["scalable"] = False
-                # Explicit single-block loop: 1 physical block x 8 passes.
+                # Explicit single-block Loop: 1 physical block x 8 passes.
                 node.params["body_layers"] = 1
         state.blueprint = bp
         state.recompute()

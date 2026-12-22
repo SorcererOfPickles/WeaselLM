@@ -96,22 +96,16 @@ def is_legacy_repeat_params(params: dict) -> bool:
     )
 
 
-def repeat_spec(
+def _loop_spec(
     params: dict,
-    blueprint: ArchBlueprint | None = None,
+    blueprint: ArchBlueprint | None,
+    *,
+    times: int,
+    body_layers: int,
+    legacy_all_shared: bool,
+    sg_name: str,
 ) -> RepeatSpec:
-    """Return effective semantics without mutating *params* (accepts legacy fields)."""
-    mode = repeat_mode_from_params(params)
-    times = max(1, _to_int(params.get("times", 1), 1, blueprint))
-    legacy = is_legacy_repeat_params(params)
-    if mode != "loop":
-        return RepeatSpec(mode="stack", times=times, body_layers=1)
-
-    raw_body = params.get("body_layers", params.get("inner_layers", 1))
-    body_layers = max(1, _to_int(raw_body, 1, blueprint))
-    legacy_all_shared = legacy and bool(params.get("share_weights", False))
     has_unique = False
-    sg_name = str(params.get("subgraph", ""))
     if not legacy_all_shared and blueprint is not None and sg_name in blueprint.subgraphs:
         sg = blueprint.subgraphs[sg_name]
         has_unique = any(
@@ -130,4 +124,48 @@ def repeat_spec(
         legacy_all_shared=legacy_all_shared,
         has_unique_components=has_unique,
         body_subgraph=sg_name or None,
+    )
+
+
+def node_loop_spec(
+    node_type: str,
+    params: dict,
+    blueprint: ArchBlueprint | None = None,
+) -> RepeatSpec:
+    """Effective semantics for a ``Loop`` node or a (legacy) ``Repeat`` node."""
+    if node_type == "Loop":
+        times = max(1, _to_int(params.get("times", 1), 1, blueprint))
+        body_layers = max(1, _to_int(params.get("body_layers", 1), 1, blueprint))
+        return _loop_spec(
+            params,
+            blueprint,
+            times=times,
+            body_layers=body_layers,
+            legacy_all_shared=False,
+            sg_name=str(params.get("subgraph", "")),
+        )
+    return repeat_spec(params, blueprint)
+
+
+def repeat_spec(
+    params: dict,
+    blueprint: ArchBlueprint | None = None,
+) -> RepeatSpec:
+    """Return effective Repeat semantics without mutating *params* (accepts legacy fields)."""
+    mode = repeat_mode_from_params(params)
+    times = max(1, _to_int(params.get("times", 1), 1, blueprint))
+    legacy = is_legacy_repeat_params(params)
+    if mode != "loop":
+        return RepeatSpec(mode="stack", times=times, body_layers=1)
+
+    raw_body = params.get("body_layers", params.get("inner_layers", 1))
+    body_layers = max(1, _to_int(raw_body, 1, blueprint))
+    legacy_all_shared = legacy and bool(params.get("share_weights", False))
+    return _loop_spec(
+        params,
+        blueprint,
+        times=times,
+        body_layers=body_layers,
+        legacy_all_shared=legacy_all_shared,
+        sg_name=str(params.get("subgraph", "")),
     )

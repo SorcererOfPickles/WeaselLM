@@ -13,7 +13,7 @@ from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
-from weasellm.compiler.loop_semantics import repeat_spec
+from weasellm.compiler.loop_semantics import node_loop_spec
 from weasellm.registry.capabilities import DEFAULT_MOD_ROUTING_MODE
 from weasellm.registry.nodes import NODE_REGISTRY, resolve_node_ports
 from weasellm.schema import ArchBlueprint, NodeType, SymbolicDim, TensorShape
@@ -353,7 +353,7 @@ def canvas_center_graph_position() -> tuple[float, float] | None:
 
 def creation_offset(node_type: NodeType | str | None = None) -> tuple[float, float]:
     """Half node size: new nodes are centred under the cursor, not corner-anchored."""
-    if str(node_type) == "Repeat":
+    if str(node_type) in ("Repeat", "Loop"):
         return (REPEAT_NODE_W / 2.0, REPEAT_NODE_H / 2.0)
     return (DEFAULT_NODE_W / 2.0, DEFAULT_NODE_H / 2.0)
 
@@ -912,6 +912,7 @@ _PLAIN_PORT_NAMES: dict[str, str] = {
     "a": "主路",
     "b": "支路",
     "out": "输出",
+    "state": "循环状态",
     "q": "查询",
     "k": "键",
     "v": "值",
@@ -929,6 +930,7 @@ _PLAIN_NAMES: dict[str, str] = {
     "Linear": "线性投影",
     "Add": "残差汇合",
     "Repeat": "大脑思考层",
+    "Loop": "循环",
     "Chunk": "片段压缩",
     "Unchunk": "片段还原",
     "Split": "张量切分",
@@ -953,6 +955,7 @@ _PLAIN_DESCS: dict[str, str] = {
     "Linear": "线性特征投影",
     "Add": "合并新旧信息",
     "Repeat": "反复堆叠思考层",
+    "Loop": "循环体与循环状态",
     "Chunk": "长句打包压缩",
     "Unchunk": "压缩结果还原",
 }
@@ -1176,8 +1179,8 @@ def render_node_canvas(
             nx, ny = positions[node.id]
 
             plain = _PLAIN_NAMES.get(node.type, node.type) if not is_en() else node.type
-            if node.type == "Repeat":
-                spec = repeat_spec(node.params, blueprint)
+            if node.type in ("Repeat", "Loop"):
+                spec = node_loop_spec(node.type, node.params, blueprint)
                 if spec.is_loop:
                     if is_en():
                         label = f"{plain} (Loop: {spec.body_layers} blocks × {spec.times} passes)"
@@ -1225,7 +1228,7 @@ def render_node_canvas(
                 # DearPyGui item click handlers are unreliable on node items, so the
                 # second click is detected by the global canvas click handler instead.
                 if on_jump_subgraph is not None:
-                    if node.type == "Repeat":
+                    if node.type in ("Repeat", "Loop"):
                         sg_target = str(node.params.get("subgraph", ""))
                         if sg_target in blueprint.subgraphs:
                             _LIVE_DIVE_TARGETS[node.id] = sg_target
@@ -1234,8 +1237,8 @@ def render_node_canvas(
 
                 if plain_mode and show_desc:
                     desc = _PLAIN_DESCS.get(node.type, "")
-                    if node.type == "Repeat":
-                        spec = repeat_spec(node.params, blueprint)
+                    if node.type in ("Repeat", "Loop"):
+                        spec = node_loop_spec(node.type, node.params, blueprint)
                         desc = (
                             "循环体在每一遍复用（权重共享按组件设置）"
                             if spec.is_loop

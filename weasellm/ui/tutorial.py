@@ -7,7 +7,7 @@ from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
-from weasellm.compiler.loop_semantics import repeat_spec
+from weasellm.compiler.loop_semantics import node_loop_spec
 from weasellm.ui.i18n import is_en, t
 from weasellm.ui.state import AppState
 from weasellm.ui.theme import get_tokens
@@ -76,7 +76,7 @@ def _bitnet(s: AppState) -> bool:
 
 
 def _mod_on(s: AppState) -> bool:
-    return any(n.type == "Repeat" and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in s.blueprint.graph.nodes)
+    return any(n.type in ("Repeat", "Loop") and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in s.blueprint.graph.nodes)
 
 
 def _dry_ok(s: AppState) -> bool:
@@ -85,7 +85,8 @@ def _dry_ok(s: AppState) -> bool:
 
 def _is_looped(s: AppState) -> bool:
     return any(
-        n.type == "Repeat" and repeat_spec(n.params, s.blueprint).is_loop
+        n.type in ("Repeat", "Loop")
+        and node_loop_spec(n.type, n.params, s.blueprint).is_loop
         for n in s.blueprint.graph.nodes
     )
 
@@ -377,10 +378,11 @@ def compute_theoretical_delta(state: AppState) -> list[tuple[str, tuple[int, int
             lines.append((f"• 128K KV cache: +{int((kv_ratio - 1) * 100)}%", TEXT_WARN))
         if any(n.type == "MTP" and float(n.params.get("weight", 0.0)) > 0 for n in state.blueprint.graph.nodes):
             lines.append(("• MTP: multi-token supervision on (no extra params)", TEXT_ACCENT))
-        if any(n.type == "Repeat" and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in state.blueprint.graph.nodes):
+        if any(n.type in ("Repeat", "Loop") and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in state.blueprint.graph.nodes):
             lines.append(("• MoD: some tokens skip the FFN only; attention always runs in full", TEXT_ACCENT))
         if any(
-            n.type == "Repeat" and repeat_spec(n.params, state.blueprint).is_loop
+            n.type in ("Repeat", "Loop")
+            and node_loop_spec(n.type, n.params, state.blueprint).is_loop
             for n in state.blueprint.graph.nodes
         ):
             lines.append(("• Looped: 16 distinct layers reused across 2 passes, params = 16-layer Llama", TEXT_ACCENT))
@@ -408,10 +410,11 @@ def compute_theoretical_delta(state: AppState) -> list[tuple[str, tuple[int, int
 
     if any(n.type == "MTP" and float(n.params.get("weight", 0.0)) > 0 for n in state.blueprint.graph.nodes):
         lines.append(("• MTP: 已开启多词元预测监督（参数不增加）", TEXT_ACCENT))
-    if any(n.type == "Repeat" and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in state.blueprint.graph.nodes):
+    if any(n.type in ("Repeat", "Loop") and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in state.blueprint.graph.nodes):
         lines.append(("• MoD: 部分 token 仅跳过 FFN，Attention 始终完整执行", TEXT_ACCENT))
     if any(
-        n.type == "Repeat" and repeat_spec(n.params, state.blueprint).is_loop
+        n.type in ("Repeat", "Loop")
+        and node_loop_spec(n.type, n.params, state.blueprint).is_loop
         for n in state.blueprint.graph.nodes
     ):
         lines.append(("• Looped: 16 层不同权重跨 2 遍复用，参数量等于 16 层 Llama", TEXT_ACCENT))

@@ -1,6 +1,6 @@
 """The ``selectively_tied`` preset shares FFN weights across layers; it is not a loop.
 
-Its layers are independent (``Repeat.mode="stack"``) and only the SwiGLU/FFN
+Its layers are independent (a static ``Repeat`` stack) and only the SwiGLU/FFN
 weights are shared across layers (``weight_binding.mode=repeat_shared``); nothing is
 executed repeatedly.  The GUI wording must say "not a loop" without changing the stored
 preset key/name used by the CLI and project files.
@@ -49,8 +49,9 @@ def test_preset_meta_says_not_a_loop_and_structure_is_unchanged() -> None:
     repeats = [n for n in bp.graph.nodes if n.type == "Repeat"]
     assert len(repeats) == 1
     assert repeats[0].params["times"] == 4
-    assert repeats[0].params["mode"] == "stack"
+    assert "mode" not in repeats[0].params
     assert "share_weights" not in repeats[0].params
+    assert not any(n.type == "Loop" for n in bp.graph.nodes)
     plan = resolve_weight_bindings(bp)
     assert plan.get("llama_block", "ffn").mode == "repeat_shared"
     assert plan.get("llama_block", "attn").mode == "unique"

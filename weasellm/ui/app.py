@@ -251,6 +251,7 @@ def log_viewport_camera(
 _L0_MACRO_NODES: tuple[NodeType, ...] = (
     "TokenEmbedding",
     "Repeat",
+    "Loop",
     "RMSNorm",
     "Linear",
     "Chunk",
@@ -893,7 +894,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             return
         if l_idx == -11:  # toggle MoD capacity on the repeat node
             for n in state.blueprint.graph.nodes:
-                if n.type == "Repeat":
+                if n.type in ("Repeat", "Loop"):
                     n.params["mod_capacity"] = 1.0 if float(n.params.get("mod_capacity", 1.0)) < 1.0 else 0.5
             state.recompute()
             zoom_state["refresh_all"] = True
@@ -2607,7 +2608,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
                         ))
 
         # Loop fold/expand toggle in Level 0 Overview when root graph has Repeat
-        if top_lvl == "L0" and not state.l0_edit_mode and any(n.type == "Repeat" for n in state.blueprint.graph.nodes):
+        if top_lvl == "L0" and not state.l0_edit_mode and any(n.type in ("Repeat", "Loop") for n in state.blueprint.graph.nodes):
             dpg.add_text("│", parent="graph_tabs_bar", color=(88, 102, 124))
             exp_lbl = (
                 ("Fold Loops" if state.expand_loops else "Expand Loops")

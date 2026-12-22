@@ -41,9 +41,10 @@ def _compile_moe(times: int | None = None, share_weights: bool | None = None):
                     node.params["times"] = times
                     node.params["scalable"] = False
                 if share_weights is not None:
-                    # Loop node (1 body block x times passes) with every body component
-                    # shared across passes; the old share_weights=True meaning.
-                    node.params["mode"] = "loop" if share_weights else "stack"
+                    # Dedicated Loop node (1 body block x times passes) with every body
+                    # component shared across passes; the old share_weights=True meaning.
+                    node.type = "Loop" if share_weights else "Repeat"
+                    node.params.pop("mode", None)
                     node.params["body_layers"] = 1
     if share_weights:
         for sg in bp.subgraphs.values():

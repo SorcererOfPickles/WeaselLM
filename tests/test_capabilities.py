@@ -266,7 +266,10 @@ def test_every_accepted_value_passes_the_validator(node_type: str, parameter: st
     assert spec.validate_config is not None
     # Some validators need the node's structural neighbours (Repeat needs a target
     # subgraph); the *capability* check never does, which is why it runs first.
-    extras = {"Repeat": {"subgraph": "block", "times": 2}}.get(node_type, {})
+    extras = {
+        "Repeat": {"subgraph": "block", "times": 2},
+        "Loop": {"subgraph": "block", "times": 2},
+    }.get(node_type, {})
     for value in accepted_values(node_type, parameter):
         diags = spec.validate_config("probe", {**extras, parameter: value}, None)
         errors = [d for d in diags if d["level"] == "error"]

@@ -2,7 +2,7 @@
   "schema_version": "0.4.0",
   "meta": {
     "name": "Looped Transformer (16 layers × 2 passes)",
-    "description": "16 distinct Transformer layers (unique weights per layer) executed for 2 passes; Attention, FFN and Norm weights are shared across the passes (f o f o ...)."
+    "description": "Dedicated Loop node: 16 distinct Transformer layers (unique weights per layer) executed for 2 passes; Attention, FFN and Norm weights are shared across the passes (f o f o ...)."
   },
   "global_config": {
     "vocab_size": 32000,
@@ -199,11 +199,10 @@
       },
       {
         "id": "layers",
-        "type": "Repeat",
+        "type": "Loop",
         "label": null,
         "params": {
           "subgraph": "llama_block",
-          "mode": "loop",
           "body_layers": "$n_layers",
           "times": 2,
           "loop_norm": false,

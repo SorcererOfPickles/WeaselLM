@@ -2,7 +2,7 @@
   "schema_version": "0.4.0",
   "meta": {
     "name": "Selectively Tied",
-    "description": "4-layer expanded stack (Repeat.mode=\"stack\") with unique Attention/RMSNorm and repeat_shared SwiGLU. This is not a loop; no repeated execution."
+    "description": "4-layer expanded Repeat stack with unique Attention/RMSNorm and repeat_shared SwiGLU. This is not a loop; no repeated execution."
   },
   "global_config": {
     "vocab_size": 32000,
@@ -204,7 +204,6 @@
         "params": {
           "subgraph": "llama_block",
           "times": 4,
-          "mode": "stack",
           "scalable": true
         },
         "position": [

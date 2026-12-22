@@ -26,6 +26,7 @@ NodeType = Literal[
     "Linear",
     "Add",
     "Repeat",
+    "Loop",
     "Chunk",
     "Unchunk",
     # Level 3 Tensor Algebra & Protected Cores + Wrangle

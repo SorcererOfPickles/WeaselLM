@@ -43,12 +43,11 @@ def _tied_loop(times: int, *, scalable: bool = False):
     gc = bp.global_config
     gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 256, 64, 4, 2
     for node in bp.graph.nodes:
-        if node.type == "Repeat":
+        if node.type == "Loop":
             node.params["times"] = times
             node.params["scalable"] = scalable
             # Explicitly construct the single-block Loop (1 physical block, N passes)
             # instead of relying on the Looped preset (16 distinct blocks x 2 passes).
-            node.params["mode"] = "loop"
             node.params["body_layers"] = 1
     return resolve_blueprint(bp).blueprint
 
@@ -95,10 +94,9 @@ def test_exported_config_states_all_four_depth_quantities(tmp_path: Path) -> Non
     gc = bp.global_config
     gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 256, 64, 4, 2
     for node in bp.graph.nodes:
-        if node.type == "Repeat":
+        if node.type == "Loop":
             node.params["times"] = 4
             node.params["scalable"] = False
-            node.params["mode"] = "loop"
             node.params["body_layers"] = 1
     export_blueprint(bp, tmp_path)
     cfg = json.loads((tmp_path / "full_model" / "config.json").read_text(encoding="utf-8"))
@@ -118,10 +116,9 @@ def test_num_loops_is_validated_in_the_generated_model(tmp_path: Path) -> None:
     gc = bp.global_config
     gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 256, 64, 4, 2
     for node in bp.graph.nodes:
-        if node.type == "Repeat":
+        if node.type == "Loop":
             node.params["times"] = 2
             node.params["scalable"] = False
-            node.params["mode"] = "loop"
             node.params["body_layers"] = 1
     export_blueprint(bp, tmp_path)
     source = (tmp_path / "full_model" / "model.py").read_text(encoding="utf-8")

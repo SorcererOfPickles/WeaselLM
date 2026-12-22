@@ -58,12 +58,13 @@ def _single_block_loop(bp, *, n_layers: int):
 
     The Looped preset itself is now 16 distinct layers executed for 2 passes, so a
     test that needs design != physical depth must construct the single-block loop on
-    purpose (mode="loop", body_layers=1, times=N, all components repeat_shared).
+    purpose (Loop node, body_layers=1, times=N, all components repeat_shared).
     """
     _shrink(bp, n_layers=n_layers)
     for node in bp.graph.nodes:
-        if node.type == "Repeat":
-            node.params["mode"] = "loop"
+        if node.type in ("Repeat", "Loop"):
+            node.type = "Loop"
+            node.params.pop("mode", None)
             node.params["body_layers"] = 1
             node.params["times"] = "$n_layers"
             node.params["loop_norm"] = False
@@ -261,8 +262,9 @@ def test_config_semantics_matches_model_semantics_for_all_presets(tmp_path: Path
         assert model.SEMANTICS["n_heads"] == bp.global_config.n_heads, builder.__name__
         assert model.SEMANTICS["n_kv_heads"] == bp.global_config.n_kv_heads, builder.__name__
 
-    # Spot-check the Looped preset: 16 distinct layers (physical depth) executed twice
-    # (execution depth 32); design n_layers is 16 and the 16 layers have unique weights.
+    # The Looped preset uses a dedicated Loop node: 16 distinct layers (physical
+    # depth) executed twice (execution depth 32); design n_layers is 16.
+    assert any(n.type == "Loop" for n in build_looped_preset().graph.nodes)
     looped = resolve_blueprint(build_looped_preset()).blueprint
     looped_dag = analyze_dag(looped)
     assert looped_dag.total_residual_layers == 16

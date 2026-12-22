@@ -50,8 +50,8 @@ def _resolve_nodes(
                 )
                 resolved_params[k] = v
 
-        if proxy and node.type == "Repeat" and bool(resolved_params.get("scalable", True)):
-            mode = repeat_mode_from_params(resolved_params)
+        if proxy and node.type in ("Repeat", "Loop") and bool(resolved_params.get("scalable", True)):
+            mode = "loop" if node.type == "Loop" else repeat_mode_from_params(resolved_params)
             if mode == "loop":
                 # The body block count is the physical depth of a Loop; scale that, and
                 # keep the pass count (times=2 stays 2 passes over the shrunk body).

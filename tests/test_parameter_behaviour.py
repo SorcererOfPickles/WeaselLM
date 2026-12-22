@@ -374,6 +374,43 @@ def _norm_type_run(value: str) -> torch.Tensor:
         return module(x).flatten()
 
 
+def _loop_small() -> ArchBlueprint:
+    """Small blueprint whose root Repeat is replaced by the dedicated Loop node."""
+    blueprint = _llama_small()
+    for node in blueprint.graph.nodes:
+        if node.type == "Repeat":
+            node.type = "Loop"
+            node.params.pop("mode", None)
+            node.params["times"] = 2
+            node.params["body_layers"] = 1
+    return blueprint
+
+
+def _loop_mod_scope_signature(value: str) -> torch.Tensor:
+    blueprint = _loop_small()
+    for node in blueprint.graph.nodes:
+        if node.type == "Loop":
+            node.params["mod_capacity"] = 0.5
+            node.params["mod_scope"] = value
+    art = generate_pytorch(blueprint, analyze_dag(blueprint))
+    ns = _exec(art.model_py, f"probe_loop_mod_scope_{value}")
+    torch.manual_seed(0)
+    model = ns["WeaselLMModel"]()
+    model.train()
+    block_wrappers = swiglu_wrappers = 0
+    for module in model.modules():
+        if isinstance(module, ns["MoDWrapper"]):
+            inner = type(module.inner).__name__
+            if inner.startswith("Subgraph_"):
+                block_wrappers += 1
+            elif inner == "SwiGLU":
+                swiglu_wrappers += 1
+    with torch.no_grad():
+        logits = model(torch.randint(0, 64, (1, 8)))
+    assert logits.shape[0] == 1 and torch.isfinite(logits).all()
+    return torch.tensor([block_wrappers, swiglu_wrappers], dtype=torch.float32)
+
+
 def _repeat_mode_signature(value: str) -> torch.Tensor:
     """Topology signature: (body block modules, emitted runtime loop yes/no)."""
     blueprint = _llama_small()
@@ -466,6 +503,9 @@ CASES: tuple[Case, ...] = (
          "emitted MoD wrapper topology"),
     Case("Repeat", "mode", ("loop", "stack"), _repeat_mode_signature,
          "emitted Loop runtime vs expanded stack topology"),
+    Case("Loop", "mod_scope", ("block", "ffn_only"), _loop_mod_scope_signature,
+         "emitted MoD wrapper topology"),
+    Case("Loop", "routing_mode", ("legacy", "causal_threshold"), _mod_routing_run),
 )
 
 

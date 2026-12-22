@@ -774,6 +774,64 @@ _TABLE: tuple[Capability, ...] = (
         "Only 'legacy' and 'causal_threshold' exist; any other value behaved as "
         "causal_threshold silently.",
     ),
+    # -- Loop (dedicated Loop node; shares Repeat's MoD/scope knobs) --------
+    _row(
+        "Loop",
+        "mod_scope",
+        "block",
+        SUPPORTED,
+        "Wrap the loop body block in MoDWrapper: token routing over attention + FFN.",
+    ),
+    _row(
+        "Loop",
+        "mod_scope",
+        "ffn_only",
+        EXPERIMENTAL,
+        "The capacity is propagated to every SwiGLU of the loop body; attention stays dense.",
+        caveat=(
+            "Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer "
+            "this over 'block' when strict RoPE position preservation matters."
+        ),
+    ),
+    _row(
+        "Loop",
+        "mod_scope",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'block' and 'ffn_only' exist; any other value emitted no MoD wrapper at all.",
+    ),
+    _row(
+        "Loop",
+        "routing_mode",
+        "legacy",
+        SUPPORTED,
+        "Training uses a static top-k over the whole sequence; eval uses the EMA threshold. "
+        "Leaks future tokens in training; refused by export/Wind Tunnel.",
+    ),
+    _row(
+        "Loop",
+        "routing_mode",
+        "causal_threshold",
+        SUPPORTED,
+        "Every token whose score exceeds the causal EMA threshold is processed; strictly "
+        "causal on a training path.",
+    ),
+    _row(
+        "Loop",
+        "routing_mode",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'legacy' and 'causal_threshold' exist.",
+    ),
+    _row(
+        "Loop",
+        "param_scope",
+        ANY_OTHER,
+        INEFFECTIVE,
+        "Codegen never reads param_scope: parameter sharing is controlled by "
+        "the node-level weight_binding block (inside a Loop: repeat_shared = shared "
+        "across passes, unique = separate per pass).",
+    ),
 )
 
 
@@ -1467,10 +1525,14 @@ OPEN_PARAMETER_NOTES: dict[str, str] = {
     "Linear": "in_dim/out_dim/bias/tie_weights/tie_to are numeric/boolean (validated by "
     "_linear_validate_config and the weight-binding plan); quant is a closed set above.",
     "Add": "mode is a closed set above.",
-    "Repeat": "subgraph/times/body_layers/loop_norm/dynamic_t/bptt_steps/"
-    "t_mean/t_min/t_max are numeric or boolean; mode ('loop' | 'stack'), "
-    "mod_scope/routing_mode/param_scope are closed sets above. Legacy share_weights/"
-    "inner_layers are migrated to mode/body_layers + body weight_binding.",
+    "Repeat": "subgraph/times/loop_norm/dynamic_t/bptt_steps/t_mean/t_min/t_max are "
+    "numeric or boolean; mode ('loop' | 'stack') is a legacy field kept for reading; "
+    "mod_scope/routing_mode/param_scope are closed sets above. Repeat is the static "
+    "stack; legacy loop fields migrate to the Loop node + body weight_binding.",
+    "Loop": "subgraph/times/body_layers/loop_norm/dynamic_t/bptt_steps/"
+    "t_mean/t_min/t_max are numeric or boolean; mod_scope/routing_mode/param_scope are "
+    "closed sets above. Per-component sharing is the body nodes' weight_binding "
+    "(repeat_shared = across passes, unique = per pass).",
     "Chunk": "chunk_size/in_dim/out_dim are numeric; method/pad_to_multiple are above.",
     "Unchunk": "chunk_size/in_dim/out_dim/intra_chunk_ar are numeric/boolean; "
     "method/source_chunk are above.",
@@ -1690,13 +1752,15 @@ def render_audit_markdown() -> str:
             "`source_chunk` (pointing at a chunk with a different captured length) and",
             "shows that the model still binds and runs correctly.",
             "",
-            "### `Repeat.param_scope`",
+            "### `Repeat` / `Loop` `param_scope`",
             "",
             "Codegen never reads `param_scope`: parameter sharing is controlled by",
-            "`Repeat.mode` (`loop` / `stack`), `body_layers`, `times`, and the node-level",
-            "`weight_binding` block (`repeat_shared` = shared across loop passes or across",
-            "expanded stack layers; `unique` = separate). Legacy `share_weights` /",
-            "`inner_layers` are migrated with warnings.",
+            "the node-level `weight_binding` block (`repeat_shared` = shared across loop",
+            "passes inside a Loop or across expanded stack layers inside a Repeat;",
+            "`unique` = separate). A Loop node defines the loop body (`body_layers`,",
+            "`times`) with two outputs (`out`, `state`); Repeat is the static expanded",
+            "stack. Legacy `Repeat.share_weights` / `inner_layers` / `mode` are migrated",
+            "to the Loop node (or static Repeat) with warnings.",
             "",
             "## Cross-parameter refusals",
             "",

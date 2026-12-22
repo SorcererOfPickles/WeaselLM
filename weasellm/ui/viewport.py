@@ -501,7 +501,7 @@ def _graph_nodes(blueprint, graph_key: str | None):
 def estimate_node_size(node) -> tuple[float, float]:
     """Fallback node size in graph units, used before DearPyGui reports a real rect."""
     node_type = str(getattr(node, "type", ""))
-    if node_type == "Repeat":
+    if node_type in ("Repeat", "Loop"):
         return REPEAT_NODE_W, REPEAT_NODE_H
     label = str(getattr(node, "id", ""))
     width = DEFAULT_NODE_W + min(60.0, max(0.0, (len(label) - 8) * 4.0))
@@ -590,7 +590,7 @@ def graph_content_rects(
         rect = rects[node.id]
         content.append(rect)
         content.append(label_rect(rect))
-        if str(getattr(node, "type", "")) == "Repeat":
+        if str(getattr(node, "type", "")) in ("Repeat", "Loop"):
             content.append(repeat_container_rect(rect))
     content.extend(lateral_channel_rects(blueprint, graph_key, rects))
     content.extend(extra_rects)
@@ -632,7 +632,7 @@ def selection_bounds(
         rect = rects[node.id]
         content.append(rect)
         content.append(label_rect(rect))
-        if str(getattr(node, "type", "")) == "Repeat":
+        if str(getattr(node, "type", "")) in ("Repeat", "Loop"):
             content.append(repeat_container_rect(rect))
     return bounds_from_rects(content)
 

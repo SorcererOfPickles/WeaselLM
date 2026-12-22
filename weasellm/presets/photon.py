@@ -52,7 +52,6 @@ def build_photon_preset() -> ArchBlueprint:
                 type="Repeat",
                 params={
                     "subgraph": "llama_block",
-                    "mode": "stack",
                     "times": "$n_layers",
                     "scalable": True,
                 },
@@ -75,7 +74,6 @@ def build_photon_preset() -> ArchBlueprint:
                 type="Repeat",
                 params={
                     "subgraph": "llama_block",
-                    "mode": "stack",
                     "times": "$n_layers",
                     "scalable": True,
                 },
@@ -130,7 +128,6 @@ def build_photon_preset() -> ArchBlueprint:
                 type="Repeat",
                 params={
                     "subgraph": "local_dec_block",
-                    "mode": "stack",
                     "times": 2,
                     "scalable": False,
                 },

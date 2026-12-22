@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from weasellm.compiler.dag import CompiledDAG
-from weasellm.compiler.loop_semantics import repeat_spec
+from weasellm.compiler.loop_semantics import node_loop_spec, repeat_spec
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.registry.capabilities import (
     CAUSAL_MOD_ROUTING_MODES,
@@ -482,7 +482,7 @@ def _infer_graph(
     ffn_mod_cap = 1.0
     if subgraph_id is not None:
         for rn in blueprint.graph.nodes:
-            if rn.type != "Repeat" or str(rn.params.get("subgraph", "")) != subgraph_id:
+            if rn.type not in ("Repeat", "Loop") or str(rn.params.get("subgraph", "")) != subgraph_id:
                 continue
             if str(rn.params.get("mod_scope", "block")) != "ffn_only":
                 continue
@@ -976,9 +976,9 @@ def _infer_graph(
             elif edge_b:
                 out_shapes["out"] = edge_b[1]
 
-        elif node.type == "Repeat":
+        elif node.type in ("Repeat", "Loop"):
             sg_name = str(p.get("subgraph", ""))
-            spec_r = repeat_spec(p, blueprint)
+            spec_r = node_loop_spec(node.type, p, blueprint)
             times = spec_r.times
             inner_layers = spec_r.body_layers
             is_loop = spec_r.is_loop
@@ -995,7 +995,8 @@ def _infer_graph(
                 sg = blueprint.subgraphs[sg_name]
                 sg_in = {}
                 for port in sg.inputs:
-                    e = incoming_by_target.get(f"{nid}:{port}")
+                    lookup_port = "x" if node.type == "Loop" else port
+                    e = incoming_by_target.get(f"{nid}:{lookup_port}")
                     if e is not None:
                         sg_in[port] = e[1]
                 mod_cap = float(p.get("mod_capacity", 1.0))
@@ -1095,7 +1096,16 @@ def _infer_graph(
                     loop_body=is_loop,
                     loop_pass_mult=loop_pass_mult,
                 )
-                out_shapes.update(sg_out)
+                if node.type == "Loop":
+                    # Both Loop outputs carry the same tensor/shape: out is the final
+                    # pass result, state is the re-injected loop feedback value.
+                    body_port = sg.outputs[0] if sg.outputs else "out"
+                    body_shape = sg_out.get(body_port, sg_out.get("out"))
+                    if body_shape is not None:
+                        out_shapes["out"] = body_shape
+                        out_shapes["state"] = body_shape
+                else:
+                    out_shapes.update(sg_out)
                 if mod_cap < 1.0 and mod_scope == "block":
                     # One wrapper per scheduled block execution.  The ledger's FLOPs for
                     # the whole block were charged at the *target* capacity; record the
@@ -1372,7 +1382,7 @@ def _mod_causality_diagnostics(blueprint: ArchBlueprint) -> list[LintDiagnostic]
         *[(f"L3:{lid}", sg) for lid, sg in blueprint.l3_graphs.items()],
     ]:
         for node in graph.nodes:
-            if node.type not in ("Repeat", "SwiGLU"):
+            if node.type not in ("Repeat", "Loop", "SwiGLU"):
                 continue
             try:
                 if float(node.params.get("mod_capacity", 1.0)) >= 1.0:

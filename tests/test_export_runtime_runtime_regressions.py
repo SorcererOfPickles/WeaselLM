@@ -63,7 +63,7 @@ def _small_bp(kind: str):
     gc.n_layers = 2
     gc.max_seq_len = 32
     for node in bp.graph.nodes:
-        if node.type == "Repeat":
+        if node.type in ("Repeat", "Loop"):
             node.params["times"] = 2
             node.params["scalable"] = False
     return bp
@@ -307,11 +307,10 @@ def test_bench_baseline_loss_handles_masks_and_seq_len_one() -> None:
 def test_fresh_loop_rejects_bad_num_loops_strictly() -> None:
     bp = _small_bp("looped")
     for node in bp.graph.nodes:
-        if node.type == "Repeat":
+        if node.type == "Loop":
             node.params["times"] = 8
             node.params["scalable"] = False
             # Explicit single-block Loop (1 physical block x 8 passes).
-            node.params["mode"] = "loop"
             node.params["body_layers"] = 1
     ns, source = _fresh_model(bp, "fresh_loop_validate")
     assert "_validate_num_loops" in source
@@ -481,11 +480,10 @@ def test_fresh_loop_residual_init_scales_with_execution_depth() -> None:
         gc.n_layers = times
         gc.max_seq_len = 16
         for node in bp.graph.nodes:
-            if node.type == "Repeat":
+            if node.type == "Loop":
                 node.params["times"] = times
                 node.params["scalable"] = False
                 # Explicit single-block Loop (1 physical block x `times` passes).
-                node.params["mode"] = "loop"
                 node.params["body_layers"] = 1
         ns, source = _fresh_model(bp, f"loop_init_{times}")
         assert f"math.sqrt(2 * {times})" in source, "fresh export did not scale by execution depth"
@@ -565,7 +563,7 @@ def test_fp16_8192_targets_loss_is_finite_and_matches_fp32_reference() -> None:
     gc.n_layers = 1
     gc.max_seq_len = 40
     for node in bp.graph.nodes:
-        if node.type == "Repeat":
+        if node.type in ("Repeat", "Loop"):
             node.params["times"] = 1
     ns, _source = _fresh_model(bp, "fp16_8192_targets")
     torch.manual_seed(0)

@@ -1,4 +1,4 @@
-"""The L0 overview shows the Loop container's body × passes and shared components."""
+"""The L0 overview shows the Loop node's body × passes, out/state ports and shared components."""
 
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ def _render_texts(monkeypatch, preset: str, mutate=None) -> str:
 def test_looped_overview_shows_loop_body_x_passes_and_all_shared_components(monkeypatch) -> None:
     texts = _render_texts(monkeypatch, "looped")
     assert "LOOP x2 PASSES × 16 BLOCKS" in texts
+    assert "OUT | STATE" in texts
     assert "SHARED ACROSS PASSES: ATTN+FFN+NORM" in texts
     # It is a Loop node, not the old single-block "REPEAT x16" drawing.
     assert "REPEAT x" not in texts

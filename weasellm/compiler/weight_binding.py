@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from weasellm.schema import ArchBlueprint, LintDiagnostic, NodeDef
 
-BINDABLE_NODE_TYPES = frozenset({"Linear", "RMSNorm", "SwiGLU", "Attention", "Repeat"})
+BINDABLE_NODE_TYPES = frozenset({"Linear", "RMSNorm", "SwiGLU", "Attention", "Repeat", "Loop"})
 VALID_BINDING_MODES = frozenset({"unique", "repeat_shared", "group_shared", "explicit"})
 
 
@@ -53,8 +53,8 @@ def _node_signature(node: NodeDef, blueprint: ArchBlueprint) -> tuple:
             int(p.get("n_heads", gc.n_heads)),
             int(p.get("n_kv_heads", gc.n_kv_heads)),
         )
-    if node.type == "Repeat":
-        return ("Repeat", d_model)
+    if node.type in ("Repeat", "Loop"):
+        return (node.type, d_model)
     return (node.type,)
 
 

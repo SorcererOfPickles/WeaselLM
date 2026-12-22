@@ -117,7 +117,7 @@ def node_footprint(node, measured: Sequence[float] | None = None) -> tuple[float
     the canonical box is never allowed to shrink below the real node bounding box.
     """
     node_type = str(getattr(node, "type", ""))
-    if node_type == "Repeat":
+    if node_type in ("Repeat", "Loop"):
         base_w, base_h = REPEAT_NODE_W, REPEAT_NODE_H
         # Repeat containers draw a loop-back arrow and a lateral bypass channel.
         base_w += 2.0 * CONTAINER_MARGIN + ROUTING_CHANNEL_W
@@ -778,7 +778,7 @@ def _semantic_features(
     """Detect the structural semantics Semantic mode can act on (never by name)."""
     chunks = sorted(nid for nid, ntype in node_types.items() if ntype == "Chunk")
     unchunks = sorted(nid for nid, ntype in node_types.items() if ntype == "Unchunk")
-    repeats = sorted(nid for nid, ntype in node_types.items() if ntype == "Repeat")
+    repeats = sorted(nid for nid, ntype in node_types.items() if ntype in ("Repeat", "Loop"))
     features: list[str] = []
 
     def reachable(starts: Sequence[str], adjacency: Mapping[str, list[str]]) -> set[str]:

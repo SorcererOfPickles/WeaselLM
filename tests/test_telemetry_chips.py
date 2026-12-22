@@ -38,7 +38,7 @@ def test_looped_preset_reports_real_loop_and_full_tie() -> None:
 def test_tied_repeat_with_one_pass_is_not_a_loop() -> None:
     bp = build_looped_preset()
     for node in bp.graph.nodes:
-        if node.type == "Repeat":
+        if node.type == "Loop":
             node.params["times"] = 1
     assert ledger.loop_chip_status(bp) == ("LOOP: N/A", False)
     assert ledger.tie_chip_status(bp) == ("TIE: FULL-TIED", True)

@@ -16,7 +16,7 @@ from typing import Callable, Iterable
 
 import dearpygui.dearpygui as dpg
 
-from weasellm.compiler.loop_semantics import repeat_spec
+from weasellm.compiler.loop_semantics import node_loop_spec, repeat_spec
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.registry.capabilities import (
     ATTN_MODE_LABELS_ZH,
@@ -868,10 +868,10 @@ def _needs_topological_flow(state: AppState, wb_plan: WeightBindingPlan) -> bool
     for n in bp.graph.nodes:
         if n.type in ("Chunk", "Unchunk"):
             return True
-        if n.type == "Repeat":
+        if n.type in ("Repeat", "Loop"):
             if expand_loops:
                 return True
-            if repeat_spec(n.params, bp).is_loop:
+            if node_loop_spec(n.type, n.params, bp).is_loop:
                 return True
             if float(n.params.get("mod_capacity", 1.0)) < 1.0:
                 return True
@@ -915,6 +915,10 @@ def _repeat_times(node: NodeDef, blueprint) -> int:
     return max(1, gc.n_layers if raw_t == "$n_layers" else int(raw_t))
 
 
+def _container_spec(node: NodeDef, blueprint):
+    return node_loop_spec(node.type, node.params, blueprint)
+
+
 def _measured_rate_text(state: AppState) -> str:
     """ACTUAL MoD rate for tooltips/chips: measured value, or ``N/A`` if never run."""
     rate = getattr(state, "mod_actual_rate", None)
@@ -930,7 +934,7 @@ def _expanded_pass_list(times: int) -> list[int | None]:
 def _repeat_container_height(node: NodeDef, blueprint, expand_loops: bool, zoom: float) -> int:
     """Height of a Repeat container at ``zoom`` (shared by renderer *and* camera)."""
     if expand_loops:
-        spec = repeat_spec(node.params, blueprint)
+        spec = _container_spec(node, blueprint)
         times = spec.times
         passes = _expanded_pass_list(times)
         row_h = int(28 * zoom)
@@ -1000,7 +1004,7 @@ def topology_design_height(state: AppState, zoom: float = 1.0) -> float:
     z = float(zoom) if math.isfinite(float(zoom)) and float(zoom) > 0.0 else 1.0
     total = 42.0 * z
     for node in flow_nodes:
-        if node.type == "Repeat":
+        if node.type in ("Repeat", "Loop"):
             total += _repeat_container_height(node, bp, expand_loops, z) + 22.0 * z
         elif node.type in ("Chunk", "Unchunk"):
             total += 32.0 * z + 22.0 * z
@@ -1115,7 +1119,7 @@ def _topology_design_rects(state: AppState, layout_w: float) -> dict[str, Rect]:
         elif node.type == "Unchunk":
             seq_div = max(1, seq_div // max(1, int(node.params.get("chunk_size", 4))))
             y += trap_h
-        elif node.type == "Repeat":
+        elif node.type in ("Repeat", "Loop"):
             height = float(_repeat_container_height(node, bp, expand_loops, 1.0))
             mod_cap = float(node.params.get("mod_capacity", 1.0))
             if expand_loops:
@@ -1231,7 +1235,7 @@ def _render_topological_flow(
 
     total_h = int(42 * zoom)
     for n in flow_nodes:
-        if n.type == "Repeat":
+        if n.type in ("Repeat", "Loop"):
             total_h += _repeat_height(n) + arrow_gap
         elif n.type in ("Chunk", "Unchunk"):
             total_h += trap_h + arrow_gap
@@ -1331,9 +1335,9 @@ def _render_topological_flow(
                 node_anchors[n.id] = (cx + max(top_w, bot_w) // 2, y + trap_h // 2)
                 seq_div = next_div
                 y += trap_h
-            elif n.type == "Repeat":
+            elif n.type in ("Repeat", "Loop"):
                 rh = _repeat_height(n)
-                spec = repeat_spec(n.params, bp)
+                spec = node_loop_spec(n.type, n.params, bp)
                 times = spec.times
                 body_blocks = spec.body_layers if spec.is_loop else 1
                 repeat_first_layer = layer_cursor + 1
@@ -1420,6 +1424,8 @@ def _render_topological_flow(
                     else:
                         tie_suffix = ""
                     hdr = f"STACK x{times}  [{n.id}]{tie_suffix}"
+                if n.type == "Loop":
+                    hdr += "  ·  OUT | STATE"
                 _draw_text((rx + int(10 * zoom), y + int(6 * zoom)), hdr, size=fs_sm, color=cont_border)
 
                 if expand_loops:
@@ -1748,7 +1754,9 @@ def _render_topological_flow(
 
         # Bottom toggles: MTP head + MoD capacity
         mtp_node = next((n for n in bp.graph.nodes if n.type == "MTP"), None)
-        rep_node = next((n for n in bp.graph.nodes if n.type == "Repeat"), None)
+        rep_node = next(
+            (n for n in bp.graph.nodes if n.type in ("Repeat", "Loop")), None
+        )
         ty = y + int(16 * zoom)
         chip_w = int(238 * zoom)
         chip_h = int(28 * zoom)
@@ -1834,7 +1842,8 @@ def render_2d_diagram(
     n_layers = max(1, gc.n_layers)
     selected = max(1, min(n_layers, state.selected_layer))
     is_looped = any(
-        n.type == "Repeat" and repeat_spec(n.params, state.blueprint).is_loop
+        n.type in ("Repeat", "Loop")
+        and node_loop_spec(n.type, n.params, state.blueprint).is_loop
         for n in state.blueprint.graph.nodes
     )
     plain = state.plain_mode
@@ -1859,11 +1868,11 @@ def render_2d_diagram(
     yoco_split = 0
     for n in state.blueprint.graph.nodes:
         sg = state.blueprint.subgraphs.get(str(n.params.get("subgraph", "")))
-        if n.type == "Repeat" and sg is not None and len(sg.inputs) >= 2 and "kv" in sg.inputs:
+        if n.type in ("Repeat", "Loop") and sg is not None and len(sg.inputs) >= 2 and "kv" in sg.inputs:
             lower = [
                 m
                 for m in state.blueprint.graph.nodes
-                if m.type == "Repeat" and m.params.get("subgraph") == "llama_block"
+                if m.type in ("Repeat", "Loop") and m.params.get("subgraph") == "llama_block"
             ]
             if lower:
                 yoco_split = int(lower[0].params.get("times", 8))
@@ -2101,7 +2110,9 @@ def render_2d_diagram(
             _draw_text((rx + int(32 * zoom), (stack_top_y + stack_bot_y) // 2 - int(10 * zoom)), f"权重共享循环\nx{n_layers} 次", size=fs_sm, color=loop_col)
 
         _draw_arrow((cx, y + gap - 2), (cx, y + 2), color=arrow_color, thickness=2, size=5)
-        rep_id = next((n.id for n in state.blueprint.graph.nodes if n.type == "Repeat"), "")
+        rep_id = next(
+            (n.id for n in state.blueprint.graph.nodes if n.type in ("Repeat", "Loop")), ""
+        )
         rep_shp = out_shapes.get(rep_id, "")
         if rep_shp:
             _draw_shape_pill(cx + int(12 * zoom), y + gap // 2, rep_shp, max(9, fs_sm - 1))
@@ -2131,7 +2142,9 @@ def render_2d_diagram(
 
         # Bottom toggles: MTP head + MoD capacity (the visible set is centered as a group)
         mtp_node = next((n for n in state.blueprint.graph.nodes if n.type == "MTP"), None)
-        rep_node = next((n for n in state.blueprint.graph.nodes if n.type == "Repeat"), None)
+        rep_node = next(
+            (n for n in state.blueprint.graph.nodes if n.type in ("Repeat", "Loop")), None
+        )
         ty = y + box_h + int(14 * zoom)
         chip_w = int(238 * zoom)
         chip_h = int(30 * zoom)
