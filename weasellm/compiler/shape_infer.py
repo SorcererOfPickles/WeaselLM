@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from weasellm.compiler.dag import CompiledDAG
+from weasellm.compiler.loop_regions import LoopRegion, loop_controller_times
 from weasellm.compiler.loop_semantics import node_loop_spec, repeat_spec
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.registry.capabilities import (
@@ -444,6 +445,7 @@ def _infer_graph(
     semantics: ModelSemantics | None = None,
     loop_body: bool = False,
     loop_pass_mult: int = 1,
+    loop_regions: dict[str, LoopRegion] | None = None,
 ) -> dict[str, TensorShape]:
     if param_registry is None:
         param_registry = {}
@@ -454,6 +456,12 @@ def _infer_graph(
     if emitted_diag_keys is None:
         emitted_diag_keys = set()
     node_map = {n.id: n for n in nodes}
+    node_to_loop: dict[str, str] = {}
+    if subgraph_id is None and loop_regions:
+        for _lid, _region in loop_regions.items():
+            for _bid in _region.body_ids:
+                node_to_loop[_bid] = _lid
+    body_flops_by_loop: dict[str, int] = {}
     # Map target "node_id:port" -> source shape
     incoming_by_target: dict[str, tuple[EdgeDef, TensorShape]] = {}
     outgoing_by_src: dict[str, list[EdgeDef]] = {}
@@ -538,7 +546,7 @@ def _infer_graph(
                     )
                 )
 
-        if node.type in ("Linear", "RMSNorm", "Add", "SwiGLU", "MTP", "TokenEmbedding", "Attention", "SDPA_Core"):
+        if node.type in ("Linear", "RMSNorm", "Add", "SwiGLU", "MTP", "TokenEmbedding", "Attention", "SDPA_Core", "Loop"):
             spec = NODE_REGISTRY[node.type]
             eff_p = (
                 {"n_heads": blueprint.global_config.n_heads, "n_kv_heads": blueprint.global_config.n_kv_heads, **p}
@@ -774,6 +782,20 @@ def _infer_graph(
                     diagnostics=diagnostics,
                     emitted_diag_keys=emitted_diag_keys,
                 )
+            if (
+                node.type == "Loop"
+                and subgraph_id is None
+                and loop_regions
+                and nid in loop_regions
+            ):
+                # Body region nodes were inferred once in linear order.  A Loop
+                # controller executes that region `times` times; charge the remaining
+                # passes (params are counted once for all-shared bodies, or with the
+                # hybrid per-pass copies inside the Repeat body accounting).
+                region = loop_regions[nid]
+                extra = max(0, region.times - 1) * body_flops_by_loop.get(nid, 0)
+                if extra:
+                    ledger.flops_per_token += int(extra)
 
         elif node.type == "TokenEmbedding":
             dim = int(p.get("dim", blueprint.global_config.d_model))
@@ -976,12 +998,17 @@ def _infer_graph(
             elif edge_b:
                 out_shapes["out"] = edge_b[1]
 
-        elif node.type in ("Repeat", "Loop"):
+        elif node.type == "Repeat":
             sg_name = str(p.get("subgraph", ""))
-            spec_r = node_loop_spec(node.type, p, blueprint)
+            spec_r = repeat_spec(p, blueprint)
             times = spec_r.times
             inner_layers = spec_r.body_layers
             is_loop = spec_r.is_loop
+            region_here = (
+                loop_regions.get(node_to_loop.get(nid))
+                if (subgraph_id is None and loop_regions)
+                else None
+            )
             if sg_name not in blueprint.subgraphs:
                 diagnostics.append(
                     LintDiagnostic(
@@ -1036,12 +1063,26 @@ def _infer_graph(
                 if is_loop and use_loop_norm:
                     ledger.body_params += dim_r * param_mult
                     ledger.active_body_params += dim_r * param_mult
+                loop_body_flag = is_loop
                 if is_loop:
-                    # K body blocks; unique components additionally own one copy per pass.
+                    # Legacy Repeat-as-loop semantics (migrated to Loop+Repeat).
                     child_param_mult = multiplier * inner_layers
                     child_flops_mult = eff_flops_mult * (times * inner_layers)
                     loop_pass_mult = 1 if spec_r.all_shared_across_passes else times
                     loop_instances = inner_layers * loop_pass_mult
+                elif region_here is not None:
+                    # Repeat inside a Loop controller region: the stack's times layers
+                    # are physical body layers; whether a component is shared across
+                    # the controller's passes is decided at the Loop level.
+                    child_param_mult = multiplier * times
+                    child_flops_mult = eff_flops_mult * times
+                    loop_body_flag = True
+                    loop_pass_mult = (
+                        region_here.times
+                        if region_here.hybrid and region_here.body_repeat_id == nid
+                        else 1
+                    )
+                    loop_instances = times * loop_pass_mult
                 else:
                     child_param_mult = multiplier * times
                     child_flops_mult = eff_flops_mult * times
@@ -1093,19 +1134,10 @@ def _infer_graph(
                     emitted_diag_keys=emitted_diag_keys,
                     binding_scope=f"{binding_scope}/{nid}" if binding_scope else nid,
                     semantics=semantics,
-                    loop_body=is_loop,
+                    loop_body=loop_body_flag,
                     loop_pass_mult=loop_pass_mult,
                 )
-                if node.type == "Loop":
-                    # Both Loop outputs carry the same tensor/shape: out is the final
-                    # pass result, state is the re-injected loop feedback value.
-                    body_port = sg.outputs[0] if sg.outputs else "out"
-                    body_shape = sg_out.get(body_port, sg_out.get("out"))
-                    if body_shape is not None:
-                        out_shapes["out"] = body_shape
-                        out_shapes["state"] = body_shape
-                else:
-                    out_shapes.update(sg_out)
+                out_shapes.update(sg_out)
                 if mod_cap < 1.0 and mod_scope == "block":
                     # One wrapper per scheduled block execution.  The ledger's FLOPs for
                     # the whole block were charged at the *target* capacity; record the
@@ -1320,6 +1352,12 @@ def _infer_graph(
                 ),
             )
 
+        if nid in node_to_loop:
+            _lid = node_to_loop[nid]
+            body_flops_by_loop[_lid] = (
+                body_flops_by_loop.get(_lid, 0) + (ledger.flops_per_token - flops_before)
+            )
+
         # Propagate outgoing edges
         for port, shp in out_shapes.items():
             src_key = f"{nid}:{port}"
@@ -1332,12 +1370,13 @@ def _infer_graph(
     return out_port_shapes
 
 
-def _duplicate_input_edge_diagnostics(blueprint: ArchBlueprint) -> list[LintDiagnostic]:
+def _duplicate_input_edge_diagnostics(
+    blueprint: ArchBlueprint, allowed_targets: frozenset[str] = frozenset()
+) -> list[LintDiagnostic]:
     """Flag input ports fed by more than one producer (old projects, RC1 B4).
 
-    The GUI now refuses such a link, but a project saved before the fix can still
-    contain one.  Codegen silently keeps only the last producer, so the duplicate
-    is reported here instead of being re-interpreted without a word.
+    Loop body entries are the documented exception: the external initial edge and
+    the Loop:state feedback edge both target the same input port.
     """
     graphs: list[tuple[str | None, list[NodeDef], list[EdgeDef]]] = [
         (None, blueprint.graph.nodes, blueprint.graph.edges)
@@ -1351,6 +1390,8 @@ def _duplicate_input_edge_diagnostics(blueprint: ArchBlueprint) -> list[LintDiag
             by_target.setdefault(edge.target, []).append(edge)
         for target, producers in by_target.items():
             if len(producers) < 2:
+                continue
+            if subgraph_id is None and target in allowed_targets:
                 continue
             sources = ", ".join(f"'{e.source}'" for e in producers)
             diagnostics.append(
@@ -1437,13 +1478,20 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
         blueprint, binding_plan=binding_plan, total_layers=dag.total_residual_layers
     )
     diagnostics.extend(binding_plan.diagnostics)
-    diagnostics.extend(_duplicate_input_edge_diagnostics(blueprint))
+    diagnostics.extend(
+        _duplicate_input_edge_diagnostics(blueprint, frozenset(dag.loop_entry_targets))
+    )
     seen_binding_keys: set[str] = set()
     emitted_diag_keys: set[str] = set()
 
+    # The Loop:state feedback edges are handled by the loop controller; shape flow
+    # uses the external initial edge for the body input.
+    root_edges = [
+        e for e in blueprint.graph.edges if e.id not in dag.loop_feedback_edge_ids
+    ]
     _infer_graph(
         blueprint.graph.nodes,
-        blueprint.graph.edges,
+        root_edges,
         dag.root_order,
         root_in,
         blueprint,
@@ -1457,6 +1505,7 @@ def infer_shapes_and_ledger(blueprint: ArchBlueprint, dag: CompiledDAG) -> Infer
         seen_binding_keys=seen_binding_keys,
         emitted_diag_keys=emitted_diag_keys,
         semantics=semantics,
+        loop_regions=dag.loop_regions,
     )
 
     ledger.total_params = ledger.body_params + ledger.embed_head_params

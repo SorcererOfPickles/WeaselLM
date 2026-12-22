@@ -919,6 +919,47 @@ def _container_spec(node: NodeDef, blueprint):
     return node_loop_spec(node.type, node.params, blueprint)
 
 
+def _loop_body_blocks(region, blueprint) -> int:
+    """Physical residual stage count of a Loop controller's body region."""
+    if region is None:
+        return 1
+    node_map = {n.id: n for n in blueprint.graph.nodes}
+    total = 0
+    for nid in region.body_ids:
+        n = node_map.get(nid)
+        if n is None:
+            continue
+        if n.type == "Repeat":
+            total += max(1, repeat_spec(n.params, blueprint).physical_count)
+        elif n.type in ("Add", "Chunk", "Unchunk", "Split", "Concat", "Reshape", "Permute", "MathOp", "Activation", "RoPE", "Loop"):
+            continue
+        else:
+            total += 1
+    return max(1, total)
+
+
+def _loop_body_components(region, blueprint, wb_plan):
+    """(weight-binding scope, component node) pairs for a Loop body region."""
+    if region is None:
+        return []
+    node_map = {n.id: n for n in blueprint.graph.nodes}
+    out: list[tuple[str | None, NodeDef]] = []
+    for nid in region.body_order:
+        n = node_map.get(nid)
+        if n is None:
+            continue
+        if n.type == "Repeat":
+            sg_id = str(n.params.get("subgraph", ""))
+            sg = blueprint.subgraphs.get(sg_id)
+            if sg is not None:
+                for sn in sg.nodes:
+                    if sn.type in ("Attention", "MLA", "SDPA_Core", "SwiGLU", "MoE", "RMSNorm", "Norm"):
+                        out.append((sg_id, sn))
+        elif n.type in ("Attention", "MLA", "SDPA_Core", "SwiGLU", "MoE", "RMSNorm", "Norm"):
+            out.append((None, n))
+    return out
+
+
 def _measured_rate_text(state: AppState) -> str:
     """ACTUAL MoD rate for tooltips/chips: measured value, or ``N/A`` if never run."""
     rate = getattr(state, "mod_actual_rate", None)
@@ -1198,6 +1239,7 @@ def _render_topological_flow(
     _clear_children(parent_tag)  # idempotent: also used by the sizing re-render pass
     bp = state.blueprint
     dag = getattr(state, "dag_full", None) or getattr(state, "dag", None)
+    loop_regions = getattr(dag, "loop_regions", {}) or {}
     node_map = {n.id: n for n in bp.graph.nodes}
     if dag is not None and dag.root_order:
         ordered_nodes = [node_map[nid] for nid in dag.root_order if nid in node_map]
@@ -1338,42 +1380,67 @@ def _render_topological_flow(
             elif n.type in ("Repeat", "Loop"):
                 rh = _repeat_height(n)
                 spec = node_loop_spec(n.type, n.params, bp)
-                times = spec.times
-                body_blocks = spec.body_layers if spec.is_loop else 1
+                region = loop_regions.get(n.id) if n.type == "Loop" else None
+                times = region.times if region is not None else spec.times
+                body_blocks = (
+                    _loop_body_blocks(region, bp)
+                    if n.type == "Loop"
+                    else (spec.body_layers if spec.is_loop else 1)
+                )
                 repeat_first_layer = layer_cursor + 1
-                layer_cursor += max(1, int(body_blocks if spec.is_loop else times))
-                share_w = spec.is_loop
+                if n.type == "Loop":
+                    # The body nodes (e.g. its Repeat) were already rendered/advanced in
+                    # flow order; the controller owns no layers of its own.
+                    pass
+                else:
+                    layer_cursor += max(1, int(body_blocks if spec.is_loop else times))
+                share_w = spec.is_loop or region is not None
                 mod_cap = float(n.params.get("mod_capacity", 1.0))
                 sg_id = str(n.params.get("subgraph", ""))
                 sg = bp.subgraphs.get(sg_id)
+                if region is not None:
+                    components = _loop_body_components(region, bp, wb_plan)
+                else:
+                    components = (
+                        [(sg_id, sn) for sn in sg.nodes] if sg is not None else []
+                    )
 
-                attn_node = next((sn for sn in sg.nodes if sn.type == "Attention"), None) if sg else None
-                ffn_node = next((sn for sn in sg.nodes if sn.type in ("SwiGLU", "MoE")), None) if sg else None
-                norm_types = ("RMSNorm", "Norm")
-                attn_shared = (
-                    (wb_plan.get(sg_id, attn_node.id).mode != "unique")
-                    if attn_node is not None and wb_plan.get(sg_id, attn_node.id) is not None
-                    else False
+                def _is_component_shared(scope_id, sn) -> bool:
+                    bt = wb_plan.get(scope_id, sn.id)
+                    return bt is not None and bt.mode != "unique"
+
+                # The Loop controller's body nodes are rendered as their own flow
+                # containers; do not draw a second copy of the block internals inside
+                # the controller box.
+                attn_node = (
+                    next((sn for _sc, sn in components if sn.type in ("Attention", "MLA", "SDPA_Core")), None)
+                    if n.type != "Loop"
+                    else None
                 )
-                ffn_shared = (
-                    (wb_plan.get(sg_id, ffn_node.id).mode != "unique")
-                    if ffn_node is not None and wb_plan.get(sg_id, ffn_node.id) is not None
-                    else False
+                ffn_node = (
+                    next((sn for _sc, sn in components if sn.type in ("SwiGLU", "MoE")), None)
+                    if n.type != "Loop"
+                    else None
                 )
-                norm_nodes = [sn for sn in (sg.nodes if sg else []) if sn.type in norm_types]
+                attn_shared = any(
+                    sn.type in ("Attention", "MLA", "SDPA_Core") and _is_component_shared(sc, sn)
+                    for sc, sn in components
+                )
+                ffn_shared = any(
+                    sn.type in ("SwiGLU", "MoE") and _is_component_shared(sc, sn)
+                    for sc, sn in components
+                )
+                norm_nodes = [sn for _sc, sn in components if sn.type in ("RMSNorm", "Norm")]
                 norm_shared = bool(norm_nodes) and all(
-                    (wb_plan.get(sg_id, sn.id) is not None)
-                    and wb_plan.get(sg_id, sn.id).mode != "unique"
-                    for sn in norm_nodes
+                    _is_component_shared(sc, sn)
+                    for sc, sn in components
+                    if sn.type in ("RMSNorm", "Norm")
                 )
                 any_shared = attn_shared or ffn_shared or norm_shared
                 all_components_shared = any_shared and not any(
-                    sn.type in ("Attention", "SwiGLU", "MoE", "RMSNorm", "Norm")
-                    and not (
-                        wb_plan.get(sg_id, sn.id) is not None
-                        and wb_plan.get(sg_id, sn.id).mode != "unique"
-                    )
-                    for sn in (sg.nodes if sg else [])
+                    sn.type in ("Attention", "MLA", "SDPA_Core", "SwiGLU", "MoE", "RMSNorm", "Norm")
+                    and not _is_component_shared(sc, sn)
+                    for sc, sn in components
                 )
 
                 if expand_loops:
@@ -1402,7 +1469,7 @@ def _render_topological_flow(
                     cont_border,
                     thickness=2.0 if rep_selected else 1.5,
                 )
-                if spec.is_loop:
+                if n.type == "Loop" or spec.is_loop:
                     shared_parts = []
                     if attn_shared:
                         shared_parts.append("ATTN")
@@ -1426,6 +1493,12 @@ def _render_topological_flow(
                     hdr = f"STACK x{times}  [{n.id}]{tie_suffix}"
                 if n.type == "Loop":
                     hdr += "  ·  OUT | STATE"
+                    if region is not None:
+                        hdr += (
+                            f"  ·  FEEDBACK -> {region.start_id}:{region.start_port}"
+                            if en
+                            else f"  ·  反馈 -> {region.start_id}:{region.start_port}"
+                        )
                 _draw_text((rx + int(10 * zoom), y + int(6 * zoom)), hdr, size=fs_sm, color=cont_border)
 
                 if expand_loops:
@@ -1619,6 +1692,13 @@ def _render_topological_flow(
                     inner_x = cx - inner_w // 2
                     inner_h = int(24 * zoom)
 
+                    if n.type == "Loop" and region is not None:
+                        note = (
+                            f"state → {region.start_id}:{region.start_port}   ·   out = final result"
+                            if en
+                            else f"state → {region.start_id}:{region.start_port}   ·   out = 最终结果"
+                        )
+                        _draw_text((rx + int(10 * zoom), y + int(30 * zoom)), note, size=fs_sm, color=cont_border)
                     if attn_node is not None:
                         a_col = sage_color if attn_shared else accent_color
                         a_fill = _SAGE_FILL if attn_shared else _AMBER_FILL

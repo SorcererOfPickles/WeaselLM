@@ -7,7 +7,8 @@ from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
-from weasellm.compiler.loop_semantics import node_loop_spec
+from weasellm.compiler.loop_regions import analyze_loops, loop_controller_times
+from weasellm.compiler.loop_semantics import node_loop_spec, repeat_spec
 from weasellm.hardware import PROFILE_SPECS, detect_hardware_profile, resolve_profile
 from weasellm.registry.capabilities import (
     DEFAULT_MOD_ROUTING_MODE,
@@ -413,8 +414,8 @@ def render_inspector_panel(
                     callback=lambda s, a, key: _set_heads(key, a),
                 )
                 continue
-            if k == "subgraph" and sel_node.type in ("Repeat", "Loop"):
-                # B2: the Repeat/Loop target is chosen from the registered subgraphs (the
+            if k == "subgraph" and sel_node.type == "Repeat":
+                # B2: the Repeat target is chosen from the registered subgraphs (the
                 # "New Block Subgraph" action therefore shows up here immediately).
                 options = sorted(state.blueprint.subgraphs)
                 current = str(v)
@@ -545,9 +546,119 @@ def render_inspector_panel(
                 color=(210, 150, 120),
             )
 
-        # Loop node: per-component weight sharing across passes.  The controls write the
-        # same node-level weight_binding the compiler reads (explicit + serializable).
-        if sel_node.type in ("Repeat", "Loop"):
+        # Loop controller: per-component weight sharing across passes.  The Loop node is
+        # a pure controller, so the controls target the components of the body region
+        # (a Repeat's subgraph components or direct body modules) and write their
+        # node-level weight_binding (explicit + serializable).
+        if sel_node.type == "Loop":
+            dpg.add_separator(parent=parent_tag)
+            dpg.add_text(t("loop.sharing.title"), parent=parent_tag, color=(130, 200, 255))
+            analysis = analyze_loops(state.blueprint)
+            region = analysis.regions.get(sel_node.id)
+            if region is None:
+                dpg.add_text(
+                    t("loop.sharing.no_region"),
+                    parent=parent_tag,
+                    wrap=340,
+                    color=(230, 150, 140),
+                )
+            else:
+                groups = {
+                    "attention": ("Attention", "MLA", "SDPA_Core"),
+                    "ffn": ("SwiGLU", "MoE"),
+                    "norm": ("RMSNorm", "Norm"),
+                }
+                node_map = {n.id: n for n in state.blueprint.graph.nodes}
+                members_by_group: dict[str, list] = {key: [] for key in groups}
+                blocks = 0
+                for bid in region.body_order:
+                    bn = node_map.get(bid)
+                    if bn is None:
+                        continue
+                    if bn.type == "Repeat":
+                        spec_b = repeat_spec(bn.params, state.blueprint)
+                        blocks += max(1, spec_b.physical_count)
+                        sg = state.blueprint.subgraphs.get(
+                            str(bn.params.get("subgraph", ""))
+                        )
+                        comps = sg.nodes if sg is not None else []
+                    elif bn.type in ("Add", "Chunk", "Unchunk", "Split", "Concat", "Reshape", "Permute", "MathOp", "Activation", "RoPE"):
+                        comps = []
+                    else:
+                        blocks += 1
+                        comps = [bn]
+                    for sn in comps:
+                        for gkey, types in groups.items():
+                            if sn.type in types:
+                                members_by_group[gkey].append(sn)
+                blocks = max(1, blocks)
+                passes = loop_controller_times(sel_node.params, state.blueprint)
+                shared_labels: list[str] = []
+                for group_key, members in members_by_group.items():
+                    if not members:
+                        continue
+                    label = t(f"loop.sharing.{group_key}")
+
+                    def _is_shared(sn) -> bool:
+                        wb = sn.params.get("weight_binding")
+                        return (
+                            isinstance(wb, dict)
+                            and str(wb.get("mode", "unique"))
+                            in ("repeat_shared", "group_shared", "explicit")
+                        )
+
+                    all_shared = all(_is_shared(sn) for sn in members)
+
+                    def _make_group_callback(_members):
+                        # Keep the DPG callback signature at exactly 3 parameters: capture
+                        # the member list by closure, never as a 4th default parameter.
+                        def _on_group(_sender, _app_data, _user_data):
+                            shared = bool(_app_data)
+                            state.history.push(state.blueprint)
+                            for sn in _members:
+                                sn.params["weight_binding"] = {
+                                    "mode": "repeat_shared" if shared else "unique"
+                                }
+                            state.recompute()
+                            on_change()
+
+                        return _on_group
+
+                    widget = dpg.add_checkbox(
+                        label=label,
+                        default_value=all_shared,
+                        user_data=f"loop_share_{group_key}",
+                        parent=parent_tag,
+                        callback=_make_group_callback(members),
+                    )
+                    param_widgets[f"loop_share_{group_key}"] = widget
+                    if all_shared:
+                        shared_labels.append(label)
+                dpg.add_text(
+                    t(
+                        "loop.sharing.summary",
+                        blocks=blocks,
+                        passes=passes,
+                        execution=blocks * passes,
+                        shared=", ".join(shared_labels) if shared_labels else "—",
+                    ),
+                    parent=parent_tag,
+                    wrap=340,
+                    color=(180, 235, 180),
+                )
+                dpg.add_text(
+                    t("loop.sharing.region_note"),
+                    parent=parent_tag,
+                    wrap=340,
+                    color=(150, 190, 230),
+                )
+                dpg.add_text(
+                    t("loop.sharing.hint"),
+                    parent=parent_tag,
+                    wrap=340,
+                    color=(150, 190, 230),
+                )
+        elif sel_node.type == "Repeat":
             spec = node_loop_spec(sel_node.type, sel_node.params, state.blueprint)
             dpg.add_separator(parent=parent_tag)
             dpg.add_text(t("loop.sharing.title"), parent=parent_tag, color=(130, 200, 255))

@@ -480,11 +480,12 @@ def test_fresh_loop_residual_init_scales_with_execution_depth() -> None:
         gc.n_layers = times
         gc.max_seq_len = 16
         for node in bp.graph.nodes:
-            if node.type == "Loop":
-                node.params["times"] = times
+            if node.type == "Repeat":
+                # Explicit single-block body: Repeat(1 layer) reused for `times` passes.
+                node.params["times"] = 1
                 node.params["scalable"] = False
-                # Explicit single-block Loop (1 physical block x `times` passes).
-                node.params["body_layers"] = 1
+            elif node.type == "Loop":
+                node.params["times"] = times
         ns, source = _fresh_model(bp, f"loop_init_{times}")
         assert f"math.sqrt(2 * {times})" in source, "fresh export did not scale by execution depth"
         torch.manual_seed(0)

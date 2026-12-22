@@ -1202,13 +1202,11 @@ class AppState:
         from weasellm.compiler.loop_semantics import node_loop_spec
 
         for node in self.blueprint.graph.nodes:
-            if node.type == "Loop":
-                spec = node_loop_spec(node.type, node.params, self.blueprint)
-                count = max(1, spec.body_layers)
-            elif node.type == "Repeat":
+            if node.type == "Repeat":
                 raw = node.params.get("times", n_layers)
                 count = max(1, n_layers if raw == "$n_layers" else int(raw))
             else:
+                # Loop controllers own no subgraph/layers; the body Repeat supplies them.
                 continue
             if start < layer <= start + count:
                 return str(node.params.get("subgraph", "")) or fallback
@@ -1338,7 +1336,8 @@ class AppState:
         # RC1 B2: a newly added Repeat used to point at the empty/missing subgraph
         # name and could never be wired up on a blank project.  Auto-create a valid
         # block subgraph (and bind the node to it) instead of leaving it dangling.
-        if node_type in ("Repeat", "Loop"):
+        # Loop is a pure controller: it owns no subgraph; its body is graph wiring.
+        if node_type == "Repeat":
             target = str(node.params.get("subgraph", ""))
             if target not in self.blueprint.subgraphs:
                 node.params["subgraph"] = self._register_block_subgraph()
@@ -1377,13 +1376,36 @@ class AppState:
         or ``None`` (with an actionable ``last_log``) when the link was rejected.
         """
         g = self._active_graph_obj()
-        existing_edge = next((e for e in g.edges if e.target == target), None)
-        if existing_edge is not None:
-            self.last_log = (
-                f"已拒绝重复连线: 输入端口 {target} 已有来源 {existing_edge.source} "
-                f"(duplicate input link rejected)"
+        existing_edges = [e for e in g.edges if e.target == target]
+        if existing_edges:
+            # A loop body entry is the one documented two-producer input: the external
+            # initial edge (pass 0) plus the Loop:state feedback edge.  Allow exactly
+            # that pair; every other duplicate target is still refused.
+            existing_edge = existing_edges[0]
+            target_node = target.split(":", 1)[0]
+            src_node = source.split(":", 1)[0]
+            src_is_feedback = (
+                src_node in {n.id for n in g.nodes if n.type == "Loop"}
+                and source.endswith(":state")
             )
-            return None
+            existing_is_feedback = (
+                existing_edge.source.split(":", 1)[0]
+                in {n.id for n in g.nodes if n.type == "Loop"}
+                and existing_edge.source.endswith(":state")
+            )
+            target_is_loop = any(n.id == target_node and n.type == "Loop" for n in g.nodes)
+            allowed_loop_pair = (
+                len(existing_edges) == 1
+                and (src_is_feedback or existing_is_feedback)
+                and not (src_is_feedback and existing_is_feedback)
+                and not target_is_loop
+            )
+            if not allowed_loop_pair:
+                self.last_log = (
+                    f"已拒绝重复连线: 输入端口 {target} 已有来源 {existing_edge.source} "
+                    f"(duplicate input link rejected)"
+                )
+                return None
         if not self._is_l3_preview_active():
             self.history.push(self.blueprint)
         existing = {e.id for e in g.edges}

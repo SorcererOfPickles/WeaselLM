@@ -76,7 +76,7 @@ def _bitnet(s: AppState) -> bool:
 
 
 def _mod_on(s: AppState) -> bool:
-    return any(n.type in ("Repeat", "Loop") and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in s.blueprint.graph.nodes)
+    return any(n.type == "Repeat" and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in s.blueprint.graph.nodes)
 
 
 def _dry_ok(s: AppState) -> bool:
@@ -133,11 +133,11 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
         "llama", ("L0",),
     ),
     TutorialStep(
-        "1.3", "Loop 节点：16 层不同权重，执行两遍",
-        "理解循环体与组件级权重共享是两件事。",
+        "1.3", "Loop 节点：循环控制器 + 循环体接线",
+        "理解循环体区域与组件级权重共享是两件事。",
         "在预设菜单选「Looped（16 层 × 2 遍）」，对比右侧总参数量与 Llama 16 层堆叠的差别。",
-        "Loop 节点定义循环体（16 个独立 Transformer Block）和执行遍数（2 遍）；权重共享是独立机制：在 L1 选中循环体组件，用「权重共享（跨循环遍复用）」分别勾选 Attention / FFN / Norm。Looped 预设三者都勾选，所以跨遍复用同一组权重、唯一参数量等于 16 层 Llama，前向算力是 16 层块的 2 倍。",
-        "参数量与 16 层 Llama 相同；若取消某个组件的跨遍共享，该组件每一遍会拥有独立参数，参数量随之增加。",
+        "Looped 预设在单个节点图里接线：embed → Repeat（16 个独立 Transformer Block）→ Loop → final_norm；Loop.state 反馈回 Repeat 输入，Loop.out 是最终结果。Loop 只携带循环控制参数（遍数等），不拥有循环体。权重共享是独立机制：选中 Loop 节点，在「权重共享（跨循环遍复用）」里分别勾选 Attention / FFN / Norm（写入循环体组件的 weight_binding）。Looped 预设三者都勾选，所以跨遍复用同一组权重、唯一参数量等于 16 层 Llama，前向算力是 16 层块的 2 倍。",
+        "参数量与 16 层 Llama 相同；若取消某个组件的跨遍共享，该组件每一遍会拥有独立参数，参数量随之增加（单一 Repeat 循环体支持逐组件独立）。",
         "looped", ("L0",), _is_looped,
     ),
     TutorialStep(
@@ -271,9 +271,9 @@ _EN_STEPS: dict[str, tuple[str, str, str, str]] = {
     "1.2": ("GQA and KV heads", "Keep n_heads at 16 and change n_kv_heads from 4 to 2; watch the 128K memory line.",
             "KV cache = 2 x layers x n_kv_heads x head_dim x seq_len x bytes. Halving n_kv_heads halves the cache.",
             "Lower long-context memory, slightly lower attention precision."),
-    "1.3": ("Loop node: 16 layers, 2 passes", "Pick the 'Looped (16 layers × 2 passes)' preset.",
-            "The Loop node defines the loop body (16 independent Transformer blocks) and the pass count (2). Weight Sharing is separate: in L1 select the loop body components and tick Attention / FFN / Norm under 'Weight Sharing (reuse across passes)'. The Looped preset ticks all three, so unique params equal a 16-layer Llama and the body compute doubles.",
-            "Params match the 16-layer Llama; unticking a component gives every pass its own copy of that component, raising the parameter count."),
+    "1.3": ("Loop node: loop controller + body wiring", "Pick the 'Looped (16 layers × 2 passes)' preset.",
+            "The Looped preset wires one node graph: embed -> Repeat (16 independent Transformer blocks) -> Loop -> final_norm. Loop.state feeds back into Repeat's input and Loop.out is the final result. Loop carries only loop-control params (pass count, ...), not the body. Weight Sharing is separate: select the Loop node and tick Attention / FFN / Norm under 'Weight Sharing (reuse across passes)'; the controls write the body components' weight_binding. The Looped preset ticks all three, so unique params equal a 16-layer Llama and the body compute doubles.",
+            "Params match the 16-layer Llama; unticking a component gives every pass its own copy of that component (supported for a single-Repeat body), raising the parameter count."),
     "2.1": ("Attention mask modes", "In L2 attention, switch the mode to sliding window (then try the experimental bidirectional mask).",
             "causal = full prefix; sliding_window = last W tokens; bidirectional = non-causal, encoder/prefix only (the export warns).",
             "Long-context memory drops; a bidirectional mask sees the future and must not be used for autoregressive training."),
@@ -378,7 +378,7 @@ def compute_theoretical_delta(state: AppState) -> list[tuple[str, tuple[int, int
             lines.append((f"• 128K KV cache: +{int((kv_ratio - 1) * 100)}%", TEXT_WARN))
         if any(n.type == "MTP" and float(n.params.get("weight", 0.0)) > 0 for n in state.blueprint.graph.nodes):
             lines.append(("• MTP: multi-token supervision on (no extra params)", TEXT_ACCENT))
-        if any(n.type in ("Repeat", "Loop") and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in state.blueprint.graph.nodes):
+        if any(n.type == "Repeat" and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in state.blueprint.graph.nodes):
             lines.append(("• MoD: some tokens skip the FFN only; attention always runs in full", TEXT_ACCENT))
         if any(
             n.type in ("Repeat", "Loop")
@@ -410,7 +410,7 @@ def compute_theoretical_delta(state: AppState) -> list[tuple[str, tuple[int, int
 
     if any(n.type == "MTP" and float(n.params.get("weight", 0.0)) > 0 for n in state.blueprint.graph.nodes):
         lines.append(("• MTP: 已开启多词元预测监督（参数不增加）", TEXT_ACCENT))
-    if any(n.type in ("Repeat", "Loop") and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in state.blueprint.graph.nodes):
+    if any(n.type == "Repeat" and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in state.blueprint.graph.nodes):
         lines.append(("• MoD: 部分 token 仅跳过 FFN，Attention 始终完整执行", TEXT_ACCENT))
     if any(
         n.type in ("Repeat", "Loop")

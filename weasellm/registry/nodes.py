@@ -315,7 +315,9 @@ def derive_model_semantics(
     param_roles, embedding, head, final_norm, extra_heads = _roles_for_graph(
         graph.nodes, graph.edges
     )
-    layers = tuple(n.id for n in graph.nodes if n.type in ("Repeat", "Loop"))
+    # Loop is a pure controller (no residual stages, no params beyond an optional
+    # loop_norm), so only Repeat stacks are layer-owning root nodes here.
+    layers = tuple(n.id for n in graph.nodes if n.type == "Repeat")
 
     tie_map: dict[str, str] = {}
     for head_id in head:
@@ -1122,21 +1124,9 @@ def _repeat_validate_config(
 def _loop_validate_config(
     node_id: str, p: dict[str, Any], subgraph_id: str | None
 ) -> list[dict[str, Any]]:
-    """Validate a first-class Loop node (no legacy ``mode`` field)."""
-    sg_name = str(p.get("subgraph", ""))
-    if not sg_name:
-        return [
-            {
-                "node_id": node_id,
-                "subgraph_id": subgraph_id,
-                "level": "error",
-                "message": "Loop subgraph must be non-empty",
-            }
-        ]
-    for name in ("times", "body_layers"):
-        if name not in p:
-            continue
-        issues = _validate_loop_depth(node_id, name, p[name], subgraph_id)
+    """Validate a pure Loop controller node (times + loop-control knobs only)."""
+    if "times" in p:
+        issues = _validate_loop_depth(node_id, "times", p["times"], subgraph_id)
         if issues:
             return issues
     return []
@@ -1435,7 +1425,18 @@ def _loop_wrapper_count(p: dict[str, Any], ctx: ResourceContext, node_type: str)
 
 
 def _loop_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, int, int]:
-    return _loop_wrapper_count(p, ctx, "Loop")
+    """Params owned by the Loop controller itself: only an optional loop_norm."""
+    dim = int(ctx.d_model)
+    use_loop_norm = bool(p.get("loop_norm", False))
+    owned = dim if use_loop_norm else 0
+    return (owned, owned, 0)
+
+
+def _loop_infer_shape(
+    p: dict[str, Any], in_shapes: dict[str, TensorShape], ctx: ResourceContext
+) -> dict[str, TensorShape]:
+    shp = in_shapes.get("x", [SymbolicDim(axis="B"), SymbolicDim(axis="S"), ctx.d_model])
+    return {"out": shp, "state": shp}
 
 
 def _repeat_estimate_flops(p: dict[str, Any], ctx: ResourceContext) -> int:
@@ -1874,28 +1875,20 @@ _RAW_NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         node_type="Loop",
         category="Control",
         inputs=("x",),
-        # out = final loop result; state = the re-injected loop feedback value.
-        # For a pure feedback body the two are the same tensor, exposed as two outputs
-        # so downstream graphs can read either explicitly.
+        # out = final loop result; state = the re-injected loop feedback value that
+        # forms the feedback edge back into the loop body.
         outputs=("out", "state"),
         default_params={
-            "subgraph": "",
-            "times": "$n_layers",
-            "body_layers": 1,
+            "times": 2,
             "loop_norm": False,
             "dynamic_t": False,
             "bptt_steps": 0,
             "t_mean": 4.0,
             "t_min": 1,
             "t_max": 8,
-            "param_scope": "per_layer",
-            "scalable": True,
-            "mod_capacity": 1.0,
-            "mod_scope": "block",
-            "routing_mode": DEFAULT_MOD_ROUTING_MODE,
         },
         milestone="M0",
-        infer_shape=_repeat_infer_shape,
+        infer_shape=_loop_infer_shape,
         count_params=_loop_count_params,
         estimate_flops=_repeat_estimate_flops,
         validate_config=_loop_validate_config,

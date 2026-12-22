@@ -1,11 +1,20 @@
-"""Loop node + per-component weight sharing.
+"""Pure Loop controller + feedback-wired body region + per-component weight sharing.
 
-The Looped preset uses the dedicated **Loop node** (1 input ``x``, 2 outputs
-``out``/``state``) with a body of 16 independent blocks (``body_layers=16``) executed
-for 2 passes (``times=2``).  Weight sharing is the separate per-component mechanism
-on the body nodes' ``weight_binding``: ``repeat_shared`` reuses a component across
-passes, ``unique`` gives every pass its own copy.  Legacy Repeat loop fields still
-load through migration (with warnings) and as an un-migrated fallback.
+The Loop node is a **controller only**: one input ``x`` (the body result), two outputs
+``out`` (final result) and ``state`` (the feedback value re-injected into the body), and
+loop-control parameters only (``times``, ``loop_norm``, dynamic-T/BPTT knobs).  The
+looped region is graph wiring:
+
+* ``Loop:state -> body-entry input`` (feedback edge),
+* an external initial edge into that same input (pass 0),
+* body nodes feeding ``Loop:x``,
+* ``Loop:out`` feeding downstream.
+
+The Looped preset is ``embed -> Repeat(16 layers) -> Loop(times=2) -> final_norm -> head``
+with the feedback edge ``Loop:state -> Repeat:x``.  Weight sharing stays per-component on
+the body nodes: inside a loop region ``repeat_shared`` = shared across passes and
+``unique`` = per-pass independent (supported for a single-Repeat body via pass-major
+copies).  Non-loop Repeat cross-layer sharing is unchanged.
 """
 
 from __future__ import annotations
@@ -14,14 +23,13 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import torch
 
 from weasellm.compiler.codegen import generate_pytorch
 from weasellm.compiler.dag import analyze_dag
-from weasellm.compiler.loop_semantics import node_loop_spec
+from weasellm.compiler.loop_regions import analyze_loops, loop_controller_times
 from weasellm.compiler.migration import migrate_legacy_blueprint
 from weasellm.compiler.proxy_scale import build_proxy_blueprint
 from weasellm.compiler.resolve import resolve_blueprint
@@ -30,6 +38,7 @@ from weasellm.compiler.weight_binding import BINDABLE_NODE_TYPES
 from weasellm.main import export_blueprint
 from weasellm.presets import build_llama_preset, build_looped_preset
 from weasellm.registry.nodes import NODE_REGISTRY
+from weasellm.schema import EdgeDef, NodeDef
 
 LLAMA_UNIQUE_PARAMS = 208_978_944
 LLAMA_BODY_PARAMS = 176_210_944
@@ -44,7 +53,10 @@ def _loop_node(bp, *, resolved: bool = False):
     return next(n for n in bp.graph.nodes if n.type == "Loop")
 
 
-_repeat = _loop_node
+def _repeat_node(bp, *, resolved: bool = False):
+    if resolved:
+        bp = resolve_blueprint(bp, proxy=False).blueprint
+    return next(n for n in bp.graph.nodes if n.type == "Repeat")
 
 
 def _small_looped():
@@ -57,9 +69,13 @@ def _small_looped():
     gc.n_kv_heads = 2
     gc.max_seq_len = 16
     for node in bp.graph.nodes:
-        if node.type == "Loop":
+        if node.type == "Repeat":
             node.params["scalable"] = False
     return bp
+
+
+def _edges(bp) -> set[tuple[str, str]]:
+    return {(e.source, e.target) for e in bp.graph.edges}
 
 
 def _compile(bp, name: str):
@@ -79,42 +95,84 @@ def _metrics(bp):
     return resolved, dag, inf
 
 
-def test_looped_node_params_are_dedicated_loop_16_bodies_2_passes_with_component_sharing() -> None:
+def _error_messages(dag_or_inf) -> str:
+    diags = dag_or_inf.diagnostics if hasattr(dag_or_inf, "diagnostics") else []
+    return "\n".join(d.message for d in diags if d.level == "error")
+
+
+# ---------------------------------------------------------------------------
+# 1. Node contract, wiring and preset shape
+# ---------------------------------------------------------------------------
+def test_loop_node_is_pure_controller_with_out_state_and_no_body() -> None:
     bp = build_looped_preset()
-    loop = _repeat(bp)
+    loop = _loop_node(bp)
     assert loop.type == "Loop"
-    # A dedicated Loop node: no Repeat mode field; one input x, outputs out + state.
-    assert "mode" not in loop.params
-    # body_layers follows the global $n_layers (default 16).
-    assert loop.params["body_layers"] == "$n_layers"
+    # Loop-control params only: no subgraph / body_layers / mode / MoD params.
+    for forbidden in (
+        "subgraph",
+        "body_layers",
+        "mode",
+        "share_weights",
+        "inner_layers",
+        "mod_capacity",
+        "mod_scope",
+        "routing_mode",
+        "param_scope",
+    ):
+        assert forbidden not in loop.params, forbidden
     assert loop.params["times"] == 2
     assert loop.params["loop_norm"] is False
-    # share_weights is no longer baked into the Loop node.
-    assert "share_weights" not in loop.params
-    assert "inner_layers" not in loop.params
 
-    resolved_loop = _repeat(bp, resolved=True)
-    assert resolved_loop.type == "Loop"
-    assert resolved_loop.params["body_layers"] == 16
+    # The body is the Repeat stack in the same root graph.
+    repeat = _repeat_node(bp)
+    assert repeat.params["subgraph"] == "llama_block"
+    assert repeat.params["times"] == "$n_layers"
+    assert "body_layers" not in repeat.params
+    assert "mode" not in repeat.params
+
+    # Wiring: embed -> Repeat (initial), Repeat -> Loop.x, Loop.state -> Repeat
+    # (feedback), Loop.out -> final_norm; no direct Repeat -> final_norm.
+    edges = _edges(bp)
+    assert ("embed:out", "layers:x") in edges
+    assert ("layers:out", "loop:x") in edges
+    assert ("loop:state", "layers:x") in edges
+    assert ("loop:out", "final_norm:x") in edges
+    assert ("layers:out", "final_norm:x") not in edges
+
+    resolved_loop = _loop_node(bp, resolved=True)
+    resolved_repeat = _repeat_node(bp, resolved=True)
     assert resolved_loop.params["times"] == 2
+    assert resolved_repeat.params["times"] == 16
 
-    # Weight sharing is explicit per component on the body subgraph.
+    # Weight sharing is explicit per component on the body subgraph: inside a Loop
+    # region repeat_shared means "reused across passes" (the 16 layers stay distinct).
     sg = bp.subgraphs["llama_block"]
     for node in sg.nodes:
         if node.type in SHARED_COMPONENT_TYPES:
             assert node.params.get("weight_binding") == {"mode": "repeat_shared"}, node.id
-    spec = node_loop_spec("Loop", loop.params, bp)
-    assert spec.is_loop and spec.body_layers == 16 and spec.times == 2
-    assert spec.all_shared_across_passes
 
-    # Registry/schema/ports contract for the dedicated Loop node.
+    # Registry/schema/ports contract for the controller.
     assert "Loop" in NODE_REGISTRY
     spec_reg = NODE_REGISTRY["Loop"]
     assert spec_reg.inputs == ("x",)
     assert spec_reg.outputs == ("out", "state")
     validate = spec_reg.validate_config
     assert validate is not None
-    assert validate("layers", loop.params, None) == []
+    assert validate("loop", loop.params, None) == []
+
+    # Region detection: start = feedback target, end = node feeding Loop:x.
+    analysis = analyze_loops(bp)
+    region = analysis.regions["loop"]
+    assert not analysis.diagnostics
+    assert region.start_id == "layers"
+    assert region.start_port == "x"
+    assert region.end_id == "layers"
+    assert region.end_port == "out"
+    assert region.body_ids == ("layers",)
+    assert region.times == 2
+    assert region.hybrid is False
+    assert region.body_repeat_id == "layers"
+    assert loop_controller_times(loop.params, bp) == 2
 
 
 def test_looped_params_equal_llama_and_depth_is_16_physical_32_execution() -> None:
@@ -122,29 +180,23 @@ def test_looped_params_equal_llama_and_depth_is_16_physical_32_execution() -> No
     llama_res, llama_dag, llama_inf = _metrics(build_llama_preset())
     assert looped_res is not None and llama_res is not None
 
-    # Unique params (and the body) match the 16-layer Llama exactly.
     assert looped_inf.ledger.total_params == LLAMA_UNIQUE_PARAMS
     assert llama_inf.ledger.total_params == LLAMA_UNIQUE_PARAMS
     assert looped_inf.ledger.body_params == LLAMA_BODY_PARAMS
     assert looped_inf.ledger.body_params == llama_inf.ledger.body_params
 
-    # 16 distinct physical layers, executed 32 times per forward (16 x 2).
     assert looped_dag.total_residual_layers == 16
     assert looped_dag.execution_residual_layers == 32
     assert looped_inf.ledger.physical_depth == 16
     assert looped_inf.ledger.execution_depth == 32
     assert not [d for d in looped_inf.diagnostics if d.level == "error"]
 
-    # Execution FLOPs: the 16-layer body term doubles; the root (embedding/head/
-    # MTP/final norm) is paid once, so the ledger total is 1.759x Llama, not 2x.
     assert llama_inf.ledger.flops_per_token == LLAMA_FLOPS_PER_TOKEN
     assert looped_inf.ledger.flops_per_token == LOOPED_FLOPS_PER_TOKEN
     per_block = (LOOPED_FLOPS_PER_TOKEN - LLAMA_FLOPS_PER_TOKEN) // 16
     fixed = LLAMA_FLOPS_PER_TOKEN - 16 * per_block
     assert per_block > 0 and fixed > 0
     assert LOOPED_FLOPS_PER_TOKEN == fixed + 32 * per_block
-    # Body execution work is exactly twice the 16-layer Llama body work.
-    assert LOOPED_FLOPS_PER_TOKEN - fixed == 2 * (LLAMA_FLOPS_PER_TOKEN - fixed)
 
 
 def test_export_structure_is_16_block_modulelist_run_twice() -> None:
@@ -156,25 +208,37 @@ def test_export_structure_is_16_block_modulelist_run_twice() -> None:
 
     assert "self.layers = nn.ModuleList([Subgraph_LlamaBlock() for _ in range(16)])" in src
     assert "self.layers = Subgraph_LlamaBlock()" not in src
-    assert "_n_loops_layers = int(num_loops) if num_loops is not None else 2" in src
-    assert "for _t in range(_n_loops_layers):" in src
-    assert "for _blk in self.layers:" in src
-    # loop_norm is off: 16 layers, no extra RMSNorm, params equal Llama.
-    assert "self.layers_loop_norm" not in src
-    # Residual init uses the execution depth (32), as for any tall/looped model.
+    assert "_n_loops_loop = int(num_loops) if num_loops is not None else 2" in src
+    assert "for _t in range(_n_loops_loop):" in src
+    assert "for _block in self.layers:" in src
+    # Initial external edge seeds the loop-carried state; each pass updates it from the
+    # body result; Loop:out is the final result.
+    assert "v_loop_state = v_embed_out" in src
+    assert "v_layers_out = v_loop_state" in src
+    assert "v_loop_state = v_layers_out" in src
+    assert "v_loop_out = v_loop_state" in src
+    assert "for _t in range(_n_loops_layers):" not in src
+    # loop_norm is off: no extra RMSNorm, params equal Llama.
+    assert "self.loop_loop_norm" not in src
+    # Residual init uses execution depth (32).
     assert "math.sqrt(2 * 32)" in src
 
     cfg = json.loads(art.config_json)
     assert cfg["n_layers"] == 16
     assert cfg["semantics"]["n_layers"] == 16
     assert cfg["semantics"]["design_n_layers"] == 16
+    # Loop controller is not a residual layer; its Repeat body is.
+    assert cfg["semantics"]["layers"] == ["layers"]
     assert cfg["depth"]["physical_residual_layers"] == 16
     assert cfg["depth"]["execution_residual_layers"] == 32
     assert cfg["depth"]["unique_params"] == LLAMA_UNIQUE_PARAMS
     assert cfg["depth"]["flops_per_token"] == LOOPED_FLOPS_PER_TOKEN
 
 
-def test_run_executes_16_distinct_blocks_twice_and_num_loops_overrides() -> None:
+# ---------------------------------------------------------------------------
+# 2. Runtime: initial edge vs feedback state, out = final result, num_loops
+# ---------------------------------------------------------------------------
+def test_run_executes_16_blocks_twice_and_num_loops_overrides() -> None:
     torch.manual_seed(0)
     model_cls, _art, _resolved, _dag = _compile(_small_looped(), "looped_runtime")
     model = model_cls().eval()
@@ -182,7 +246,6 @@ def test_run_executes_16_distinct_blocks_twice_and_num_loops_overrides() -> None
     assert isinstance(blocks, torch.nn.ModuleList)
     assert len(blocks) == 16
 
-    # Every one of the 16 blocks owns distinct parameter objects (unique weights).
     first_params = [next(iter(block.parameters())) for block in blocks]
     assert len({id(param) for param in first_params}) == 16
     all_param_ids = [id(param) for block in blocks for param in block.parameters()]
@@ -201,15 +264,62 @@ def test_run_executes_16_distinct_blocks_twice_and_num_loops_overrides() -> None
 
     ids = torch.randint(0, 64, (1, 8))
     with torch.no_grad():
-        model(ids)
+        out = model(ids)
     assert calls == [2] * 16, calls
+    assert out.shape == (1, 8, 64)
 
-    # Runtime num_loops overrides the default 2 passes with 3 passes.
     calls[:] = [0] * 16
     with torch.no_grad():
         out = model(ids, num_loops=3)
     assert calls == [3] * 16, calls
     assert out.shape == (1, 8, 64)
+
+
+def test_initial_edge_is_pass0_and_state_feedback_reinjects_body_result() -> None:
+    torch.manual_seed(11)
+    model_cls, _art, _resolved, _dag = _compile(_small_looped(), "loop_state_semantics")
+    model = model_cls().eval()
+    blocks = model.layers
+    first_inputs: list[torch.Tensor] = []
+    last_outputs: list[torch.Tensor] = []
+    norm_inputs: list[torch.Tensor] = []
+    blocks[0].register_forward_hook(
+        lambda _m, inputs, _out: first_inputs.append(inputs[0].detach().clone())
+    )
+    blocks[-1].register_forward_hook(
+        lambda _m, _inputs, out: last_outputs.append(out.detach().clone())
+    )
+    model.final_norm.register_forward_hook(
+        lambda _m, inputs, _out: norm_inputs.append(inputs[0].detach().clone())
+    )
+
+    ids = torch.randint(0, 64, (2, 8))
+    with torch.no_grad():
+        embed = model.embed(ids)
+        out = model(ids)
+
+    # Two passes over 16 blocks.
+    assert len(first_inputs) == 2
+    assert len(last_outputs) == 2
+    # Pass 0: the external initial edge (embed -> Repeat:x) feeds the body entry.
+    assert torch.equal(first_inputs[0], embed)
+    # Pass 1: Loop:state (the previous body result) feeds the same entry.
+    assert torch.equal(first_inputs[1], last_outputs[0])
+    # The body's final pass output is the Loop:out value consumed downstream.
+    assert len(norm_inputs) == 1
+    assert torch.equal(norm_inputs[0], last_outputs[-1])
+    # With num_loops=3 the chain extends by exactly the same rule.
+    first_inputs.clear()
+    last_outputs.clear()
+    norm_inputs.clear()
+    with torch.no_grad():
+        out = model(ids, num_loops=3)
+    assert len(first_inputs) == 3 and len(last_outputs) == 3
+    assert torch.equal(first_inputs[0], embed)
+    assert torch.equal(first_inputs[1], last_outputs[0])
+    assert torch.equal(first_inputs[2], last_outputs[1])
+    assert torch.equal(norm_inputs[0], last_outputs[-1])
+    assert out.shape == (2, 8, 64)
 
 
 def test_runtime_unique_params_equal_ledger_and_gradients_flow() -> None:
@@ -258,15 +368,20 @@ def test_preset_exports_and_dry_runs(tmp_path: Path) -> None:
     assert "DRY-RUN OK" in proc.stdout
 
 
-def test_loop_with_one_block_all_shared_reuses_it_for_n_passes() -> None:
-    """The old 1 block x N passes loop is an explicit body_layers=1 configuration."""
+# ---------------------------------------------------------------------------
+# 3. Single-block loop, multi-node body, dynamic runtime
+# ---------------------------------------------------------------------------
+def test_single_block_loop_reuses_one_body_for_n_passes() -> None:
     bp = build_looped_preset()
     gc = bp.global_config
     gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 64, 32, 4, 2
     gc.n_layers = 4
-    repeat = _repeat(bp)
-    repeat.params["body_layers"] = 1
-    repeat.params["times"] = 4
+    repeat = _repeat_node(bp)
+    repeat.params["times"] = 1
+    repeat.params["scalable"] = False
+    loop = _loop_node(bp)
+    loop.params["times"] = 4
+    loop.params["loop_norm"] = False
 
     resolved, dag, inf = _metrics(bp)
     assert dag.total_residual_layers == 1
@@ -275,65 +390,104 @@ def test_loop_with_one_block_all_shared_reuses_it_for_n_passes() -> None:
     assert inf.ledger.execution_depth == 4
 
     art = generate_pytorch(resolved, dag)
-    assert "self.layers = Subgraph_LlamaBlock()" in art.model_py
-    assert "self.layers = nn.ModuleList" not in art.model_py
-    assert "_n_loops_layers = int(num_loops) if num_loops is not None else 4" in art.model_py
-    assert "for _t in range(_n_loops_layers):" in art.model_py
-    assert "v_layers_out = self.layers(" in art.model_py
+    assert "self.layers = nn.ModuleList([Subgraph_LlamaBlock() for _ in range(1)])" in art.model_py
+    assert "_n_loops_loop = int(num_loops) if num_loops is not None else 4" in art.model_py
+    assert "for _t in range(_n_loops_loop):" in art.model_py
+    assert "for _block in self.layers:" in art.model_py
+    assert "math.sqrt(2 * 4)" in art.model_py
 
 
-def test_two_block_body_three_passes_matches_two_layer_llama_params() -> None:
-    """Loop body with 2 independent blocks x 3 passes: depth, params and FLOPs."""
-    bp_loop = build_looped_preset()
-    gc = bp_loop.global_config
+def test_multi_node_loop_region_works_and_mixed_sharing_is_refused() -> None:
+    bp = build_looped_preset()
+    gc = bp.global_config
     gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 64, 32, 4, 2
-    gc.n_layers = 2
-    repeat = _repeat(bp_loop)
-    repeat.params["body_layers"] = 2
-    repeat.params["times"] = 3
+    repeat = _repeat_node(bp)
+    repeat.params["times"] = 2
     repeat.params["scalable"] = False
-    loop_res, loop_dag, loop_inf = _metrics(bp_loop)
+    loop = _loop_node(bp)
+    loop.params["times"] = 2
+    # Body region: Repeat -> post (RMSNorm) -> Loop.x.
+    bp.graph.nodes.append(
+        NodeDef(
+            id="post",
+            type="RMSNorm",
+            params={"dim": "$d_model", "eps": 1e-6, "weight_binding": {"mode": "repeat_shared"}},
+            position=(500.0, 320.0),
+        )
+    )
+    for edge in bp.graph.edges:
+        if edge.id == "loop_in_edge":
+            edge.source = "post:out"
+    bp.graph.edges.append(
+        EdgeDef(id="layers_to_post", **{"from": "layers:out", "to": "post:x"})
+    )
 
-    llama = build_llama_preset()
-    gc_l = llama.global_config
-    gc_l.vocab_size, gc_l.d_model, gc_l.n_heads, gc_l.n_kv_heads = 64, 32, 4, 2
-    gc_l.n_layers = 2
-    llama_res, llama_dag, llama_inf = _metrics(llama)
-    assert llama_dag.total_residual_layers == 2
+    resolved, dag, inf = _metrics(bp)
+    assert not [d for d in inf.diagnostics if d.level == "error"], inf.diagnostics
+    region = dag.loop_regions["loop"]
+    assert set(region.body_ids) == {"layers", "post"}
+    assert region.start_id == "layers" and region.end_id == "post"
+    assert region.hybrid is False
+    assert dag.total_residual_layers == 2
+    assert dag.execution_residual_layers == 4
 
-    assert loop_dag.total_residual_layers == 2
-    assert loop_dag.execution_residual_layers == 6
-    assert loop_inf.ledger.physical_depth == 2
-    assert loop_inf.ledger.execution_depth == 6
-    # All components share across passes -> unique params equal the 2-layer Llama.
-    assert loop_inf.ledger.total_params == llama_inf.ledger.total_params
+    art = generate_pytorch(resolved, dag, ledger=inf.ledger)
+    src = art.model_py
+    assert "for _t in range(_n_loops_loop):" in src
+    assert "v_post_out = self.post(v_layers_out)" in src
+    assert "v_loop_state = v_post_out" in src
+    ns: dict = {}
+    exec(src, ns)
+    model = ns["WeaselLMModel"]().eval()
+    with torch.no_grad():
+        out = model(torch.randint(0, 64, (1, 8)))
+    assert out.shape == (1, 8, 64)
 
-    # Solve fixed + times * body from the 1-pass and 3-pass loops.
-    bp_one = build_looped_preset()
-    gc_o = bp_one.global_config
-    gc_o.vocab_size, gc_o.d_model, gc_o.n_heads, gc_o.n_kv_heads = 64, 32, 4, 2
-    gc_o.n_layers = 2
-    rep_o = _repeat(bp_one)
-    rep_o.params["body_layers"] = 2
-    rep_o.params["times"] = 1
-    rep_o.params["scalable"] = False
-    _ro, _do, one_inf = _metrics(bp_one)
-    pass_flops = (loop_inf.ledger.flops_per_token - one_inf.ledger.flops_per_token) / 2
-    fixed = one_inf.ledger.flops_per_token - pass_flops
-    assert pass_flops > 0 and fixed > 0
-    assert loop_inf.ledger.flops_per_token == pytest.approx(fixed + 3 * pass_flops)
+    # A unique component in a multi-node region needs per-pass copies, which is only
+    # implemented for a single-Repeat body: refuse visibly instead of silently sharing.
+    bad = build_looped_preset()
+    gc = bad.global_config
+    gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 64, 32, 4, 2
+    rep_b = _repeat_node(bad)
+    rep_b.params["times"] = 2
+    rep_b.params["scalable"] = False
+    loop_b = _loop_node(bad)
+    loop_b.params["times"] = 2
+    bad.graph.nodes.append(
+        NodeDef(
+            id="post",
+            type="RMSNorm",
+            params={"dim": "$d_model", "weight_binding": {"mode": "unique"}},
+            position=(500.0, 320.0),
+        )
+    )
+    for edge in bad.graph.edges:
+        if edge.id == "loop_in_edge":
+            edge.source = "post:out"
+    bad.graph.edges.append(
+        EdgeDef(id="layers_to_post", **{"from": "layers:out", "to": "post:x"})
+    )
+    _res_b, dag_b, inf_b = _metrics(bad)
+    msg = _error_messages(dag_b) + "\n" + _error_messages(inf_b)
+    assert "only supported when the loop body is a single Repeat node" in msg
+    assert any(
+        d.level == "error" and d.node_id == "loop" for d in dag_b.diagnostics
+    )
 
 
+# ---------------------------------------------------------------------------
+# 4. Per-component sharing across passes (single-Repeat body)
+# ---------------------------------------------------------------------------
 def _hybrid_loop(*, attention_shared: bool, ffn_shared: bool, norm_shared: bool):
     bp = build_looped_preset()
     gc = bp.global_config
     gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 64, 32, 4, 2
     gc.max_seq_len = 16
-    gc.n_layers = 2
-    repeat = _repeat(bp)
-    repeat.params["body_layers"] = 2
+    repeat = _repeat_node(bp)
     repeat.params["times"] = 2
     repeat.params["scalable"] = False
+    loop = _loop_node(bp)
+    loop.params["times"] = 2
     for sn in bp.subgraphs["llama_block"].nodes:
         mode = None
         if sn.type == "Attention":
@@ -351,28 +505,29 @@ def test_per_component_sharing_attention_shared_but_ffn_and_norm_unique() -> Non
     torch.manual_seed(3)
     bp = _hybrid_loop(attention_shared=True, ffn_shared=False, norm_shared=False)
     resolved, dag, inf = _metrics(bp)
+    assert not [d for d in inf.diagnostics if d.level == "error"], inf.diagnostics
     assert (dag.total_residual_layers, dag.execution_residual_layers) == (2, 4)
+    assert dag.loop_regions["loop"].hybrid is True
     art = generate_pytorch(resolved, dag, ledger=inf.ledger)
     ns: dict = {}
     exec(art.model_py, ns)
     model = ns["WeaselLMModel"]()
     blocks = model.layers
-    assert len(blocks) == 4  # pass-major: index = pass*K + body
+    assert len(blocks) == 4  # pass-major: index = pass*K + body layer
     for k in range(2):
         pass0, pass1 = blocks[k], blocks[2 + k]
-        # Attention is shared across passes: the same parameter objects.
         assert pass0.attn.q_proj.weight is pass1.attn.q_proj.weight
         assert pass0.attn.k_proj.weight is pass1.attn.k_proj.weight
         assert pass0.attn.v_proj.weight is pass1.attn.v_proj.weight
         assert pass0.attn.o_proj.weight is pass1.attn.o_proj.weight
-        # FFN and Norm are not shared: separate tensors and values per pass.
         assert pass0.ffn.gate_proj.weight is not pass1.ffn.gate_proj.weight
         assert pass0.ffn.up_proj.weight is not pass1.ffn.up_proj.weight
         assert pass0.ffn.down_proj.weight is not pass1.ffn.down_proj.weight
         assert pass0.norm1.weight is not pass1.norm1.weight
         assert pass0.norm2.weight is not pass1.norm2.weight
-    # The two body positions are independent even for shared components.
+    # The two body layers stay independent even for shared components.
     assert blocks[0].attn.q_proj.weight is not blocks[1].attn.q_proj.weight
+    assert blocks[2].attn.q_proj.weight is not blocks[3].attn.q_proj.weight
 
     unique = sum(p.numel() for p in set(model.parameters()))
     assert unique == inf.ledger.total_params
@@ -381,7 +536,6 @@ def test_per_component_sharing_attention_shared_but_ffn_and_norm_unique() -> Non
     with torch.no_grad():
         out = model(ids)
     assert out.shape == (1, 8, 64)
-    # Only the configured `times` pass copies exist; num_loops cannot exceed it.
     with pytest.raises(ValueError, match="exceeds the configured 2 passes"):
         with torch.no_grad():
             model(ids, num_loops=3)
@@ -408,14 +562,30 @@ def test_per_component_sharing_norm_toggle() -> None:
     assert unique == inf.ledger.total_params
 
 
+def test_loop_norm_controller_parameter_lands_in_model_and_ledger() -> None:
+    bp = build_looped_preset()
+    gc = bp.global_config
+    gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 64, 32, 4, 2
+    repeat = _repeat_node(bp)
+    repeat.params["times"] = 2
+    repeat.params["scalable"] = False
+    _loop_node(bp).params["loop_norm"] = True
+    resolved, dag, inf = _metrics(bp)
+    art = generate_pytorch(resolved, dag, ledger=inf.ledger)
+    assert "self.loop_loop_norm = RMSNorm(32)" in art.model_py
+    assert "v_loop_state = self.loop_loop_norm(v_layers_out)" in art.model_py
+    ns: dict = {}
+    exec(art.model_py, ns)
+    model = ns["WeaselLMModel"]()
+    assert sum(p.numel() for p in set(model.parameters())) == inf.ledger.total_params
+
+
 def test_repeat_static_stack_and_non_loop_repeat_shared_still_work() -> None:
-    # Repeat is the static stack: times expands independent layers; repeat_shared
-    # shares SwiGLU across the expanded layers, Attention stays unique.
     bp = build_llama_preset()
     gc = bp.global_config
     gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 64, 32, 4, 2
     gc.n_layers = 3
-    repeat = next(n for n in bp.graph.nodes if n.type == "Repeat")
+    repeat = _repeat_node(bp)
     repeat.params["times"] = 3
     for sn in bp.subgraphs["llama_block"].nodes:
         if sn.type == "SwiGLU":
@@ -427,7 +597,6 @@ def test_repeat_static_stack_and_non_loop_repeat_shared_still_work() -> None:
     assert "self.layers = nn.ModuleList([Subgraph_LlamaBlock() for _ in range(3)])" in art.model_py
     assert "for _t in range(_n_loops_layers):" not in art.model_py
     assert "for _block in self.layers:" in art.model_py
-    # SwiGLU shared across the 3 expanded layers; Attention unique.
     assert "_rep_layers_i.ffn" in art.model_py
     ns: dict = {}
     exec(art.model_py, ns)
@@ -437,16 +606,189 @@ def test_repeat_static_stack_and_non_loop_repeat_shared_still_work() -> None:
     assert sum(p.numel() for p in set(model.parameters())) == inf.ledger.total_params
 
 
-def test_legacy_repeat_mode_loop_migrates_to_dedicated_loop_node() -> None:
-    # Repeat(mode="loop", body_layers=K, times=T) -> dedicated Loop node, same id,
-    # same params/subgraph (component weight_binding preserved).
+# ---------------------------------------------------------------------------
+# 5. Feedback-edge validation: the only allowed cycle
+# ---------------------------------------------------------------------------
+def test_missing_feedback_or_initial_edge_is_a_named_error() -> None:
+    # Missing initial edge (only feedback + Loop:x remains): body entry has no pass-0 seed.
+    bp = build_looped_preset()
+    bp.graph.edges = [e for e in bp.graph.edges if not (e.source == "embed:out" and e.target == "layers:x")]
+    dag = analyze_dag(resolve_blueprint(bp, proxy=False).blueprint)
+    msg = _error_messages(dag)
+    assert "needs exactly one external initial edge" in msg
+
+    # Missing feedback edge: state must feed back into the body.
+    bp2 = build_looped_preset()
+    bp2.graph.edges = [e for e in bp2.graph.edges if e.source != "loop:state"]
+    dag2 = analyze_dag(resolve_blueprint(bp2, proxy=False).blueprint)
+    assert "output 'state' must connect to exactly one feedback edge" in _error_messages(dag2)
+
+    # State consumed downstream instead of as the single feedback edge is refused.
+    bp3 = build_looped_preset()
+    bp3.graph.edges.append(
+        EdgeDef(id="state_to_out", **{"from": "loop:state", "to": "final_norm:x"})
+    )
+    dag3 = analyze_dag(resolve_blueprint(bp3, proxy=False).blueprint)
+    assert "output 'state' must connect to exactly one feedback edge" in _error_messages(dag3)
+
+
+def test_arbitrary_cycles_are_still_rejected() -> None:
+    bp = build_llama_preset()
+    # A self-cycle on an unrelated Add node; no Loop feedback edge explains it.
+    bp.graph.nodes.append(NodeDef(id="cyc", type="Add", params={"mode": "add"}))
+    bp.graph.edges.append(EdgeDef(id="cyc_self", **{"from": "cyc:out", "to": "cyc:a"}))
+    dag = analyze_dag(bp)
+    assert "Cycle detected in graph" in _error_messages(dag)
+
+
+def test_state_edges_are_not_regular_downstream_sources() -> None:
+    # A state edge to a downstream input while the required feedback edge exists is
+    # rejected even if the target is legitimate for Loop:out.
+    bp = build_looped_preset()
+    bp.graph.edges.append(
+        EdgeDef(id="state_downstream", **{"from": "loop:state", "to": "lm_head:x"})
+    )
+    dag = analyze_dag(resolve_blueprint(bp, proxy=False).blueprint)
+    assert "output 'state' must connect to exactly one feedback edge" in _error_messages(dag)
+
+
+# ---------------------------------------------------------------------------
+# 6. Migration: old body-owning Loop and legacy Repeat loop fields
+# ---------------------------------------------------------------------------
+def _legacy_loop_body():
+    bp = build_llama_preset()
+    gc = bp.global_config
+    gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 64, 32, 4, 2
+    gc.n_layers = 2
+    node = next(n for n in bp.graph.nodes if n.type == "Repeat")
+    node.type = "Loop"
+    node.params = {
+        "subgraph": "llama_block",
+        "body_layers": 2,
+        "times": 3,
+        "loop_norm": False,
+        "scalable": True,
+    }
+    for sn in bp.subgraphs["llama_block"].nodes:
+        if sn.type == "Attention":
+            sn.params["weight_binding"] = {"mode": "repeat_shared"}
+        elif sn.type in ("SwiGLU", "RMSNorm"):
+            sn.params["weight_binding"] = {"mode": "unique"}
+    return bp
+
+
+def test_legacy_body_owning_loop_migrates_to_repeat_body_plus_controller() -> None:
+    legacy = _legacy_loop_body()
+    migrated, diagnostics = migrate_legacy_blueprint(legacy)
+    loop = next(n for n in migrated.graph.nodes if n.id == "layers")
+    body = next(n for n in migrated.graph.nodes if n.id == "layers_body")
+    assert loop.type == "Loop"
+    assert body.type == "Repeat"
+    assert loop.params["times"] == 3
+    assert "loop_norm" in loop.params
+    for gone in ("subgraph", "body_layers", "mod_capacity", "scalable"):
+        assert gone not in loop.params, gone
+    assert body.params["subgraph"] == "llama_block"
+    assert body.params["times"] == 2
+    # Preserved component bindings (repeat_shared Attention, unique FFN/Norm).
+    for sn in migrated.subgraphs["llama_block"].nodes:
+        if sn.type == "Attention":
+            assert sn.params["weight_binding"] == {"mode": "repeat_shared"}
+        elif sn.type in ("SwiGLU", "RMSNorm"):
+            assert sn.params["weight_binding"] == {"mode": "unique"}
+    edges = _edges(migrated)
+    assert ("embed:out", "layers_body:x") in edges
+    assert ("layers_body:out", "layers:x") in edges
+    assert ("layers:state", "layers_body:x") in edges
+    assert ("layers:out", "final_norm:x") in edges
+    assert any("legacy body-owning loop" in d.message for d in diagnostics if d.level == "warn")
+
+    _res, dag, inf = _metrics(migrated)
+    assert not [d for d in inf.diagnostics if d.level == "error"], inf.diagnostics
+    assert dag.total_residual_layers == 2
+    assert dag.execution_residual_layers == 6
+    region = dag.loop_regions["layers"]
+    assert region.body_repeat_id == "layers_body"
+    assert region.hybrid is True  # unique FFN/Norm need per-pass copies
+    art = generate_pytorch(_res, dag, ledger=inf.ledger)
+    ns: dict = {}
+    exec(art.model_py, ns)
+    model = ns["WeaselLMModel"]()
+    assert len(model.layers_body) == 2 * 3
+    with torch.no_grad():
+        assert model(torch.randint(0, 64, (1, 8))).shape == (1, 8, 64)
+
+
+def test_legacy_loop_state_consumers_migrate_to_loop_out() -> None:
+    # Old body-owning Loop state was an alias of out; a downstream consumer of
+    # loop:state must be preserved by rerouting it to the new Loop:out, while the new
+    # Loop:state becomes the feedback edge only.
+    legacy = _legacy_loop_body()
+    for edge in legacy.graph.edges:
+        if edge.source == "layers:out":
+            edge.source = "layers:state"
+    migrated, diagnostics = migrate_legacy_blueprint(legacy)
+    edges = _edges(migrated)
+    assert ("layers:out", "final_norm:x") in edges
+    assert ("layers:state", "final_norm:x") not in edges
+    assert ("layers:state", "layers_body:x") in edges
+    assert any("legacy body-owning loop" in d.message for d in diagnostics if d.level == "warn")
+    _res, dag, inf = _metrics(migrated)
+    assert not [d for d in inf.diagnostics if d.level == "error"], inf.diagnostics
+    art = generate_pytorch(_res, dag, ledger=inf.ledger)
+    ns: dict = {}
+    exec(art.model_py, ns)
+    model = ns["WeaselLMModel"]().eval()
+    with torch.no_grad():
+        assert model(torch.randint(0, 64, (1, 8))).shape == (1, 8, 64)
+
+
+def test_legacy_share_weights_true_migrates_to_loop_all_shared() -> None:
     legacy = build_llama_preset()
     gc = legacy.global_config
     gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 64, 32, 4, 2
     gc.n_layers = 2
-    repeat = next(n for n in legacy.graph.nodes if n.type == "Repeat")
-    original_id = repeat.id
-    repeat.params.pop("share_weights", None)
+    repeat = _repeat_node(legacy)
+    repeat.params["share_weights"] = True
+    repeat.params["inner_layers"] = 2
+    repeat.params["times"] = 3
+    repeat.params["loop_norm"] = False
+    for sn in legacy.subgraphs["llama_block"].nodes:
+        sn.params.pop("weight_binding", None)
+
+    migrated, diagnostics = migrate_legacy_blueprint(legacy)
+    loop = next(n for n in migrated.graph.nodes if n.type == "Loop")
+    body = next(n for n in migrated.graph.nodes if n.type == "Repeat")
+    assert loop.id == "layers" and body.id == "layers_body"
+    assert loop.params["times"] == 3
+    assert body.params["times"] == 2
+    assert "share_weights" not in loop.params and "inner_layers" not in loop.params
+    assert "mode" not in loop.params
+    for sn in migrated.subgraphs["llama_block"].nodes:
+        if sn.type in BINDABLE_NODE_TYPES:
+            assert sn.params["weight_binding"] == {"mode": "repeat_shared"}
+    assert any("share_weights=True" in d.message for d in diagnostics if d.level == "warn")
+
+    _res, dag, inf = _metrics(migrated)
+    assert not [d for d in inf.diagnostics if d.level == "error"], inf.diagnostics
+    assert dag.total_residual_layers == 2
+    assert dag.execution_residual_layers == 6
+    assert dag.loop_regions["layers"].hybrid is False
+    llama = build_llama_preset()
+    gcl = llama.global_config
+    gcl.vocab_size, gcl.d_model, gcl.n_heads, gcl.n_kv_heads = 64, 32, 4, 2
+    gcl.n_layers = 2
+    _lr, _ld, llama_inf = _metrics(llama)
+    assert inf.ledger.total_params == llama_inf.ledger.total_params
+
+
+def test_legacy_repeat_loop_fields_and_static_stack_migrate() -> None:
+    # Legacy mode="loop" Repeat: Repeat(body) + Loop(controller), bindings preserved.
+    legacy = build_llama_preset()
+    gc = legacy.global_config
+    gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 64, 32, 4, 2
+    gc.n_layers = 2
+    repeat = _repeat_node(legacy)
     repeat.params["mode"] = "loop"
     repeat.params["body_layers"] = 2
     repeat.params["times"] = 3
@@ -456,141 +798,86 @@ def test_legacy_repeat_mode_loop_migrates_to_dedicated_loop_node() -> None:
             sn.params["weight_binding"] = {"mode": "repeat_shared"}
         elif sn.type in ("SwiGLU", "RMSNorm"):
             sn.params["weight_binding"] = {"mode": "unique"}
-
     migrated, diagnostics = migrate_legacy_blueprint(legacy)
-    loop = next(n for n in migrated.graph.nodes if n.id == original_id)
-    assert loop.type == "Loop"
-    assert "mode" not in loop.params
-    assert loop.params["body_layers"] == 2
-    assert loop.params["times"] == 3
-    assert not any(n.type == "Repeat" for n in migrated.graph.nodes)
-    for sn in migrated.subgraphs["llama_block"].nodes:
-        if sn.type == "Attention":
-            assert sn.params["weight_binding"] == {"mode": "repeat_shared"}
-        elif sn.type in ("SwiGLU", "RMSNorm"):
-            assert sn.params["weight_binding"] == {"mode": "unique"}
-    assert any("legacy mode='loop'" in d.message for d in diagnostics if d.level == "warn")
+    loop = next(n for n in migrated.graph.nodes if n.id == "layers")
+    body = next(n for n in migrated.graph.nodes if n.id == "layers_body")
+    assert loop.type == "Loop" and body.type == "Repeat"
+    assert loop.params["times"] == 3 and body.params["times"] == 2
+    assert any("legacy body-owning loop" in d.message for d in diagnostics if d.level == "warn")
     _res, dag, inf = _metrics(migrated)
-    assert dag.total_residual_layers == 2
-    assert dag.execution_residual_layers == 6
+    assert dag.total_residual_layers == 2 and dag.execution_residual_layers == 6
+    assert not [d for d in inf.diagnostics if d.level == "error"], inf.diagnostics
 
-
-def test_legacy_share_weights_inner_layers_migrate_to_loop_with_warnings() -> None:
-    # Legacy share_weights=True + inner_layers=K + times=T -> Loop K blocks, T passes,
-    # all components repeat_shared.
-    legacy = build_llama_preset()
-    gc = legacy.global_config
-    gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 64, 32, 4, 2
-    gc.n_layers = 2
-    repeat = next(n for n in legacy.graph.nodes if n.type == "Repeat")
-    repeat.params["share_weights"] = True
-    repeat.params["inner_layers"] = 2
-    repeat.params["times"] = 3
-    repeat.params["loop_norm"] = False
-    for sn in legacy.subgraphs["llama_block"].nodes:
-        sn.params.pop("weight_binding", None)
-
-    migrated, diagnostics = migrate_legacy_blueprint(legacy)
-    r = next(n for n in migrated.graph.nodes if n.type == "Loop")
-    assert not any(n.type == "Repeat" for n in migrated.graph.nodes)
-    assert r.params["body_layers"] == 2
-    assert r.params["times"] == 3
-    assert "share_weights" not in r.params and "inner_layers" not in r.params
-    assert "mode" not in r.params
-    for sn in migrated.subgraphs["llama_block"].nodes:
-        if sn.type in BINDABLE_NODE_TYPES:
-            assert sn.params["weight_binding"] == {"mode": "repeat_shared"}
-    assert any("share_weights=True" in d.message for d in diagnostics if d.level == "warn")
-
-    # The migrated Loop has the same unique params as the equivalent stack of 2 Llama layers.
-    _res, dag, inf = _metrics(migrated)
-    assert dag.total_residual_layers == 2
-    assert dag.execution_residual_layers == 6
-    llama = build_llama_preset()
-    gcl = llama.global_config
-    gcl.vocab_size, gcl.d_model, gcl.n_heads, gcl.n_kv_heads = 64, 32, 4, 2
-    gcl.n_layers = 2
-    _lr, _ld, llama_inf = _metrics(llama)
-    assert inf.ledger.total_params == llama_inf.ledger.total_params
-
-    # Legacy share_weights=False: static Repeat stack; inner_layers ignored and dropped.
+    # share_weights=False -> static Repeat stack; inner_layers ignored and dropped.
     legacy_stack = build_llama_preset()
-    rep_s = next(n for n in legacy_stack.graph.nodes if n.type == "Repeat")
+    rep_s = _repeat_node(legacy_stack)
     rep_s.params["share_weights"] = False
     rep_s.params["inner_layers"] = 9
     rep_s.params["times"] = 4
     migrated_s, diags_s = migrate_legacy_blueprint(legacy_stack)
-    rs = next(n for n in migrated_s.graph.nodes if n.type == "Repeat")
+    rs = _repeat_node(migrated_s)
     assert "mode" not in rs.params
     assert "inner_layers" not in rs.params and "share_weights" not in rs.params
-    assert any("legacy loop fields" in d.message for d in diags_s if d.level == "warn")
+    assert any("legacy loop/stack fields removed" in d.message for d in diags_s if d.level == "warn")
     _sr, sd, sinf = _metrics(migrated_s)
     assert sd.total_residual_layers == 4
     assert sd.execution_residual_layers == 4
 
 
-def test_loop_state_output_is_legal_and_equals_out_for_feedback_body() -> None:
-    """Loop has outputs out + state; state is a legal downstream sink and equals out
-    for a pure feedback body (x -> body -> next x)."""
-    from weasellm.registry.nodes import resolve_node_ports
-    from weasellm.schema import NodeDef
-
-    torch.manual_seed(5)
-    bp_out = _small_looped()
-    resolved, dag, inf = _metrics(bp_out)
-    loop = _repeat(resolved)
-    in_ports, out_ports = resolve_node_ports(loop, resolved.subgraphs)
-    assert in_ports == ("x",)
-    assert out_ports == ("out", "state")
-    art = generate_pytorch(resolved, dag, ledger=inf.ledger)
-    assert "v_layers_state = v_layers_out" in art.model_py
-    ns_out: dict = {}
-    exec(art.model_py, ns_out)
-    torch.manual_seed(5)
-    model_out = ns_out["WeaselLMModel"]().eval()
-    ids = torch.randint(0, 64, (1, 8))
-    with torch.no_grad():
-        logits_out = model_out(ids)
-
-    # Route the downstream graph through loop:state instead of loop:out.
-    bp_state = _small_looped()
-    for edge in bp_state.graph.edges:
-        if edge.target == "final_norm:x":
-            edge.source = "layers:state"
-    res_state, dag_state, inf_state = _metrics(bp_state)
-    assert not [d for d in inf_state.diagnostics if d.level == "error"]
-    assert not [d for d in dag_state.diagnostics if d.level == "error"]
-    art_state = generate_pytorch(res_state, dag_state, ledger=inf_state.ledger)
-    ns_state: dict = {}
-    exec(art_state.model_py, ns_state)
-    torch.manual_seed(5)
-    model_state = ns_state["WeaselLMModel"]().eval()
-    with torch.no_grad():
-        logits_state = model_state(ids)
-    assert torch.equal(logits_out, logits_state)
-
-
-def test_loop_node_is_first_class_in_l0_palette_and_can_be_added() -> None:
+# ---------------------------------------------------------------------------
+# 7. UI seams: palette, add node, feedback link, proxy scaling
+# ---------------------------------------------------------------------------
+def test_loop_node_is_first_class_in_l0_palette_and_adds_as_controller() -> None:
     from weasellm.ui.app import _node_types_for_level
     from weasellm.ui.state import AppState
 
     assert "Loop" in _node_types_for_level("L0")
     state = AppState()
     state.load_preset("llama")
-    before = {n.id for n in state.blueprint.graph.nodes}
+    before_nodes = {n.id for n in state.blueprint.graph.nodes}
+    before_subgraphs = set(state.blueprint.subgraphs)
     nid = state.add_node("Loop", (400.0, 400.0))
     node = next(n for n in state.blueprint.graph.nodes if n.id == nid)
     assert node.type == "Loop"
-    assert node.params.get("subgraph") in state.blueprint.subgraphs
-    assert {n.id for n in state.blueprint.graph.nodes} - before == {nid}
+    # Loop is a pure controller: no subgraph auto-created, no subgraph param.
+    assert "subgraph" not in node.params
+    assert "body_layers" not in node.params
+    assert node.params["times"] == 2
+    assert set(state.blueprint.subgraphs) == before_subgraphs
+    assert {n.id for n in state.blueprint.graph.nodes} - before_nodes == {nid}
 
 
-def test_proxy_scales_loop_body_layers_not_only_passes() -> None:
+def test_feedback_link_is_allowed_by_the_node_editor_callback_but_duplicates_refused() -> None:
+    from weasellm.ui.canvas import reset_click_state
+    from weasellm.ui.state import AppState
+
+    state = AppState()
+    state.load_preset("looped")
+    feedback = next(e for e in state.blueprint.graph.edges if e.source == "loop:state")
+    state.delete_edge(feedback.id)
+    # External initial edge embed -> Repeat:x already exists; adding the feedback edge
+    # through the same callback path as the node editor must be accepted.
+    eid = state.add_edge("loop:state", "layers:x")
+    assert eid is not None
+    assert any(e.id == eid and e.source == "loop:state" for e in state.blueprint.graph.edges)
+    assert not [d for d in state.inf_full.diagnostics if d.level == "error"]
+    # A second edge to the same entry (neither side Loop:state) is still rejected.
+    assert state.add_edge("final_norm:out", "layers:x") is None
+    assert "duplicate input link rejected" in state.last_log
+    # Deleting and re-adding the initial edge in the other order also works.
+    state.delete_edge(next(e.id for e in state.blueprint.graph.edges if e.target == "layers:x" and e.source == "embed:out"))
+    assert state.add_edge("embed:out", "layers:x") is not None
+    assert state.add_edge("loop:state", "layers:x") is None
+    reset_click_state()
+
+
+def test_proxy_scales_repeat_body_layers_not_loop_passes() -> None:
     proxy = build_proxy_blueprint(build_looped_preset())
-    repeat = _repeat(proxy)
-    # layer_ratio=0.25 scales the 16 physical body blocks to 4; passes stay 2.
-    assert repeat.params["body_layers"] == 4
-    assert repeat.params["times"] == 2
+    repeat = _repeat_node(proxy)
+    loop = _loop_node(proxy)
+    # layer_ratio=0.25 scales the 16-layer Repeat body to 4; Loop passes stay 2.
+    assert repeat.params["times"] == 4
+    assert loop.params["times"] == 2
     dag = analyze_dag(proxy)
     assert dag.total_residual_layers == 4
     assert dag.execution_residual_layers == 8

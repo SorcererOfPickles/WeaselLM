@@ -50,11 +50,15 @@ def _resolve_nodes(
                 )
                 resolved_params[k] = v
 
-        if proxy and node.type in ("Repeat", "Loop") and bool(resolved_params.get("scalable", True)):
-            mode = "loop" if node.type == "Loop" else repeat_mode_from_params(resolved_params)
+        if (
+            proxy
+            and node.type == "Repeat"
+            and bool(resolved_params.get("scalable", True))
+        ):
+            mode = repeat_mode_from_params(resolved_params)
             if mode == "loop":
-                # The body block count is the physical depth of a Loop; scale that, and
-                # keep the pass count (times=2 stays 2 passes over the shrunk body).
+                # Legacy Repeat-as-loop: the body block count is the physical depth;
+                # scale that and keep the pass count.
                 body_key = "body_layers" if "body_layers" in resolved_params else "inner_layers"
                 body_layers = resolved_params.get(body_key, 1)
                 if isinstance(body_layers, (int, float)) and not isinstance(body_layers, bool):
@@ -65,6 +69,9 @@ def _resolve_nodes(
                 times = resolved_params.get("times", 1)
                 if isinstance(times, (int, float)) and not isinstance(times, bool):
                     resolved_params["times"] = max(1, round(int(times) * layer_ratio))
+            # A Loop controller's pass count (its `times`) is not layer depth and is
+            # deliberately NOT scaled by the proxy layer ratio; the body Repeat's times
+            # scales the physical/execution depth instead.
 
         node.params = resolved_params
 

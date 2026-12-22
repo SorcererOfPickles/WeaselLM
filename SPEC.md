@@ -183,8 +183,8 @@ class LintDiagnostic(BaseModel):
 | **MoE** | `x -> out` | `dim`, `num_experts`, `top_k`, `mult` | Keep | Top-K Router + Expert FFN；**返回 `(out, aux_loss)` 函数式透传，严禁内部 `append` 副作用** |
 | **Linear** | `x -> out` | `in_dim`, `out_dim`, `bias`, `tie_weights`, `tie_to` | `[..., in] -> [..., out]` | `nn.Linear`；若 `tie_to` 指向 `TokenEmbedding` 则生成权重共享且账本归为 Head 参数 |
 | **Add** | `a, b -> out` | `mode` (`"add"` \| `"weighted"` \| `"gated"`) | `shape(a) == shape(b)`（同一序列轴且比例一致）| `a + b` / Learnable Weight / Sigmoid Gate |
-| **Repeat** | Dynamic (继承 `subgraph`) | `subgraph`, `times`, `scalable`；组件级共享由 subgraph 节点的 `weight_binding` 控制 | Recursive | 静态展开堆叠（非循环）：按 `times` 展开独立层；`weight_binding.repeat_shared` = 跨层共享，`unique` = 独立。旧 `share_weights`/`inner_layers`/`mode` 字段会被迁移（循环语义转到 `Loop` 节点） |
-| **Loop** | `x -> out, state` | `subgraph`, `times`, `body_layers`, `loop_norm`, `dynamic_t`, `bptt_steps`, `t_mean/t_min/t_max`, `mod_capacity/mod_scope/routing_mode`, `scalable`；组件级共享由 subgraph 节点的 `weight_binding` 控制 | Recursive | 专用循环节点：循环体含 `body_layers` 个独立权重块并可包含任意 body 节点/多个 Transformer Block，整组执行 `times` 遍。1 个输入（反馈值）；2 个输出：`out` = 最后一遍的结果，`state` = 重新注入下一轮/循环顶部的值（纯反馈体中二者为同一张量，显式提供两个输出端口供组合/分析）。`weight_binding.repeat_shared` = 跨循环遍共享参数，`unique` = 每个循环遍独立参数 |
+| **Repeat** | Dynamic (inherits `subgraph`) | `subgraph`, `times`, `scalable`; component-level sharing via subgraph nodes' `weight_binding` | Recursive | Static expanded stack (non-loop): `times` independent layers; `weight_binding.repeat_shared` = cross-layer sharing, `unique` = independent. Legacy `share_weights`/`inner_layers`/`mode='loop'` migrate to Repeat(body)+Loop(controller) or a static stack. |
+| **Loop** | `x -> out, state` | `times`, `loop_norm`, `dynamic_t`, `bptt_steps`, `t_mean/t_min/t_max` (loop-control only; no subgraph/body_layers/MoD params) | Controller: same shape for `out` and `state` as `x` | Pure loop controller. The looped region is graph wiring in the root graph: feedback `Loop:state -> body entry`, an external initial edge into the same entry (pass 0), body nodes feeding `Loop:x`, and `Loop:out` downstream. The region may be one Repeat or a multi-node path; other cycles/overlapping regions/state-as-downstream are refused. `out` = final pass result, `state` = re-injected feedback value (same tensor for a pure feedback body). Inside a Loop body `weight_binding.repeat_shared` = shared across passes, `unique` = per-pass independent (single-Repeat body; multi-node bodies all-shared only). |
 | **Chunk** | `x -> out` | `chunk_size` (`k`), `method` (`"concat_proj"` \| `"mean_pool"`), `out_dim`, `pad_to_multiple` | `[B, S, D] -> [B, S/k, D_out]` | 自动 `F.pad` 到 `k` 的倍数；**`mean_pool` 必须使用 `pad_mask` 做 masked mean**；显式产出并记录 `orig_len` 张量/元数据 |
 | **Unchunk** | `x -> out` | `chunk_size` (`k`), `method` (`"repeat"` \| `"linear_split"`), `out_dim`, `source_chunk` | `[B, S/k, D] -> [B, S, D_out]` | Repeat / LinearSplit + Reshape，**读取配对 `source_chunk` 传入的显式 `orig_len` 精确切片还原** |
 
@@ -261,25 +261,27 @@ the four rules below are normative and are enforced by tests.
    Regression: `tests/test_moe_router_gradient.py`.
 3. **Loop depth.** Four quantities are distinct and reported by the ledger, the exported
    `config.json` (`depth` block), the Wind Tunnel fidelity report and the docs:
-   **物理深度 physical depth** (distinct block sets; a dedicated Loop node is `body_layers`),
-   **执行遍数 execution passes** (= execution depth; `times × body_layers` for a Loop,
-   `times` for a static Repeat stack), **唯一参数量 unique parameter count** (a component
-   shared across passes counts once per body block; an unshared component counts once per
-   pass) and **执行 FLOPs execution FLOPs** (scales with execution depth). `num_loops`
-   (runtime 执行遍数 override) must be an integer in `[1, 1024]`; `0`, negatives,
-   booleans and non-integers raise `ValueError` in the generated model, and
-   `Loop.times`/`Loop.body_layers` (and `Repeat.times`) are lint errors. A hybrid Loop
-   (at least one component `unique`) additionally caps `num_loops <= times` because only
-   `times` per-pass copies exist. The Inspector labels `Loop.body_layers` as
-   **循环体层数 / Body layers** and `Loop.times` as **执行遍数 / Execution passes**;
-   Weight Sharing is a separate section with per-component Attention / FFN / Norm
-   controls that write each body node's `weight_binding`. Labels are display-only and
-   the stored keys (`body_layers`, `times`, …) never change. Legacy Repeat
-   `share_weights`/`inner_layers`/`mode="loop"` migrate to the dedicated Loop node
-   (or a static Repeat stack) with warnings. Residual-output
-   projections are initialised by `0.02 / sqrt(2 × execution_depth)` (previously the
-   physical depth, which was wrong for loops). Regression:
-   `tests/test_loop_depth_semantics.py`, `tests/test_loop_parameter_labels.py`.
+   **physical depth** (distinct residual stages the graph owns; the Loop controller owns
+   none and its body region counts once), **execution passes / execution depth**
+   (body-region stages x Loop `times`; `times` for a static Repeat stack), **unique
+   parameter count** (shared-across-passes components count once per body layer; per-pass
+   unique components count per pass) and **execution FLOPs** (body-region FLOPs charged
+   once for pass 0 and `times-1` more times; the root cost is paid once). `num_loops`
+   (runtime pass override) must be an integer in `[1, 1024]`; `0`, negatives, booleans
+   and non-integers raise `ValueError` in the generated model, and `Loop.times` /
+   `Repeat.times` are lint errors. A hybrid Loop (single-Repeat body with at least one
+   `unique` component) additionally caps `num_loops <= times` because only `times`
+   per-pass copies exist. The Inspector shows the Loop controller's `times` as
+   **执行遍数 / Execution passes** and has no `subgraph` / `body_layers` selector; Weight
+   Sharing is a separate section targeting the body components (Repeat subgraph
+   components or direct region nodes) and writes their `weight_binding`. Labels are
+   display-only and the stored keys (`times`, ...) never change. Legacy body-owning Loop
+   nodes and legacy Repeat `share_weights`/`inner_layers`/`mode="loop"` migrate to
+   Repeat(body) + Loop(controller) with feedback wiring (or to a static Repeat stack)
+   with warnings. Residual-output projections are initialised by
+   `0.02 / sqrt(2 x execution_depth)` (previously the physical depth, which was wrong for
+   loops). Regression: `tests/test_loop_depth_semantics.py`,
+   `tests/test_looped_preset_semantics.py`, `tests/test_loop_parameter_labels.py`.
    Config field semantics: top-level `n_layers` stays **design-time**
    (`global_config.n_layers`, the `$n_layers` variable); `config.semantics` mirrors
    `model.SEMANTICS` and carries the **physical** `n_layers` (plus `design_n_layers`,

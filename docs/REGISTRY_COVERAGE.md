@@ -23,7 +23,7 @@ reported as `Unknown` (never as a silent `0`).
 | `Linear` | exact | exact | exact | exact | yes |  |
 | `Add` | exact | exact | exact | exact | yes |  |
 | `Repeat` | exact | exact | exact | exact | yes | static expanded stack; wrapper owns optional MoD router; the inner graph is counted recursively by shape_infer |
-| `Loop` | exact | exact | exact | exact | yes | dedicated Loop node with outputs `out` + `state`; owns `body_layers` independent blocks × `times` passes (optional loop_norm + MoD router); inner graph counted recursively by shape_infer |
+| `Loop` | exact | exact | exact | exact | yes | pure loop controller with outputs `out` + `state`; owns no subgraph/body_layers (regions are detected structurally from the Loop:state feedback edge, external initial edge and body-end -> Loop:x wiring); optional loop_norm; body params/FLOPs are counted once and extra passes are charged at the Loop node |
 | `Chunk` | exact | exact | exact | exact | yes |  |
 | `Unchunk` | exact | exact | exact | exact | yes |  |
 | `Split` | exact | exact | exact | exact | yes |  |
@@ -73,7 +73,7 @@ These were genuine under-counts discovered by the audit; the ledger now matches
 1. `SDPA_Core` had no `count_params`; a hand-written L3 graph using `qk_norm` /
    `value_residual` was silently under-counted by `n_layers * (2*head_dim + 1)`.
 2. `Attention.value_residual` emits one scalar `lam_v` that the ledger never counted (+1 per attention module).
-3. A dedicated Loop node (`type="Loop"` with `dynamic_t` / `body_layers>1` / `loop_norm`) emits one `<id>_loop_norm` RMSNorm per Loop node (`+d_model`, e.g. Huginn's recurrent block); unless `loop_norm=False` is set explicitly, as in the Looped preset (16 layers × 2 passes, no extra norm, unique params = Llama's 208,978,944). A Loop node owns `body_layers` physical blocks (default 1) executed `times` passes; per-component `weight_binding` decides cross-pass sharing. Legacy Repeat `share_weights`/`inner_layers`/`mode="loop"` migrate to the Loop node (or a static Repeat stack).
+3. A Loop node is a pure controller: it owns no subgraph/body_layers and no MoD router. Its optional `loop_norm` emits one `<id>_loop_norm` RMSNorm (`+d_model`, e.g. Huginn's recurrent Loop; the Looped preset sets `loop_norm=False`, so unique params = Llama's 208,978,944). The body region is graph wiring; `shape_infer` counts the body once and charges the remaining passes' FLOPs at the Loop node. Per-component `weight_binding` on body nodes decides cross-pass sharing (`repeat_shared` across passes; `unique` per pass for a single-Repeat body; multi-node bodies are all-shared and refuse mixed sharing). Legacy body-owning Loop nodes and legacy Repeat `share_weights`/`inner_layers`/`mode="loop"` migrate to Repeat(body) + Loop(controller) with feedback wiring (or a static Repeat stack).
 4. `ffn_only` MoD routers were never counted: codegen wraps each `SwiGLU` of the subgraph in `MoDWrapper`, adding one `dim`-wide router per block instance.
 5. `repeat_shared` weight binding was deduplicated across the *whole blueprint*; the emitted ties are per `Repeat` invocation, so two `Repeat` nodes over the same subgraph (PHOTON `enc1` + `enc2`) each instantiate their own shared group.
 6. L3 overrides previously assumed "parameter-equivalent to the native module"; they are now counted node-by-node, so a hand-written MLA-in-L3 graph is exact.

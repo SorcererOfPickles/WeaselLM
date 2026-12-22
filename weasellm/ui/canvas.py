@@ -955,7 +955,7 @@ _PLAIN_DESCS: dict[str, str] = {
     "Linear": "线性特征投影",
     "Add": "合并新旧信息",
     "Repeat": "反复堆叠思考层",
-    "Loop": "循环体与循环状态",
+    "Loop": "循环控制器（state 回注循环体）",
     "Chunk": "长句打包压缩",
     "Unchunk": "压缩结果还原",
 }
@@ -1179,7 +1179,16 @@ def render_node_canvas(
             nx, ny = positions[node.id]
 
             plain = _PLAIN_NAMES.get(node.type, node.type) if not is_en() else node.type
-            if node.type in ("Repeat", "Loop"):
+            if node.type == "Loop":
+                raw_times = node.params.get("times", 2)
+                times = 2 if isinstance(raw_times, str) else max(1, int(raw_times or 2))
+                if is_en():
+                    label = f"{plain} (controller ×{times} passes; state → body)"
+                elif plain_mode:
+                    label = f"{plain} (控制器 ×{times} 遍 · state 回注)"
+                else:
+                    label = f"{plain} (LOOP ×{times} passes · state feedback)"
+            elif node.type == "Repeat":
                 spec = node_loop_spec(node.type, node.params, blueprint)
                 if spec.is_loop:
                     if is_en():
@@ -1228,7 +1237,7 @@ def render_node_canvas(
                 # DearPyGui item click handlers are unreliable on node items, so the
                 # second click is detected by the global canvas click handler instead.
                 if on_jump_subgraph is not None:
-                    if node.type in ("Repeat", "Loop"):
+                    if node.type == "Repeat":
                         sg_target = str(node.params.get("subgraph", ""))
                         if sg_target in blueprint.subgraphs:
                             _LIVE_DIVE_TARGETS[node.id] = sg_target
@@ -1237,7 +1246,9 @@ def render_node_canvas(
 
                 if plain_mode and show_desc:
                     desc = _PLAIN_DESCS.get(node.type, "")
-                    if node.type in ("Repeat", "Loop"):
+                    if node.type == "Loop":
+                        desc = "循环控制器：state 反馈回注循环体，out 为最终结果"
+                    elif node.type == "Repeat":
                         spec = node_loop_spec(node.type, node.params, blueprint)
                         desc = (
                             "循环体在每一遍复用（权重共享按组件设置）"

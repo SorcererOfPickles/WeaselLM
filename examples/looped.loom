@@ -2,7 +2,7 @@
   "schema_version": "0.4.0",
   "meta": {
     "name": "Looped Transformer (16 layers × 2 passes)",
-    "description": "Dedicated Loop node: 16 distinct Transformer layers (unique weights per layer) executed for 2 passes; Attention, FFN and Norm weights are shared across the passes (f o f o ...)."
+    "description": "Repeat(16 distinct Transformer layers) with a Loop controller (times=2). The Loop:state feedback re-injects the body into the Repeat and Loop:out is the final result; Attention/FFN/Norm weights are shared across the two passes."
   },
   "global_config": {
     "vocab_size": 32000,
@@ -20,7 +20,8 @@
       "n_kv_heads": 2,
       "layer_ratio": 0.25,
       "aspect_ratio_tol": 0.35,
-      "baseline_match": "active_body_params"
+      "baseline_match": "active_body_params",
+      "lock": []
     }
   },
   "subgraphs": {
@@ -172,7 +173,9 @@
           "from": "res2:out",
           "to": "out:out"
         }
-      ]
+      ],
+      "port_positions": {},
+      "layout_mode": "horizontal"
     }
   },
   "l3_graphs": {},
@@ -199,17 +202,15 @@
       },
       {
         "id": "layers",
-        "type": "Loop",
+        "type": "Repeat",
         "label": null,
         "params": {
           "subgraph": "llama_block",
-          "body_layers": "$n_layers",
-          "times": 2,
-          "loop_norm": false,
+          "times": "$n_layers",
           "scalable": true
         },
         "position": [
-          240.0,
+          120.0,
           220.0
         ]
       },
@@ -256,6 +257,19 @@
           560.0,
           460.0
         ]
+      },
+      {
+        "id": "loop",
+        "type": "Loop",
+        "label": null,
+        "params": {
+          "times": 2,
+          "loop_norm": false
+        },
+        "position": [
+          360.0,
+          220.0
+        ]
       }
     ],
     "edges": [
@@ -268,11 +282,6 @@
         "id": "e2",
         "from": "embed:out",
         "to": "layers:x"
-      },
-      {
-        "id": "e3",
-        "from": "layers:out",
-        "to": "final_norm:x"
       },
       {
         "id": "e4",
@@ -288,7 +297,24 @@
         "id": "e5",
         "from": "lm_head:out",
         "to": "out:logits"
+      },
+      {
+        "id": "loop_in_edge",
+        "from": "layers:out",
+        "to": "loop:x"
+      },
+      {
+        "id": "loop_out_edge",
+        "from": "loop:out",
+        "to": "final_norm:x"
+      },
+      {
+        "id": "loop_state_feedback",
+        "from": "loop:state",
+        "to": "layers:x"
       }
-    ]
+    ],
+    "port_positions": {},
+    "layout_mode": "horizontal"
   }
 }

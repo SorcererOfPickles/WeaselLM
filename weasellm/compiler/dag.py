@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from weasellm.compiler.loop_semantics import node_loop_spec
+from weasellm.compiler.loop_regions import LoopAnalysis, LoopRegion, analyze_loops
+from weasellm.compiler.loop_semantics import node_loop_spec, repeat_spec
 from weasellm.registry.nodes import resolve_node_ports
 from weasellm.schema import ArchBlueprint, EdgeDef, LintDiagnostic, NodeDef
 
@@ -17,14 +18,14 @@ class CompiledDAG:
     Two depths, both explicit:
 
     * ``total_residual_layers`` -- **physical** depth: the number of distinct residual
-      stages the graph owns.  A Loop node (``mode="loop"``) owns ``body_layers``
-      distinct blocks (default 1, executed N passes).
+      stages the graph owns.  A Loop controller repeats the body region but owns no
+      extra stages; the body nodes count once.
     * ``execution_residual_layers`` -- **execution** depth: the number of residual
-      stages actually executed per forward.  The same Loop is ``times * body_layers``.
+      stages actually executed per forward.  A Loop region's body counts ``times``
+      times.
 
-    They differ exactly when a ``Repeat`` executes its subgraph more than it owns it
-    (``times``/``body_layers``).  Parameter counts follow the physical depth, FLOPs and
-    the residual-init scale follow the execution depth.
+    A static Repeat stack owns ``times`` distinct layers; legacy loop-mode Repeat
+    semantics (``share_weights``) remain readable through :func:`repeat_spec`.
     """
 
     root_order: list[str]
@@ -32,6 +33,9 @@ class CompiledDAG:
     total_residual_layers: int
     execution_residual_layers: int
     diagnostics: list[LintDiagnostic]
+    loop_regions: dict[str, LoopRegion] = field(default_factory=dict)
+    loop_feedback_edge_ids: frozenset[str] = frozenset()
+    loop_entry_targets: frozenset[str] = frozenset()
 
 
 def _kahn_sort(
@@ -104,7 +108,7 @@ def _check_subgraph_cycles(blueprint: ArchBlueprint, diagnostics: list[LintDiagn
             return
         state[sg_id] = 1
         for node in blueprint.subgraphs[sg_id].nodes:
-            if node.type in ("Repeat", "Loop"):
+            if node.type == "Repeat":
                 target_sg = str(node.params.get("subgraph", ""))
                 if target_sg:
                     dfs(target_sg)
@@ -140,22 +144,45 @@ def _count_residual_layers(
     nodes: list[NodeDef],
     blueprint: ArchBlueprint,
     visited: set[str] | None = None,
+    regions: dict[str, LoopRegion] | None = None,
+    apply_regions: bool = False,
 ) -> int:
     if visited is None:
         visited = set()
+    if regions is None:
+        regions = {}
     total = 0
+    root_map = {n.id: n for n in blueprint.graph.nodes}
+    body_owner: dict[str, str] = {}
+    if apply_regions:
+        for lid, region in regions.items():
+            for nid in region.body_ids:
+                body_owner[nid] = lid
     for node in nodes:
-        if node.type in ("Repeat", "Loop"):
+        if apply_regions and node.id in body_owner:
+            continue
+        if node.type == "Loop":
+            region = regions.get(node.id) if apply_regions else None
+            if region is not None:
+                body_nodes = [root_map[nid] for nid in region.body_order if nid in root_map]
+                total += max(
+                    1,
+                    _count_residual_layers(
+                        body_nodes, blueprint, visited, regions, apply_regions=False
+                    ),
+                )
+            continue
+        if node.type == "Repeat":
             sg_id = str(node.params.get("subgraph", ""))
-            spec = node_loop_spec(node.type, node.params, blueprint)
-            # Physical unique depth: loop body blocks (body_layers) for a Loop node;
-            # the expanded layer count (times) for a static stack.
+            spec = repeat_spec(node.params, blueprint)
             phys_count = max(1, spec.physical_count)
             if sg_id in blueprint.subgraphs and sg_id not in visited:
                 inner = _count_residual_layers(
                     blueprint.subgraphs[sg_id].nodes,
                     blueprint,
                     visited | {sg_id},
+                    regions,
+                    apply_regions=False,
                 )
                 total += phys_count * max(1, inner)
             else:
@@ -167,31 +194,48 @@ def _count_execution_layers(
     nodes: list[NodeDef],
     blueprint: ArchBlueprint,
     visited: set[str] | None = None,
+    regions: dict[str, LoopRegion] | None = None,
+    apply_regions: bool = False,
 ) -> int:
-    """Residual stages executed per forward, with every Repeat fully expanded.
-
-    A Loop node executes its body of ``body_layers`` distinct blocks ``times`` times,
-    so the execution count is ``times * body_layers``; a stack executes ``times``
-    layers.  Nested repeats multiply the same way.
-    """
+    """Residual stages executed per forward, with Loop regions and Repeats expanded."""
     if visited is None:
         visited = set()
+    if regions is None:
+        regions = {}
     total = 0
+    root_map = {n.id: n for n in blueprint.graph.nodes}
+    body_owner: dict[str, str] = {}
+    if apply_regions:
+        for lid, region in regions.items():
+            for nid in region.body_ids:
+                body_owner[nid] = lid
     for node in nodes:
-        if node.type not in ("Repeat", "Loop"):
+        if apply_regions and node.id in body_owner:
             continue
-        sg_id = str(node.params.get("subgraph", ""))
-        spec = node_loop_spec(node.type, node.params, blueprint)
-        exec_count = max(1, spec.execution_count)
-        if sg_id in blueprint.subgraphs and sg_id not in visited:
-            inner = _count_execution_layers(
-                blueprint.subgraphs[sg_id].nodes,
-                blueprint,
-                visited | {sg_id},
-            )
-            total += exec_count * max(1, inner)
-        else:
-            total += exec_count
+        if node.type == "Loop":
+            region = regions.get(node.id) if apply_regions else None
+            if region is not None:
+                body_nodes = [root_map[nid] for nid in region.body_order if nid in root_map]
+                inner = _count_execution_layers(
+                    body_nodes, blueprint, visited, regions, apply_regions=False
+                )
+                total += max(1, region.times) * max(1, inner)
+            continue
+        if node.type == "Repeat":
+            sg_id = str(node.params.get("subgraph", ""))
+            spec = repeat_spec(node.params, blueprint)
+            exec_count = max(1, spec.execution_count)
+            if sg_id in blueprint.subgraphs and sg_id not in visited:
+                inner = _count_execution_layers(
+                    blueprint.subgraphs[sg_id].nodes,
+                    blueprint,
+                    visited | {sg_id},
+                    regions,
+                    apply_regions=False,
+                )
+                total += exec_count * max(1, inner)
+            else:
+                total += exec_count
     return total
 
 
@@ -339,6 +383,8 @@ def _check_port_connections(blueprint: ArchBlueprint, diagnostics: list[LintDiag
 def analyze_dag(blueprint: ArchBlueprint) -> CompiledDAG:
     """Validate acyclicity (including Repeat subgraph calls) and compute topological order."""
     diagnostics: list[LintDiagnostic] = []
+    loop_analysis: LoopAnalysis = analyze_loops(blueprint)
+    diagnostics.extend(loop_analysis.diagnostics)
     _check_subgraph_cycles(blueprint, diagnostics)
     _check_port_connections(blueprint, diagnostics)
 
@@ -346,9 +392,26 @@ def analyze_dag(blueprint: ArchBlueprint) -> CompiledDAG:
     for sg_id, sg in blueprint.subgraphs.items():
         subgraph_orders[sg_id] = _kahn_sort(sg.nodes, sg.edges, diagnostics, subgraph_id=sg_id)
 
-    root_order = _kahn_sort(blueprint.graph.nodes, blueprint.graph.edges, diagnostics, subgraph_id=None)
-    total_layers = max(1, _count_residual_layers(blueprint.graph.nodes, blueprint))
-    execution_layers = max(1, _count_execution_layers(blueprint.graph.nodes, blueprint))
+    # The Loop:state feedback edges are the only allowed cycle; topological order and
+    # shape/codegen flow ignore them (the initial edge supplies the body input on pass 0).
+    root_edges = [
+        e
+        for e in blueprint.graph.edges
+        if e.id not in loop_analysis.feedback_edge_ids
+    ]
+    root_order = _kahn_sort(blueprint.graph.nodes, root_edges, diagnostics, subgraph_id=None)
+    total_layers = max(
+        1,
+        _count_residual_layers(
+            blueprint.graph.nodes, blueprint, regions=loop_analysis.regions, apply_regions=True
+        ),
+    )
+    execution_layers = max(
+        1,
+        _count_execution_layers(
+            blueprint.graph.nodes, blueprint, regions=loop_analysis.regions, apply_regions=True
+        ),
+    )
 
     return CompiledDAG(
         root_order=root_order,
@@ -356,4 +419,7 @@ def analyze_dag(blueprint: ArchBlueprint) -> CompiledDAG:
         total_residual_layers=total_layers,
         execution_residual_layers=execution_layers,
         diagnostics=diagnostics,
+        loop_regions=loop_analysis.regions,
+        loop_feedback_edge_ids=loop_analysis.feedback_edge_ids,
+        loop_entry_targets=loop_analysis.entry_targets,
     )

@@ -16,9 +16,11 @@ left the init sqrt(times) too large as the loop unrolled).
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -43,12 +45,13 @@ def _tied_loop(times: int, *, scalable: bool = False):
     gc = bp.global_config
     gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 256, 64, 4, 2
     for node in bp.graph.nodes:
-        if node.type == "Loop":
-            node.params["times"] = times
-            node.params["scalable"] = scalable
-            # Explicitly construct the single-block Loop (1 physical block, N passes)
+        if node.type == "Repeat":
+            # Explicitly construct the single-block body (1 physical block, N passes)
             # instead of relying on the Looped preset (16 distinct blocks x 2 passes).
-            node.params["body_layers"] = 1
+            node.params["times"] = 1
+            node.params["scalable"] = scalable
+        elif node.type == "Loop":
+            node.params["times"] = times
     return resolve_blueprint(bp).blueprint
 
 
@@ -94,10 +97,11 @@ def test_exported_config_states_all_four_depth_quantities(tmp_path: Path) -> Non
     gc = bp.global_config
     gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 256, 64, 4, 2
     for node in bp.graph.nodes:
-        if node.type == "Loop":
-            node.params["times"] = 4
+        if node.type == "Repeat":
+            node.params["times"] = 1
             node.params["scalable"] = False
-            node.params["body_layers"] = 1
+        elif node.type == "Loop":
+            node.params["times"] = 4
     export_blueprint(bp, tmp_path)
     cfg = json.loads((tmp_path / "full_model" / "config.json").read_text(encoding="utf-8"))
     depth = cfg["depth"]
@@ -111,15 +115,54 @@ def test_exported_config_states_all_four_depth_quantities(tmp_path: Path) -> Non
     assert spec["depth"]["execution_residual_layers"] == 4
 
 
+def test_bench_script_depth_uses_loop_region_not_body_layers(tmp_path: Path) -> None:
+    """The Wind-Tunnel bench depth must follow the new Loop-controller structure."""
+    bp = build_looped_preset()
+    gc = bp.global_config
+    gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 64, 32, 4, 2
+    gc.n_layers = 2
+    for node in bp.graph.nodes:
+        if node.type == "Repeat":
+            node.params["times"] = 1
+            node.params["scalable"] = False
+        elif node.type == "Loop":
+            node.params["times"] = 4
+    export_blueprint(bp, tmp_path)
+    architecture = json.loads((tmp_path / "architecture.json").read_text(encoding="utf-8"))
+    bench_dir = tmp_path / "wind_tunnel"
+    sys.path.insert(0, str(bench_dir))
+    before_model_proxy = sys.modules.get("model_proxy")
+    try:
+        spec = importlib.util.spec_from_file_location("bench_depth_probe", bench_dir / "bench.py")
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.remove(str(bench_dir))
+        # Do not leak this temp bundle's model_proxy into other tests' bench imports.
+        if before_model_proxy is None:
+            sys.modules.pop("model_proxy", None)
+        else:
+            sys.modules["model_proxy"] = before_model_proxy
+    # 1 physical block owned by the Repeat, executed 4 times by the Loop controller.
+    assert mod._execution_depth(architecture, False, physical=True) == 1
+    assert mod._execution_depth(architecture, False) == 4
+    assert "loop" in mod._loop_regions(
+        architecture,
+        {"n_layers": 2, "d_model": 32, "n_heads": 4, "n_kv_heads": 2, "vocab_size": 64},
+    )
+
+
 def test_num_loops_is_validated_in_the_generated_model(tmp_path: Path) -> None:
     bp = build_looped_preset()
     gc = bp.global_config
     gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 256, 64, 4, 2
     for node in bp.graph.nodes:
-        if node.type == "Loop":
-            node.params["times"] = 2
+        if node.type == "Repeat":
+            node.params["times"] = 1
             node.params["scalable"] = False
-            node.params["body_layers"] = 1
+        elif node.type == "Loop":
+            node.params["times"] = 2
     export_blueprint(bp, tmp_path)
     source = (tmp_path / "full_model" / "model.py").read_text(encoding="utf-8")
     assert "num_loops = _validate_num_loops(num_loops)" in source
@@ -171,8 +214,8 @@ def test_residual_init_scales_with_execution_depth(tmp_path: Path) -> None:
     model_one = ns_one["WeaselLMModel"]()
     torch.manual_seed(0)
     model_eight = ns_eight["WeaselLMModel"]()
-    ro_one = model_one.layers.attn.o_proj.weight
-    ro_eight = model_eight.layers.attn.o_proj.weight
+    ro_one = model_one.layers[0].attn.o_proj.weight
+    ro_eight = model_eight.layers[0].attn.o_proj.weight
     expected_one = 0.02 / math.sqrt(2 * 1)
     expected_eight = 0.02 / math.sqrt(2 * 8)
     assert ro_one.std().item() == pytest.approx(expected_one, rel=0.05)

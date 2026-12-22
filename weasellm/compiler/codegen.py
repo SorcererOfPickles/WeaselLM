@@ -8,6 +8,11 @@ import re
 from dataclasses import dataclass
 
 from weasellm.compiler.dag import CompiledDAG, _kahn_sort
+from weasellm.compiler.loop_regions import (
+    LoopRegion,
+    edge_source_expr,
+    loop_controller_times,
+)
 from weasellm.compiler.loop_semantics import node_loop_spec, repeat_spec
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.hardware import resolve_profile
@@ -1399,6 +1404,7 @@ def _emit_module_init(
     blueprint: ArchBlueprint,
     allow_l3: bool = True,
     subgraph_id: str | None = None,
+    loop_regions: dict[str, LoopRegion] | None = None,
 ) -> str:
     p = node.params
     nid = _safe_ident(node.id)
@@ -1500,10 +1506,18 @@ def _emit_module_init(
             f"in_dim={int(p.get('in_dim', d_model))}, out_dim={int(p.get('out_dim', d_model))}, "
             f"intra_chunk_ar={bool(p.get('intra_chunk_ar', False))})"
         )
-    if node.type in ("Repeat", "Loop"):
+    if node.type == "Loop":
+        dim = int(blueprint.global_config.d_model)
+        if bool(p.get("loop_norm", False)):
+            return (
+                f"self.{nid} = nn.Identity()\n"
+                f"        self.{nid}_loop_norm = RMSNorm({dim})"
+            )
+        return f"self.{nid} = nn.Identity()"
+    if node.type == "Repeat":
         sg_name = str(p.get("subgraph", ""))
         cls_name = f"Subgraph_{_camel_case(sg_name)}"
-        spec = node_loop_spec(node.type, p, blueprint)
+        spec = node_loop_spec("Repeat", p, blueprint)
         times = spec.times
         inner_layers = spec.body_layers
         mod_cap = float(p.get("mod_capacity", 1.0))
@@ -1537,7 +1551,14 @@ def _emit_module_init(
             # configured pass.  Modules are ordered pass-major: index = pass*K + body.
             copies = inner_layers * times
             return f"self.{nid} = nn.ModuleList([{_wrap(cls_name + '()')} for _ in range({copies})]){ln_line}"
-        return f"self.{nid} = nn.ModuleList([{_wrap(cls_name + '()')} for _ in range({times})])"
+        hybrid_region = None
+        if loop_regions:
+            for _lid, _region in loop_regions.items():
+                if _region.hybrid and _region.body_repeat_id == node.id:
+                    hybrid_region = _region
+                    break
+        copies = times * (hybrid_region.times if hybrid_region is not None else 1)
+        return f"self.{nid} = nn.ModuleList([{_wrap(cls_name + '()')} for _ in range({copies})])"
     if node.type == "SDPA_Core":
         n_heads = int(p.get("n_heads", 1))
         n_kv_heads = int(p.get("n_kv_heads", n_heads))
@@ -1782,8 +1803,18 @@ def _emit_forward_lines(
     subgraph_id: str | None = None,
     allow_l3: bool = True,
     v_anchor_expr: str | None = None,
+    loop_regions: dict[str, LoopRegion] | None = None,
+    input_exprs: dict[str, str] | None = None,
 ) -> list[str]:
     node_map = {n.id: n for n in nodes}
+    if loop_regions:
+        feedback_ids = {r.feedback_edge_id for r in loop_regions.values()}
+        edges = [e for e in edges if e.id not in feedback_ids]
+        region_body_ids = {
+            nid for r in loop_regions.values() for nid in r.body_ids
+        }
+    else:
+        region_body_ids = set()
     # Structural Chunk -> Unchunk binding: every Unchunk slices back to the length
     # captured by the Chunk it actually unwinds (LIFO under nesting, isolated across
     # parallel branches).  Built from the DAG, never from node names or source_chunk.
@@ -1797,9 +1828,13 @@ def _emit_forward_lines(
             src_expr_by_target[e.target] = _safe_ident(s_port)
         else:
             src_expr_by_target[e.target] = f"v_{_safe_ident(s_node)}_{_safe_ident(s_port)}"
+    if input_exprs:
+        src_expr_by_target.update(input_exprs)
 
     lines: list[str] = ["_aux_list: list = []"]
     for nid in order:
+        if loop_regions and nid in region_body_ids:
+            continue
         node = node_map[nid]
         snid = _safe_ident(nid)
         if node.type == "TokenEmbedding":
@@ -1890,12 +1925,167 @@ def _emit_forward_lines(
             a_arg = src_expr_by_target[f"{nid}:a"]
             b_arg = src_expr_by_target[f"{nid}:b"]
             lines.append(f"v_{snid}_out = self.{snid}({a_arg}, {b_arg})")
-        elif node.type in ("Repeat", "Loop"):
+        elif node.type == "Loop":
+            region = (loop_regions or {}).get(nid)
+            if region is None:
+                raise ValueError(
+                    f"Loop '{nid}' has no detected loop region: wire Loop:state back "
+                    "to the body entry input, feed Loop:x from the body end, and give "
+                    "the body entry an external initial edge."
+                )
+            lines.append(f"v_{snid}_state = {edge_source_expr(region.initial_source)}")
+            times = loop_controller_times(node.params, blueprint)
+            bptt_steps = int(node.params.get("bptt_steps", 0) or 0)
+            dynamic_t = bool(node.params.get("dynamic_t", False))
+            t_mean = float(node.params.get("t_mean", float(times)))
+            t_min = int(node.params.get("t_min", 1))
+            t_max = int(node.params.get("t_max", max(times, 8)))
+            if dynamic_t:
+                lines.append("if num_loops is not None:")
+                lines.append(f"    _n_loops_{snid} = int(num_loops)")
+                lines.append("elif self.training:")
+                lines.append(f"    _L, _k, _p = math.exp(-{t_mean}), 0, 1.0")
+                lines.append("    while _p > _L:")
+                lines.append("        _k += 1")
+                lines.append("        _p *= random.random()")
+                lines.append(f"    _n_loops_{snid} = max({t_min}, min({t_max}, _k - 1))")
+                lines.append("else:")
+                lines.append(f"    _n_loops_{snid} = {times}")
+            else:
+                lines.append(
+                    f"_n_loops_{snid} = int(num_loops) if num_loops is not None else {times}"
+                )
+            if region.hybrid:
+                lines.append(f"if _n_loops_{snid} > {times}:")
+                lines.append(
+                    f'    raise ValueError(f"num_loops={{_n_loops_{snid}}} exceeds the configured {times} passes: '
+                    'components not shared across passes have one parameter copy per configured pass")'
+                )
+
+            # Region body code: external inputs are already-evaluated variables; the
+            # loop-carried value enters the body entry through v_<loop>_state.
+            body_edges = [
+                e
+                for e in edges
+                if e.source.split(":", 1)[0] in region.body_ids
+                and e.target.split(":", 1)[0] in region.body_ids
+            ]
+            overrides: dict[str, str] = {}
+            for e in edges:
+                dst_node, _, _ = e.target.partition(":")
+                if dst_node not in region.body_ids:
+                    continue
+                src_node, _, src_port = e.source.partition(":")
+                if src_node in region.body_ids:
+                    continue
+                if e.id == region.initial_edge_id:
+                    continue
+                overrides[e.target] = (
+                    _safe_ident(src_port)
+                    if src_node == "in"
+                    else f"v_{_safe_ident(src_node)}_{_safe_ident(src_port)}"
+                )
+            overrides[f"{region.start_id}:{region.start_port}"] = f"v_{snid}_state"
+
+            if region.hybrid:
+                rep_id = region.body_repeat_id or region.start_id
+                rep_node = node_map[rep_id]
+                rep_snid = _safe_ident(rep_id)
+                sg_name = str(rep_node.params.get("subgraph", ""))
+                sg = blueprint.subgraphs.get(sg_name) if blueprint else None
+                rep_spec = repeat_spec(rep_node.params, blueprint)
+                k_layers = max(1, rep_spec.times)
+                in_ports = _repeat_inputs(rep_node, blueprint)
+                rep_args = ", ".join(
+                    overrides.get(
+                        f"{rep_id}:{p}", f"v_{rep_snid}_{_safe_ident(p)}"
+                    )
+                    for p in in_ports
+                )
+                out_var = f"v_{rep_snid}_{_safe_ident(region.end_port)}"
+                has_aux = _subgraph_has_aux(sg)
+                if _subgraph_has_value_residual(sg, blueprint, sg_name):
+                    raise ValueError(
+                        f"Loop '{nid}': per-pass-independent weight sharing for a "
+                        "single-Repeat body with value_residual=True is not supported; "
+                        "set every body component to repeat_shared."
+                    )
+                body_lines = [
+                    f"for _k in range({k_layers}):",
+                    f"    _blk = self.{rep_snid}[_t * {k_layers} + _k]",
+                ]
+                if has_aux:
+                    body_lines += [
+                        f"    {out_var}, _aux_i = _blk({rep_args})",
+                        "    if _aux_i is not None: _aux_list.append(_aux_i)",
+                    ]
+                else:
+                    body_lines += [f"    {out_var} = _blk({rep_args})"]
+            else:
+                region_nodes = [node_map[i] for i in region.body_order if i in node_map]
+                # Present external/loop-carried inputs as synthetic graph inputs so the
+                # recursive forward emitter's Chunk/Unchunk structural binding sees a
+                # complete local graph; the actual expressions are injected via
+                # input_exprs below.
+                synthetic_edges = [
+                    EdgeDef(
+                        id=f"__loop_{snid}_in_{idx}",
+                        source=f"in:__loop_in_{idx}",
+                        target=target,
+                    )
+                    for idx, target in enumerate(overrides)
+                ]
+                region_lines = _emit_forward_lines(
+                    region_nodes,
+                    [*body_edges, *synthetic_edges],
+                    list(region.body_order),
+                    [],
+                    [],
+                    blueprint,
+                    subgraph_id=None,
+                    allow_l3=True,
+                    loop_regions=None,
+                    input_exprs=overrides,
+                )
+                if region_lines and region_lines[0].startswith("_aux_list"):
+                    region_lines = region_lines[1:]
+                if region_lines and region_lines[-1].startswith("return "):
+                    region_lines = region_lines[:-1]
+                body_lines = region_lines
+            end_expr = f"v_{_safe_ident(region.end_id)}_{_safe_ident(region.end_port)}"
+            if bool(node.params.get("loop_norm", False)):
+                state_line = f"v_{snid}_state = self.{snid}_loop_norm({end_expr})"
+            else:
+                state_line = f"v_{snid}_state = {end_expr}"
+            pass_lines = [*body_lines, state_line]
+            if bptt_steps > 0:
+                lines.append(
+                    f"_no_grad_loops_{snid} = max(0, _n_loops_{snid} - {bptt_steps})"
+                )
+                lines.append("_t = 0")
+                lines.append(f"if _no_grad_loops_{snid} > 0:")
+                lines.append("    with torch.no_grad():")
+                lines.append(f"        for _ in range(_no_grad_loops_{snid}):")
+                for sl in pass_lines:
+                    lines.append(f"            {sl}")
+                lines.append("            _t += 1")
+                lines.append(
+                    f"for _ in range(_n_loops_{snid} - _no_grad_loops_{snid}):"
+                )
+                for sl in pass_lines:
+                    lines.append(f"    {sl}")
+                lines.append("    _t += 1")
+            else:
+                lines.append(f"for _t in range(_n_loops_{snid}):")
+                for sl in pass_lines:
+                    lines.append(f"    {sl}")
+            lines.append(f"v_{snid}_out = v_{snid}_state")
+        elif node.type == "Repeat":
             in_ports = _repeat_inputs(node, blueprint)
             first = in_ports[0] if in_ports else "x"
             extra_args = [src_expr_by_target.get(f"{nid}:{p}", "x") for p in in_ports[1:]]
             call_args = ", ".join([f"v_{snid}_out", *extra_args])
-            spec_r = node_loop_spec(node.type, node.params, blueprint)
+            spec_r = repeat_spec(node.params, blueprint)
             times = spec_r.times
             inner_layers = spec_r.body_layers
             is_loop = spec_r.is_loop
@@ -2245,6 +2435,7 @@ def _emit_weight_binding_lines(
     blueprint: ArchBlueprint,
     root_order: list[str],
     binding_plan: WeightBindingPlan,
+    loop_regions: dict[str, LoopRegion] | None = None,
 ) -> list[str]:
     lines: list[str] = []
     root_nodes = {n.id: n for n in blueprint.graph.nodes}
@@ -2265,15 +2456,58 @@ def _emit_weight_binding_lines(
     # 2. Repeat blocks with repeat_shared / group_shared / explicit nodes
     for nid in root_order:
         node = root_nodes[nid]
-        if node.type not in ("Repeat", "Loop"):
+        if node.type != "Repeat":
             continue
         sg_name = str(node.params.get("subgraph", ""))
         if sg_name not in blueprint.subgraphs:
             continue
         sg = blueprint.subgraphs[sg_name]
-        spec = node_loop_spec(node.type, node.params, blueprint)
+        spec = repeat_spec(node.params, blueprint)
         times = spec.times
         inner_layers = spec.body_layers
+        region = None
+        if loop_regions:
+            for _region in loop_regions.values():
+                if node.id in _region.body_ids:
+                    region = _region
+                    break
+        if region is not None:
+            if region.hybrid and region.body_repeat_id == node.id:
+                # Pass-major copies of the Repeat stack (index = pass*K + layer).
+                # Components marked repeat_shared are tied across pass copies per
+                # layer index; unique components keep their own per-pass copy.
+                rnid = _safe_ident(nid)
+                for sn in sg.nodes:
+                    bt = binding_plan.get(sg_name, sn.id)
+                    if (
+                        bt is None
+                        or bt.mode != "repeat_shared"
+                        or _is_l3_overridden(blueprint, sg_name, sn.id)
+                    ):
+                        continue
+                    snid = _safe_ident(sn.id)
+                    for layer_index in range(times):
+                        src_blk = (
+                            f"getattr(self.{rnid}[{layer_index}], 'inner', "
+                            f"self.{rnid}[{layer_index}])"
+                        )
+                        src = (
+                            f"getattr({src_blk}.{snid}, 'inner', {src_blk}.{snid})"
+                        )
+                        for pass_index in range(1, region.times):
+                            idx = pass_index * times + layer_index
+                            dst_blk = (
+                                f"getattr(self.{rnid}[{idx}], 'inner', "
+                                f"self.{rnid}[{idx}])"
+                            )
+                            dst = (
+                                f"getattr({dst_blk}.{snid}, 'inner', {dst_blk}.{snid})"
+                            )
+                            lines.extend(_emit_param_tie_stmts(dst, src, sn.type))
+            # For an all-shared Loop region the same body modules are reused across
+            # passes; repeat_shared means "across loop passes", so the Repeat stack
+            # must not tie its layers together.
+            continue
         if spec.is_loop:
             if spec.all_shared_across_passes:
                 # All components are reused across passes by reusing the same body
@@ -2498,6 +2732,12 @@ def _role_marker_lines(
             continue
         role = roles.get(nid, BODY_ROLE)
         lines.append(f"        self.{_safe_ident(nid)}._weasel_role = {role!r}")
+        # A Loop controller owns an optional RMSNorm outside the role-tagged
+        # Identity; tag it too so parameter-by-role counts include it.
+        if f"self.{_safe_ident(nid)}_loop_norm" in emitted:
+            lines.append(
+                f"        self.{_safe_ident(nid)}_loop_norm._weasel_role = {role!r}"
+            )
     return lines
 
 
@@ -2893,7 +3133,12 @@ def generate_pytorch(
     root_nodes = {n.id: n for n in blueprint.graph.nodes}
     root_order = dag.root_order or [n.id for n in blueprint.graph.nodes]
     root_init_by_id = {
-        nid: _emit_module_init(root_nodes[nid], blueprint, subgraph_id=None)
+        nid: _emit_module_init(
+            root_nodes[nid],
+            blueprint,
+            subgraph_id=None,
+            loop_regions=dag.loop_regions,
+        )
         for nid in root_order
     }
     init_lines = [f"        {root_init_by_id[nid]}" for nid in root_order]
@@ -2916,7 +3161,11 @@ def generate_pytorch(
             tie_to = str(node.params.get("tie_to", ""))
             if tie_to:
                 tie_lines.append(f"        self.{_safe_ident(nid)}.weight = self.{_safe_ident(tie_to)}.weight")
-    tie_lines.extend(_emit_weight_binding_lines(blueprint, root_order, binding_plan))
+    tie_lines.extend(
+        _emit_weight_binding_lines(
+            blueprint, root_order, binding_plan, loop_regions=dag.loop_regions
+        )
+    )
 
     fwd_lines = _emit_forward_lines(
         blueprint.graph.nodes,
@@ -2925,6 +3174,7 @@ def generate_pytorch(
         blueprint.graph.inputs,
         blueprint.graph.outputs,
         blueprint,
+        loop_regions=dag.loop_regions,
     )
     # Replace the graph's return statement with logits + optional loss
     ret_idx = max(i for i, ln in enumerate(fwd_lines) if ln.startswith("return "))
@@ -3187,11 +3437,12 @@ def generate_pytorch(
         "flops_per_token": int(ledger.flops_per_token) if ledger is not None else None,
         "num_loops_max": MAX_NUM_LOOPS,
         "note": (
-            "physical depth counts distinct blocks (body_layers for a Loop, default 1; "
-            "a static stack expands times); execution depth counts block executions "
-            "(Loop: times x body_layers; stack: times); unique "
-            "params count every tensor once; flops_per_token scales with execution depth. "
-            "null means the caller did not pass the static ledger. "
+            "physical depth counts distinct residual stages (a Loop controller owns none; "
+            "its body region counts once; a static stack expands times); execution depth "
+            "counts stage executions (Loop region: body stages x times; stack: times); "
+            "unique params count every tensor once (shared-across-passes components once "
+            "per body layer, per-pass unique components per pass); flops_per_token scales "
+            "with execution depth. null means the caller did not pass the static ledger. "
             "The top-level n_layers field is the DESIGN-TIME $n_layers variable and may "
             "legitimately differ from physical depth; semantics.n_layers is the physical "
             "depth the model exposes and design_n_layers is the design-time value."

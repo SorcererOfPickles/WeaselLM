@@ -134,16 +134,11 @@ def node_loop_spec(
 ) -> RepeatSpec:
     """Effective semantics for a ``Loop`` node or a (legacy) ``Repeat`` node."""
     if node_type == "Loop":
+        # The Loop node is a pure controller: the looped region is graph wiring, not
+        # a subgraph owned by this node.  UI/ledger callers use this for the pass
+        # count; physical depth comes from the DAG's loop-region analysis.
         times = max(1, _to_int(params.get("times", 1), 1, blueprint))
-        body_layers = max(1, _to_int(params.get("body_layers", 1), 1, blueprint))
-        return _loop_spec(
-            params,
-            blueprint,
-            times=times,
-            body_layers=body_layers,
-            legacy_all_shared=False,
-            sg_name=str(params.get("subgraph", "")),
-        )
+        return RepeatSpec(mode="loop", times=times, body_layers=1)
     return repeat_spec(params, blueprint)
 
 

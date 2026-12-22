@@ -894,7 +894,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             return
         if l_idx == -11:  # toggle MoD capacity on the repeat node
             for n in state.blueprint.graph.nodes:
-                if n.type in ("Repeat", "Loop"):
+                if n.type == "Repeat":
                     n.params["mod_capacity"] = 1.0 if float(n.params.get("mod_capacity", 1.0)) < 1.0 else 0.5
             state.recompute()
             zoom_state["refresh_all"] = True

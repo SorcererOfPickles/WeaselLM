@@ -57,7 +57,7 @@ from weasellm.registry.capabilities import (
     parameter_names,
     resolve_display_label,
 )
-from weasellm.schema import SCHEMA_VERSION, ArchBlueprint, LintDiagnostic
+from weasellm.schema import SCHEMA_VERSION, ArchBlueprint, EdgeDef, LintDiagnostic, NodeDef
 
 
 def _iter_graphs(blueprint: ArchBlueprint):
@@ -158,120 +158,313 @@ def canonicalize_legacy_blueprint(blueprint: ArchBlueprint) -> tuple[ArchBluepri
     return canonical, diagnostics
 
 
+def _unique_name(existing: set[str], base: str) -> str:
+    name = base
+    idx = 1
+    while name in existing:
+        idx += 1
+        name = f"{base}_{idx}"
+    existing.add(name)
+    return name
+
+
+_BODY_MOVE_KEYS = (
+    "mod_capacity",
+    "mod_scope",
+    "routing_mode",
+    "param_scope",
+    "scalable",
+    "weight_binding",
+)
+_LOOP_MOVE_KEYS = (
+    "loop_norm",
+    "dynamic_t",
+    "bptt_steps",
+    "t_mean",
+    "t_min",
+    "t_max",
+)
+
+
+def _clone_subgraph_for_body(blueprint: ArchBlueprint, sg_name: str) -> str:
+    base = f"{sg_name}_loop"
+    new_name = base
+    idx = 1
+    while new_name in blueprint.subgraphs:
+        idx += 1
+        new_name = f"{base}_{idx}"
+    blueprint.subgraphs[new_name] = blueprint.subgraphs[sg_name].model_copy(deep=True)
+    return new_name
+
+
+def _split_loop_into_repeat_and_loop(
+    blueprint: ArchBlueprint,
+    graph,
+    node: NodeDef,
+    scope: str | None,
+    diagnostics: list[LintDiagnostic],
+    *,
+    from_loop_node: bool,
+    legacy_share_weights: bool,
+) -> None:
+    """Rewrite one body-owning Loop / legacy loop-mode Repeat.
+
+    The old node id becomes the pure **Loop** controller (so downstream edges from
+    its ``out`` stay valid); a new **Repeat** node (``<id>_body``) owns the old
+    subgraph and is wired as the loop body:
+
+        <predecessor> -> Repeat_body:x        (initial, pass 0)
+        Repeat_body:out -> Loop:x
+        Loop:state -> Repeat_body:x           (feedback)
+        Loop:out -> <old downstream>
+    """
+    params = node.params
+    sg_name = str(params.get("subgraph", ""))
+    if sg_name not in blueprint.subgraphs:
+        # Nothing meaningful to split; leave the node for normal validation.
+        return
+    sg = blueprint.subgraphs[sg_name]
+    old_id = node.id
+    old_times = params.get("times", 1)
+    if from_loop_node:
+        body_times = params.get("body_layers", 1)
+        default_loop_norm = int(body_times) > 1 if isinstance(body_times, (int, float)) and not isinstance(body_times, bool) else False
+        default_loop_norm = default_loop_norm or bool(params.get("dynamic_t", False))
+    else:
+        body_times = params.get("body_layers", params.get("inner_layers", 1))
+        default_loop_norm = int(body_times) > 1 if isinstance(body_times, (int, float)) and not isinstance(body_times, bool) else False
+        default_loop_norm = default_loop_norm or bool(params.get("dynamic_t", False))
+
+    # If another Repeat still uses the same body subgraph, clone it for the loop
+    # body so changing its loop-pass sharing bindings cannot change that stack.
+    body_sg_name = sg_name
+    others = [
+        n
+        for n in graph.nodes
+        if n is not node
+        and n.type == "Repeat"
+        and str(n.params.get("subgraph", "")) == sg_name
+    ]
+    if others:
+        body_sg_name = _clone_subgraph_for_body(blueprint, sg_name)
+        sg = blueprint.subgraphs[body_sg_name]
+    if legacy_share_weights:
+        for sn in sg.nodes:
+            if sn.type in BINDABLE_NODE_TYPES:
+                sn.params["weight_binding"] = {"mode": "repeat_shared"}
+
+    # --- new Repeat body node -------------------------------------------------
+    existing_node_ids = {n.id for n in graph.nodes}
+    body_id = _unique_name(existing_node_ids, f"{old_id}_body")
+    saved_loop_fields = {
+        key: params[key] for key in _LOOP_MOVE_KEYS if key in params
+    }
+    old_loop_norm = bool(params.get("loop_norm", default_loop_norm))
+    body_params: dict = {
+        "subgraph": body_sg_name,
+        "times": body_times,
+    }
+    for key in _BODY_MOVE_KEYS:
+        if key in params:
+            body_params[key] = params.pop(key)
+    # old loop-mode fields are not Repeat-stack fields
+    for key in ("loop_norm", "dynamic_t", "bptt_steps", "t_mean", "t_min", "t_max"):
+        params.pop(key, None)
+    body_position = (max(0.0, float(node.position[0]) - 140.0), float(node.position[1]))
+    body_node = NodeDef(
+        id=body_id,
+        type="Repeat",
+        params=body_params,
+        position=body_position,
+    )
+
+    # --- convert old node into pure Loop controller ---------------------------
+    node.type = "Loop"
+    loop_params: dict = {
+        "times": old_times,
+        "loop_norm": old_loop_norm,
+    }
+    loop_params.update(saved_loop_fields)
+    loop_params["loop_norm"] = old_loop_norm
+    node.params = loop_params
+
+    # --- rewire edges ---------------------------------------------------------
+    entry_port = str(sg.inputs[0]) if sg.inputs else "x"
+    body_out_port = str(sg.outputs[0]) if sg.outputs else "out"
+    old_out_port = body_out_port
+    existing_edge_ids = {e.id for e in graph.edges}
+    new_edges: list[EdgeDef] = []
+    redirected_inputs = 0
+    for edge in graph.edges:
+        src_node, _, _ = edge.source.partition(":")
+        dst_node, _, dst_port = edge.target.partition(":")
+        if src_node == old_id and edge.source == f"{old_id}:state":
+            # The old body-owning Loop's state output was an alias of out.  In the new
+            # controller state is reserved for the feedback edge, so old downstream
+            # state consumers are rerouted to Loop:out (the same final result).
+            new_edges.append(
+                EdgeDef(
+                    id=edge.id,
+                    **{"from": f"{old_id}:out", "to": edge.target},
+                )
+            )
+            continue
+        if dst_node == old_id:
+            # Redirect old loop input(s) to the new body Repeat inputs.  The old
+            # body own input was x -> body subgraph's first input; legacy Repeat
+            # inputs map port-for-port.
+            if from_loop_node:
+                new_port = entry_port
+            else:
+                new_port = dst_port if dst_port in sg.inputs else entry_port
+            new_id = _unique_name(
+                existing_edge_ids, f"{old_id}_body_in_{redirected_inputs}"
+            )
+            new_edges.append(
+                EdgeDef(
+                    id=new_id,
+                    **{"from": edge.source, "to": f"{body_id}:{new_port}"},
+                )
+            )
+            redirected_inputs += 1
+            continue
+        if src_node == old_id and edge.source == f"{old_id}:{old_out_port}":
+            # redirect old output port to Loop:out if it was not literally "out"
+            new_edges.append(
+                EdgeDef(
+                    id=edge.id,
+                    **{"from": f"{old_id}:out", "to": edge.target},
+                )
+            )
+            continue
+        new_edges.append(edge)
+
+    # body Repeat -> Loop:x, Loop:state -> body entry, Loop:out already preserved.
+    new_edges.append(
+        EdgeDef(
+            id=_unique_name(existing_edge_ids, f"{old_id}_body_out"),
+            **{"from": f"{body_id}:{body_out_port}", "to": f"{old_id}:x"},
+        )
+    )
+    new_edges.append(
+        EdgeDef(
+            id=_unique_name(existing_edge_ids, f"{old_id}_feedback"),
+            **{"from": f"{old_id}:state", "to": f"{body_id}:{entry_port}"},
+        )
+    )
+
+    # Insert the body before the Loop node for readability/topological clarity.
+    idx = next((i for i, n in enumerate(graph.nodes) if n.id == old_id), len(graph.nodes))
+    graph.nodes.insert(idx, body_node)
+    graph.edges = new_edges
+    legacy_note = ""
+    if legacy_share_weights:
+        legacy_note = (
+            " (legacy share_weights=True set every body component repeat_shared across passes)"
+        )
+    elif not from_loop_node:
+        legacy_note = " (legacy mode='loop' fields)"
+    diagnostics.append(
+        LintDiagnostic(
+            node_id=old_id,
+            subgraph_id=scope,
+            level="warn",
+            message=(
+                f"{'Loop' if from_loop_node else 'Repeat'} node '{old_id}': legacy body-owning "
+                f"loop{legacy_note} (subgraph={sg_name!r}, body_layers={body_times!r}, "
+                f"times={old_times!r}) migrated to a Repeat body node '{body_id}' "
+                f"(subgraph={body_sg_name!r}, times={body_times!r}) plus the pure Loop "
+                f"controller '{old_id}' (times={old_times!r}); Loop:state feeds back into "
+                f"'{body_id}:{entry_port}' and Loop:out is the final result. Component "
+                "weight_binding entries were preserved. Save the project to persist the migration."
+            ),
+        )
+    )
+
+
 def _migrate_legacy_repeat_loop(
     blueprint: ArchBlueprint, diagnostics: list[LintDiagnostic]
 ) -> None:
-    """Migrate legacy Repeat loop fields into the dedicated Loop node / static stack.
+    """Migrate legacy loop constructs.
 
-    * A legacy ``Repeat(mode="loop", body_layers=K, times=T, ...)`` becomes a **Loop**
-      node with the same params/subgraph and the original node id (component
-      ``weight_binding`` entries are preserved).
-    * Legacy ``share_weights=True, inner_layers=K, times=T`` also becomes a Loop node
-      with ``body_layers=K``, ``times=T`` and every bindable body component set to
-      ``weight_binding={"mode": "repeat_shared"}`` (shared across passes).
-    * ``share_weights=False`` (or absent) / ``mode="stack"`` becomes a static Repeat
-      stack; ``inner_layers`` was ignored and is dropped, and the obsolete ``mode``
-      field is removed.
+    * Old body-owning ``Loop`` nodes (``subgraph`` / ``body_layers`` params) become
+      Repeat(body) + Loop(controller) with the feedback wiring.
+    * Legacy loop-mode ``Repeat`` (``share_weights=True`` / ``mode="loop"``) becomes
+      Repeat(body) + Loop(controller); ``share_weights=True`` marks every body
+      component ``repeat_shared`` across loop passes.
+    * Legacy static Repeat stacks lose ``mode`` / ``inner_layers`` / ``share_weights``.
     """
-    # How each body subgraph is used by legacy Repeats: a subgraph shared by a
-    # share_weights=True loop and a share_weights=False stack cannot carry both sharing
-    # policies, so the loop gets a private clone of the body.
-    legacy_refs: dict[str, list[tuple[object, bool]]] = {}
-    for _scope, graph in _iter_graphs(blueprint):
-        for node in graph.nodes:
-            if node.type != "Repeat":
-                continue
-            if (
-                "share_weights" not in node.params
-                and "inner_layers" not in node.params
-                and str(node.params.get("mode", "")) not in ("loop", "stack")
-            ):
-                continue
-            sg_name = str(node.params.get("subgraph", ""))
-            old_sw = bool(node.params.get("share_weights", False)) or str(
-                node.params.get("mode", "")
-            ) == "loop"
-            legacy_refs.setdefault(sg_name, []).append((node, old_sw))
+    root = blueprint.graph
+    # Split body-owning Loop nodes first (c1b6227 form).
+    for node in [n for n in root.nodes if n.type == "Loop" and ("subgraph" in n.params or "body_layers" in n.params)]:
+        _split_loop_into_repeat_and_loop(
+            blueprint, root, node, None, diagnostics, from_loop_node=True, legacy_share_weights=False
+        )
 
-    for scope, graph in _iter_graphs(blueprint):
-        where = f" in graph {scope!r}" if scope is not None else ""
-        for node in graph.nodes:
-            if node.type != "Repeat":
-                continue
-            params = node.params
-            has_legacy = "share_weights" in params or "inner_layers" in params
-            mode_field = str(params.get("mode", ""))
-            if not has_legacy and mode_field not in ("loop", "stack"):
-                continue
-            old_sw = bool(params.get("share_weights", False)) or mode_field == "loop"
-            legacy_sw_field = "share_weights" in params
-            old_inner = params.get("inner_layers", 1)
-            old_times = params.get("times", 1)
-            if old_sw:
-                # A dedicated Loop node, keeping the original node id.
-                node.type = "Loop"
-                params.pop("mode", None)
-                params["body_layers"] = params.get("body_layers", old_inner)
-                sg_name = str(params.get("subgraph", ""))
-                # If any legacy stack also uses this body subgraph, give this loop its
-                # own clone so marking every component repeat_shared does not change
-                # the stack's unique weights.
-                others = [sw for ref, sw in legacy_refs.get(sg_name, []) if ref is not node]
-                if any(not sw for sw in others) and sg_name in blueprint.subgraphs:
-                    base = f"{sg_name}_loop"
-                    new_sg = base
-                    idx = 1
-                    while new_sg in blueprint.subgraphs:
-                        idx += 1
-                        new_sg = f"{base}_{idx}"
-                    blueprint.subgraphs[new_sg] = blueprint.subgraphs[sg_name].model_copy(
-                        deep=True
-                    )
-                    params["subgraph"] = new_sg
-                    sg_name = new_sg
-                sg = blueprint.subgraphs.get(sg_name)
-                if sg is not None and legacy_sw_field:
-                    for sn in sg.nodes:
-                        if sn.type in BINDABLE_NODE_TYPES:
-                            sn.params["weight_binding"] = {"mode": "repeat_shared"}
-                if legacy_sw_field:
-                    message = (
-                        f"Repeat node '{node.id}'{where}: legacy share_weights=True, "
-                        f"inner_layers={old_inner!r}, times={old_times!r} migrated to a dedicated "
-                        f"Loop node (same id): body_layers={old_inner!r} (independent blocks), "
-                        f"times={old_times!r} passes; every body component (Attention/FFN/Norm/...) "
-                        "was set to weight_binding={'mode': 'repeat_shared'} (weights shared across "
-                        "passes, unique per body layer). Save the project to persist the migration."
-                    )
-                else:
-                    message = (
-                        f"Repeat node '{node.id}'{where}: legacy mode='loop' migrated to a dedicated "
-                        f"Loop node (same id) with body_layers={params.get('body_layers', 1)!r}, "
-                        f"times={old_times!r}; component weight_binding entries were preserved. "
-                        "Save the project to persist the migration."
-                    )
-            else:
-                params.pop("mode", None)
-                params.pop("inner_layers", None)
-                message = (
-                    f"Repeat node '{node.id}'{where}: legacy loop fields "
-                    f"(share_weights={params.get('share_weights', False)!r}, "
-                    f"inner_layers={old_inner!r}, times={old_times!r}) migrated to a static "
-                    f"Repeat stack: Repeat is no longer a loop node, times={old_times!r} expands "
-                    "independent layers. inner_layers was ignored by the old stack semantics and "
-                    "was dropped; existing weight_binding entries (e.g. repeat_shared FFN) are "
-                    "unchanged. Save the project to persist the migration."
-                )
-            params.pop("share_weights", None)
-            params.pop("inner_layers", None)
+    # Legacy loop-mode Repeat nodes (root graph).  Only the root graph can host the
+    # Loop controller; subgraph legacy loops keep the old fallback semantics.
+    for node in list(root.nodes):
+        if node.type != "Repeat":
+            continue
+        p = node.params
+        has_legacy = any(k in p for k in ("share_weights", "inner_layers", "mode", "body_layers"))
+        if not has_legacy:
+            continue
+        mode_field = str(p.get("mode", ""))
+        old_sw = bool(p.get("share_weights", False)) or mode_field == "loop"
+        legacy_sw_field = "share_weights" in p
+        if old_sw:
+            _split_loop_into_repeat_and_loop(
+                blueprint,
+                root,
+                node,
+                None,
+                diagnostics,
+                from_loop_node=False,
+                legacy_share_weights=legacy_sw_field,
+            )
+            node.params.pop("mode", None)
+            node.params.pop("share_weights", None)
+            node.params.pop("inner_layers", None)
+            node.params.pop("body_layers", None)
+        else:
+            p.pop("mode", None)
+            p.pop("inner_layers", None)
+            p.pop("share_weights", None)
+            p.pop("body_layers", None)
             diagnostics.append(
                 LintDiagnostic(
                     node_id=node.id,
-                    subgraph_id=scope,
+                    subgraph_id=None,
                     level="warn",
-                    message=message,
+                    message=(
+                        f"Repeat node '{node.id}': legacy loop/stack fields removed; legacy loop "
+                        "fields (share_weights=False / static stack) migrated to a static Repeat "
+                        "stack: Repeat is now only the static expanded stack (times independent "
+                        "layers). inner_layers was ignored and is dropped; existing weight_binding "
+                        "entries are unchanged. Save the project to persist the migration."
+                    ),
                 )
             )
+
+    # Subgraph/local legacy Repeat fields: clean up static ones; loop-mode ones in
+    # subgraphs keep the legacy fallback because Loop nodes are root-graph only.
+    for scope, graph in _iter_graphs(blueprint):
+        if scope is None:
+            continue
+        for node in graph.nodes:
+            if node.type != "Repeat":
+                continue
+            p = node.params
+            mode_field = str(p.get("mode", ""))
+            old_sw = bool(p.get("share_weights", False)) or mode_field == "loop"
+            if old_sw:
+                continue
+            if any(k in p for k in ("mode", "share_weights", "inner_layers", "body_layers")):
+                p.pop("mode", None)
+                p.pop("inner_layers", None)
+                p.pop("share_weights", None)
+                p.pop("body_layers", None)
 
 
 def migrate_legacy_blueprint(

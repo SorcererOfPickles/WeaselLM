@@ -54,22 +54,21 @@ def _shrink(bp, *, n_layers: int | None = None):
 
 
 def _single_block_loop(bp, *, n_layers: int):
-    """Explicit old-style fully-tied loop: 1 physical block x n_layers passes.
+    """Explicit single-block Loop controller: Repeat(times=1) body × n_layers passes.
 
-    The Looped preset itself is now 16 distinct layers executed for 2 passes, so a
-    test that needs design != physical depth must construct the single-block loop on
-    purpose (Loop node, body_layers=1, times=N, all components repeat_shared).
+    The Looped preset itself is 16 distinct layers executed for 2 passes, so a test
+    that needs design != physical depth shrinks the body Repeat to one physical block
+    and lets the Loop controller run it ``$n_layers`` times.  Body components stay
+    repeat_shared (reused across passes).
     """
     _shrink(bp, n_layers=n_layers)
     for node in bp.graph.nodes:
-        if node.type in ("Repeat", "Loop"):
-            node.type = "Loop"
-            node.params.pop("mode", None)
-            node.params["body_layers"] = 1
+        if node.type == "Repeat":
+            node.params["times"] = 1
+            node.params["scalable"] = False
+        elif node.type == "Loop":
             node.params["times"] = "$n_layers"
             node.params["loop_norm"] = False
-            node.params.pop("share_weights", None)
-            node.params.pop("inner_layers", None)
     return bp
 
 

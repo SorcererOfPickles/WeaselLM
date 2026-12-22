@@ -1,9 +1,10 @@
-"""Dedicated Loop node labels and the per-component Weight Sharing controls.
+"""Pure Loop-controller labels and the per-component Weight Sharing controls.
 
-The Inspector says **循环体层数 / Body layers** for the loop body and
-**执行遍数 / Execution passes** for ``times``; Weight Sharing is a separate section
-with per-component checkboxes that write each body node's ``weight_binding``.  The
-ledger depth line spells out ``execution=N passes`` for a Loop model.
+The Loop Inspector shows loop-control params only (``times`` = **执行遍数 / Execution
+passes**, no subgraph/body_layers selector).  Weight Sharing is a separate section
+targeting the loop body region's components (Repeat subgraph components or direct body
+nodes) and writes their ``weight_binding``.  The ledger depth line spells out
+``execution=N passes`` for a Loop model.
 """
 
 from __future__ import annotations
@@ -61,12 +62,13 @@ def _looped_state(times: int = 8, body_layers: int | None = None):
     gc = state.blueprint.global_config
     gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 256, 64, 4, 2
     gc.n_layers = body_layers or 16
-    repeat = next(n for n in state.blueprint.graph.nodes if n.type == "Loop")
-    repeat.params["times"] = times
-    repeat.params["body_layers"] = body_layers if body_layers is not None else "$n_layers"
+    loop = next(n for n in state.blueprint.graph.nodes if n.type == "Loop")
+    loop.params["times"] = times
+    repeat = next(n for n in state.blueprint.graph.nodes if n.type == "Repeat")
+    repeat.params["times"] = body_layers if body_layers is not None else "$n_layers"
     repeat.params["scalable"] = False
     state.recompute()
-    return state, repeat
+    return state, loop
 
 
 def _render_inspector(state: AppState, node_id: str) -> None:
@@ -128,12 +130,17 @@ def test_real_inspector_labels_loop_body_and_sharing_controls_bilingual(dpg_cont
     _render_inspector(state, repeat.id)
     widgets = _widgets()
 
-    # Dedicated Loop node params: body blocks, execution passes (no Repeat mode field).
+    # Pure controller params only: execution passes, no subgraph/body_layers/mode
+    # selector (the loop body is graph wiring, not a Loop-owned subgraph).
     assert repeat.type == "Loop"
     assert "mode" not in widgets
-    assert widgets["body_layers"][1]["label"] == "循环体层数 / Body layers"
-    assert widgets["body_layers"][1]["user_data"] == "body_layers"
+    assert "body_layers" not in widgets
+    assert "subgraph" not in widgets
     assert widgets["times"][1]["label"] == "执行遍数 / Execution passes"
+    # The Repeat body still owns its subgraph and layer count.
+    body_repeat = next(n for n in state.blueprint.graph.nodes if n.type == "Repeat")
+    assert body_repeat.params["subgraph"] == "llama_block"
+    assert body_repeat.params["times"] == 16
 
     # Per-component Weight Sharing controls (not a whole-loop boolean).
     expected_labels = {
@@ -229,11 +236,12 @@ def test_ledger_panel_shows_execution_passes_for_loop_model() -> None:
         gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 256, 64, 4, 2
         gc.n_layers = 8
         for node in bp.graph.nodes:
-            if node.type == "Loop":
-                node.params["times"] = 8
+            if node.type == "Repeat":
+                # Explicit single-block body: Repeat(1 layer) reused for 8 passes.
+                node.params["times"] = 1
                 node.params["scalable"] = False
-                # Explicit single-block Loop: 1 physical block x 8 passes.
-                node.params["body_layers"] = 1
+            elif node.type == "Loop":
+                node.params["times"] = 8
         state.blueprint = bp
         state.recompute()
         tags = build_ui(state)

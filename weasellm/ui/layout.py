@@ -145,6 +145,26 @@ def _edge_endpoints(edge) -> tuple[str, str]:
     return source.split(":", 1)[0], target.split(":", 1)[0]
 
 
+def _is_loop_feedback_edge(edge, node_types: Mapping[str, str]) -> bool:
+    """True for a Loop:state -> body-entry feedback edge.
+
+    This is the one allowed cycle in an executable graph.  Layout must not let it
+    distort topological ranks (otherwise the body is pushed below downstream nodes,
+    turning every forward edge into a backward crossing); it is a loop-back edge,
+    like the drawn NEXT PASS arrow, not a feed-forward dependency.
+    """
+    src = str(getattr(edge, "source", edge[0] if isinstance(edge, (tuple, list)) else ""))
+    dst = str(getattr(edge, "target", edge[1] if isinstance(edge, (tuple, list)) else ""))
+    src_node, _, src_port = src.partition(":")
+    dst_node, _, _ = dst.partition(":")
+    return (
+        node_types.get(src_node) == "Loop"
+        and src_port == "state"
+        and dst_node in node_types
+        and dst_node != src_node
+    )
+
+
 def _topology(
     node_ids: Sequence[str],
     edges: Iterable,
@@ -928,6 +948,8 @@ def layered_layout(
     for edge in edges:
         src, dst = _edge_endpoints(edge)
         if src == dst or src not in wanted or dst not in wanted:
+            continue
+        if _is_loop_feedback_edge(edge, node_types):
             continue
         edge_pairs.append((src, dst))
     preds, succs, rank = _topology(node_ids, edge_pairs)

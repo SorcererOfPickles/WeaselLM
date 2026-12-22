@@ -32,9 +32,11 @@ def test_looped_preset_shared_weights() -> None:
     art = generate_pytorch(res.blueprint, dag)
     ast.parse(art.model_py)
     assert "self.layers = nn.ModuleList([Subgraph_LlamaBlock() for _ in range(16)])" in art.model_py
-    assert "_n_loops_layers = int(num_loops) if num_loops is not None else 2" in art.model_py
-    assert "for _t in range(_n_loops_layers):" in art.model_py
-    assert "for _blk in self.layers:" in art.model_py
+    # Loop controller drives the Repeat body; the 16 layers stay distinct.
+    assert "_n_loops_loop = int(num_loops) if num_loops is not None else 2" in art.model_py
+    assert "for _t in range(_n_loops_loop):" in art.model_py
+    assert "for _block in self.layers:" in art.model_py
+    assert "v_loop_state = v_layers_out" in art.model_py
 
 
 def test_photon_preset_chunk_unchunk_and_cross_attn() -> None:

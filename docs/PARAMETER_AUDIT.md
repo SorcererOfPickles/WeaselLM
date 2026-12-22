@@ -14,14 +14,14 @@ exported module's own `__init__`, and never offered by the editor.
 
 | Status | Rows | Meaning |
 |---|---|---|
-| `SUPPORTED` | 44 | implemented; changing the value provably changes the computation |
-| `EXPERIMENTAL` | 4 | implemented and selectable, but the semantics/numerics may change |
-| `NOT_IMPLEMENTED` | 25 | no implementation; rejected by the compiler, the runtime and the GUI |
+| `SUPPORTED` | 41 | implemented; changing the value provably changes the computation |
+| `EXPERIMENTAL` | 3 | implemented and selectable, but the semantics/numerics may change |
+| `NOT_IMPLEMENTED` | 23 | no implementation; rejected by the compiler, the runtime and the GUI |
 | `UNEXPOSED` | 2 | implemented and accepted, deliberately not offered by the GUI |
-| `INEFFECTIVE` | 4 | accepted silently but never read by codegen (legacy compatibility; no warning) |
-| **capability rows** | **79** | audited enum-like values |
+| `INEFFECTIVE` | 3 | accepted silently but never read by codegen (legacy compatibility; no warning) |
+| **capability rows** | **72** | audited enum-like values |
 
-Closed value sets: **26** `(node type, parameter)` pairs across **14** node types; 53 explicitly enumerated values plus the `any other value` rows that close each set. `155` audit rows cover every parameter of the 26 registered node types.
+Closed value sets: **23** `(node type, parameter)` pairs across **13** node types; 49 explicitly enumerated values plus the `any other value` rows that close each set. `144` audit rows cover every parameter of the 26 registered node types.
 
 ## What each status does
 
@@ -61,11 +61,15 @@ shows that the model still binds and runs correctly.
 
 Codegen never reads `param_scope`: parameter sharing is controlled by
 the node-level `weight_binding` block (`repeat_shared` = shared across loop
-passes inside a Loop or across expanded stack layers inside a Repeat;
-`unique` = separate). A Loop node defines the loop body (`body_layers`,
-`times`) with two outputs (`out`, `state`); Repeat is the static expanded
-stack. Legacy `Repeat.share_weights` / `inner_layers` / `mode` are migrated
-to the Loop node (or static Repeat) with warnings.
+passes inside a Loop body, or across expanded stack layers inside a non-loop
+Repeat; `unique` = separate). The Loop node is a pure controller (`x` ->
+`out`, `state`; loop-control params only) and the looped region is graph
+wiring: a `Loop:state` feedback edge into the body entry, an external
+initial edge into that same entry, body nodes feeding `Loop:x`, and
+`Loop:out` downstream. Repeat is the static expanded stack. Legacy
+body-owning Loop nodes and legacy Repeat `share_weights` / `inner_layers` /
+`mode` migrate to Repeat(body) + Loop(controller) (or a static Repeat) with
+warnings.
 
 ## Cross-parameter refusals
 
@@ -210,7 +214,7 @@ drift from the registry's own defaults.
 | `scalable` | `(numeric/boolean)` | `SUPPORTED` | True | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `subgraph` | `(numeric/boolean)` | `SUPPORTED` | '' | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `times` | `(numeric/boolean)` | `SUPPORTED` | `$n_layers` (= 16) | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
-| `mode` | `loop` | `SUPPORTED` | (not a registry default) | Loop node: the body is body_layers independent blocks (unique weights per block) and is executed times passes; per-component weight_binding decides whether a component is shared across passes (repeat_shared) or separate per pass (unique). |
+| `mode` | `loop` | `SUPPORTED` | (not a registry default) | Legacy Repeat-as-loop semantics (body_layers blocks executed times passes, per-component repeat_shared/unique across passes). Migration rewrites a loop-mode Repeat into Repeat(body) + Loop(controller) with feedback wiring; direct legacy Repeat loop semantics remain readable for un-migrated projects. |
 | `mode` | `stack` | `SUPPORTED` | (not a registry default) | Static expanded stack of times independent layers (non-loop); repeat_shared shares a component across the expanded layers. |
 | `mode` | `any other value` | `NOT_IMPLEMENTED` | (not a registry default) | Only 'loop' and 'stack' exist. |
 
@@ -218,24 +222,13 @@ drift from the registry's own defaults.
 
 | Parameter | Value | Status | Default | Reason |
 |---|---|---|---|---|
-| `body_layers` | `(numeric/boolean)` | `SUPPORTED` | 1 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `bptt_steps` | `(numeric/boolean)` | `SUPPORTED` | 0 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `dynamic_t` | `(numeric/boolean)` | `SUPPORTED` | False | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `loop_norm` | `(numeric/boolean)` | `SUPPORTED` | False | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
-| `mod_capacity` | `(numeric/boolean)` | `SUPPORTED` | 1.0 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
-| `mod_scope` | `block` | `SUPPORTED` | 'block' | Wrap the loop body block in MoDWrapper: token routing over attention + FFN. |
-| `mod_scope` | `ffn_only` | `EXPERIMENTAL` | 'block' | The capacity is propagated to every SwiGLU of the loop body; attention stays dense. **Caveat:** Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters. |
-| `mod_scope` | `any other value` | `NOT_IMPLEMENTED` | 'block' | Only 'block' and 'ffn_only' exist; any other value emitted no MoD wrapper at all. |
-| `param_scope` | `any other value` | `INEFFECTIVE` | 'per_layer' | Codegen never reads param_scope: parameter sharing is controlled by the node-level weight_binding block (inside a Loop: repeat_shared = shared across passes, unique = separate per pass). |
-| `routing_mode` | `legacy` | `SUPPORTED` | 'causal_threshold' | Training uses a static top-k over the whole sequence; eval uses the EMA threshold. Leaks future tokens in training; refused by export/Wind Tunnel. |
-| `routing_mode` | `causal_threshold` | `SUPPORTED` | 'causal_threshold' | Every token whose score exceeds the causal EMA threshold is processed; strictly causal on a training path. |
-| `routing_mode` | `any other value` | `NOT_IMPLEMENTED` | 'causal_threshold' | Only 'legacy' and 'causal_threshold' exist. |
-| `scalable` | `(numeric/boolean)` | `SUPPORTED` | True | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
-| `subgraph` | `(numeric/boolean)` | `SUPPORTED` | '' | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `t_max` | `(numeric/boolean)` | `SUPPORTED` | 8 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `t_mean` | `(numeric/boolean)` | `SUPPORTED` | 4.0 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `t_min` | `(numeric/boolean)` | `SUPPORTED` | 1 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
-| `times` | `(numeric/boolean)` | `SUPPORTED` | `$n_layers` (= 16) | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
+| `times` | `(numeric/boolean)` | `SUPPORTED` | 2 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 
 ### `Chunk`
 
@@ -404,8 +397,8 @@ by the node's own `validate_config` handler.
 | `MoE` | Routing is data-dependent, not an enum: top_k/num_experts are numeric and _moe_validate_config enforces 0 < top_k <= num_experts; the router is the learned gate. tests/test_parameter_behaviour.py proves top_k changes the expert assignment. |
 | `Linear` | in_dim/out_dim/bias/tie_weights/tie_to are numeric/boolean (validated by _linear_validate_config and the weight-binding plan); quant is a closed set above. |
 | `Add` | mode is a closed set above. |
-| `Repeat` | subgraph/times/loop_norm/dynamic_t/bptt_steps/t_mean/t_min/t_max are numeric or boolean; mode ('loop' \| 'stack') is a legacy field kept for reading; mod_scope/routing_mode/param_scope are closed sets above. Repeat is the static stack; legacy loop fields migrate to the Loop node + body weight_binding. |
-| `Loop` | subgraph/times/body_layers/loop_norm/dynamic_t/bptt_steps/t_mean/t_min/t_max are numeric or boolean; mod_scope/routing_mode/param_scope are closed sets above. Per-component sharing is the body nodes' weight_binding (repeat_shared = across passes, unique = per pass). |
+| `Repeat` | subgraph/times/loop_norm/dynamic_t/bptt_steps/t_mean/t_min/t_max are numeric or boolean; mode ('loop' \| 'stack') is a legacy field kept for reading; mod_scope/routing_mode/param_scope are closed sets above. Repeat is the static expanded stack; legacy loop fields migrate to Repeat(body) + Loop(controller) with feedback wiring (or a static Repeat). |
+| `Loop` | Pure loop controller: times/loop_norm/dynamic_t/bptt_steps/t_mean/t_min/t_max are numeric or boolean. The looped region is graph wiring (Loop:state feedback edge + external initial edge + body nodes feeding Loop:x); the Loop node owns no subgraph/body_layers and no MoD params. Per-component pass sharing is the body nodes' weight_binding (repeat_shared = across passes, unique = per pass). |
 | `Chunk` | chunk_size/in_dim/out_dim are numeric; method/pad_to_multiple are above. |
 | `Unchunk` | chunk_size/in_dim/out_dim/intra_chunk_ar are numeric/boolean; method/source_chunk are above. |
 | `Split` | dim/sizes are structural (validated by the DAG/shape inference). |

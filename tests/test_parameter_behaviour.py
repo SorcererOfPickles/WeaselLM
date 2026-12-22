@@ -503,9 +503,6 @@ CASES: tuple[Case, ...] = (
          "emitted MoD wrapper topology"),
     Case("Repeat", "mode", ("loop", "stack"), _repeat_mode_signature,
          "emitted Loop runtime vs expanded stack topology"),
-    Case("Loop", "mod_scope", ("block", "ffn_only"), _loop_mod_scope_signature,
-         "emitted MoD wrapper topology"),
-    Case("Loop", "routing_mode", ("legacy", "causal_threshold"), _mod_routing_run),
 )
 
 

@@ -32,6 +32,8 @@ MoDWrapper = _load_mod_wrapper()
 
 
 def _compile_moe(times: int | None = None, share_weights: bool | None = None):
+    from weasellm.compiler.migration import migrate_legacy_blueprint
+
     bp = build_moe_preset()
     if times is not None or share_weights is not None:
         bp = copy.deepcopy(bp)
@@ -41,16 +43,18 @@ def _compile_moe(times: int | None = None, share_weights: bool | None = None):
                     node.params["times"] = times
                     node.params["scalable"] = False
                 if share_weights is not None:
-                    # Dedicated Loop node (1 body block x times passes) with every body
-                    # component shared across passes; the old share_weights=True meaning.
-                    node.type = "Loop" if share_weights else "Repeat"
-                    node.params.pop("mode", None)
-                    node.params["body_layers"] = 1
-    if share_weights:
-        for sg in bp.subgraphs.values():
-            for sn in sg.nodes:
-                if sn.type in ("Attention", "SwiGLU", "MoE", "RMSNorm"):
-                    sn.params["weight_binding"] = {"mode": "repeat_shared"}
+                    # Legacy Repeat-as-loop: migration rewrites it to Repeat(body) +
+                    # Loop(times) with feedback wiring.  A fully-tied loop is one body
+                    # block executed `times` times with every component repeat_shared.
+                    node.params["share_weights"] = bool(share_weights)
+                    node.params["inner_layers"] = 1
+                    node.params["loop_norm"] = False
+        if share_weights:
+            for sg in bp.subgraphs.values():
+                for sn in sg.nodes:
+                    if sn.type in ("Attention", "SwiGLU", "MoE", "RMSNorm"):
+                        sn.params["weight_binding"] = {"mode": "repeat_shared"}
+        bp, _migration_diags = migrate_legacy_blueprint(bp)
     res = resolve_blueprint(bp, proxy=True)
     dag = analyze_dag(res.blueprint)
     assert not dag.diagnostics

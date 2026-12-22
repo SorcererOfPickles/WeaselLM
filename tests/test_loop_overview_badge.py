@@ -43,9 +43,11 @@ def test_looped_overview_shows_loop_body_x_passes_and_all_shared_components(monk
     assert "LOOP x2 PASSES × 16 BLOCKS" in texts
     assert "OUT | STATE" in texts
     assert "SHARED ACROSS PASSES: ATTN+FFN+NORM" in texts
-    # It is a Loop node, not the old single-block "REPEAT x16" drawing.
+    # New structure: the Loop controller shows the feedback wiring, and its body is
+    # the separate 16-layer Repeat stack rendered in flow order.
+    assert "FEEDBACK -> layers:x" in texts
+    assert "STACK x16" in texts
     assert "REPEAT x" not in texts
-    assert "STACK x" not in texts
 
 
 def test_overview_badge_lists_only_the_shared_components(monkeypatch) -> None:
@@ -61,3 +63,6 @@ def test_overview_badge_lists_only_the_shared_components(monkeypatch) -> None:
     assert "SHARED ACROSS PASSES: ATTN" in texts
     assert "SHARED ACROSS PASSES: ATTN+FFN+NORM" not in texts
     assert "SHARED ACROSS PASSES: ATTN+NORM" not in texts
+    # The Loop still shows out/state and the feedback edge target.
+    assert "OUT | STATE" in texts
+    assert "FEEDBACK -> layers:x" in texts

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dearpygui.dearpygui as dpg
 
+from weasellm.compiler.loop_regions import analyze_loops
 from weasellm.compiler.loop_semantics import node_loop_spec
 from weasellm.compiler.weight_binding import BINDABLE_NODE_TYPES, resolve_weight_bindings
 from weasellm.formatting import format_params
@@ -99,13 +100,42 @@ def _has_weight_shared_loop(blueprint: object) -> bool:
 def _loop_components_shared(blueprint: object, node: object) -> tuple[bool, bool]:
     """(any_shared, any_unique) over the bindable components of a loop body."""
     params = getattr(node, "params", {})
+    plan = resolve_weight_bindings(blueprint)
+    if getattr(node, "type", "Repeat") == "Loop":
+        # The Loop node is a controller: inspect the components of its body region
+        # (Repeat subgraph components or direct region nodes).
+        analysis = analyze_loops(blueprint)
+        region = analysis.regions.get(getattr(node, "id", ""))
+        if region is None:
+            return False, False
+        node_map = {n.id: n for n in getattr(blueprint, "graph").nodes}
+        shared = unique = False
+        for bid in region.body_order:
+            bn = node_map.get(bid)
+            if bn is None:
+                continue
+            if bn.type == "Repeat":
+                sg_id = str(bn.params.get("subgraph", ""))
+                sg = getattr(blueprint, "subgraphs", {}).get(sg_id)
+                members = [sn for sn in (sg.nodes if sg is not None else []) if sn.type in BINDABLE_NODE_TYPES]
+                pairs = [(sg_id, sn) for sn in members]
+            elif bn.type in BINDABLE_NODE_TYPES:
+                pairs = [(None, bn)]
+            else:
+                pairs = []
+            for scope_id, sn in pairs:
+                bt = plan.get(scope_id, sn.id)
+                if bt is not None and bt.mode != "unique":
+                    shared = True
+                else:
+                    unique = True
+        return shared, unique
     spec = node_loop_spec(getattr(node, "type", "Repeat"), params, blueprint)
     if spec.is_loop and spec.legacy_all_shared:
         return True, False
     sg = getattr(blueprint, "subgraphs", {}).get(str(params.get("subgraph", "")))
     if sg is None:
         return False, False
-    plan = resolve_weight_bindings(blueprint)
     shared = unique = False
     for sn in sg.nodes:
         if sn.type not in BINDABLE_NODE_TYPES:
@@ -468,11 +498,11 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
             dpg.add_text("• MoE enabled: large total capacity, only top-k experts run per token.", parent=parent_tag, wrap=330, color=(180, 235, 180))
         if is_looped:
             dpg.add_text(
-                f"• Loop node: {lf.physical_depth} distinct block(s) with unique weights "
-                f"executed for {lf.execution_depth} block execution(s) per forward "
-                f"(execution depth = Loop.times × body_layers; runtime num_loops overrides "
+                f"• Loop controller: {lf.physical_depth} distinct body stage(s) executed for "
+                f"{lf.execution_depth} stage execution(s) per forward "
+                f"(execution depth = body stages × Loop.times; runtime num_loops overrides "
                 f"the pass count); shared components are counted once, per-component "
-                f"weight_binding decides cross-pass sharing.",
+                f"weight_binding on the body decides cross-pass sharing.",
                 parent=parent_tag,
                 wrap=330,
                 color=(180, 235, 180),
@@ -524,9 +554,9 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
             dpg.add_text("• 已启用多专家分工：总参数大但每次只激活部分专家，推理更快。", parent=parent_tag, wrap=330, color=(180, 235, 180))
         if is_looped:
             dpg.add_text(
-                f"• 已启用 Loop 节点：{lf.physical_depth} 个不同权重的层，每次前向执行 "
-                f"{lf.execution_depth} 个层执行（执行深度 = Loop.times × body_layers，"
-                f"运行时可用 num_loops 覆盖遍数）；每个组件由自己的 weight_binding "
+                f"• 已启用 Loop 控制器：循环体 {lf.physical_depth} 个物理阶段，每次前向执行 "
+                f"{lf.execution_depth} 次（执行深度 = 循环体阶段 × Loop.times，"
+                f"运行时可用 num_loops 覆盖遍数）；循环体组件由自己的 weight_binding "
                 f"决定是否跨遍共享，共享组件只计一次。",
                 parent=parent_tag,
                 wrap=330,

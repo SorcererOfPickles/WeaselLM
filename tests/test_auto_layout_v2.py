@@ -135,12 +135,14 @@ def _semantic_positions(bp: ArchBlueprint) -> dict[str, tuple[float, float]]:
     """Positions of the pre-lane (V2.1) semantic layout, for before/after evidence."""
     node_ids = [str(n.id) for n in bp.graph.nodes]
     wanted = set(node_ids)
+    node_types = {str(n.id): str(getattr(n, "type", "")) for n in bp.graph.nodes}
     edge_pairs: list[tuple[str, str]] = []
     for edge in bp.graph.edges:
         src, dst = layout_module._edge_endpoints(edge)
         if src != dst and src in wanted and dst in wanted:
+            if layout_module._is_loop_feedback_edge(edge, node_types):
+                continue
             edge_pairs.append((src, dst))
-    node_types = {str(n.id): str(getattr(n, "type", "")) for n in bp.graph.nodes}
     preds, succs, rank = layout_module._topology(node_ids, edge_pairs)
     layers: dict[int, list[str]] = {}
     for nid in node_ids:

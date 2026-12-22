@@ -1091,17 +1091,118 @@ def _resolve_scalar(value, variables: dict):
     return value
 
 
-def _depth_of_graph(nodes: list[dict], subgraphs: dict, variables: dict, proxy: bool, ratio: float,
-                    physical: bool, visited: set[str] | None = None) -> int:
-    """Recursive physical/execution depth of one graph (Repeat expanded per mode).
+def _edge_end(edge: dict, key: str) -> str:
+    """Endpoint of an architecture edge (supports both 'from'/'to' and source/target)."""
+    if key == "src":
+        return str(edge.get("from", edge.get("source", "")))
+    return str(edge.get("to", edge.get("target", "")))
 
-    * physical depth: distinct block sets (Loop counts ``body_layers``, static stack counts T)
-    * execution depth: block executions per forward (``body_layers * times`` for a Loop)
+
+def _loop_regions(architecture: dict, variables: dict) -> dict:
+    """Structural Loop-controller regions in the root graph.
+
+    A Loop region is the canonical path from the feedback target (Loop:state ->
+    body entry) to the node feeding Loop:x.  The Loop controller itself owns no
+    subgraph; its ``times`` is the pass multiplier for the body region.
+    """
+    graph = architecture.get("graph") or {}
+    nodes = graph.get("nodes") or []
+    edges = graph.get("edges") or []
+    node_map = {n.get("id"): n for n in nodes}
+    loop_ids = {nid for nid, n in node_map.items() if n.get("type") == "Loop"}
+    nonloop_edges = [
+        e for e in edges
+        if _edge_end(e, "src").split(":", 1)[0] not in loop_ids
+        and _edge_end(e, "dst").split(":", 1)[0] not in loop_ids
+    ]
+    regions: dict = {}
+    for lid in loop_ids:
+        state_edges = [e for e in edges if _edge_end(e, "src") == f"{lid}:state"]
+        x_edges = [e for e in edges if _edge_end(e, "dst") == f"{lid}:x"]
+        if len(state_edges) != 1 or len(x_edges) != 1:
+            continue
+        start = _edge_end(state_edges[0], "dst").split(":", 1)[0]
+        end = _edge_end(x_edges[0], "src").split(":", 1)[0]
+        if start not in node_map or end not in node_map or start in loop_ids or end in loop_ids:
+            continue
+        forward = {start}
+        changed = True
+        while changed:
+            changed = False
+            for e in nonloop_edges:
+                s = _edge_end(e, "src").split(":", 1)[0]
+                t = _edge_end(e, "dst").split(":", 1)[0]
+                if s in forward and t not in forward:
+                    forward.add(t)
+                    changed = True
+        backward = {end}
+        changed = True
+        while changed:
+            changed = False
+            for e in nonloop_edges:
+                s = _edge_end(e, "src").split(":", 1)[0]
+                t = _edge_end(e, "dst").split(":", 1)[0]
+                if t in backward and s not in backward:
+                    backward.add(s)
+                    changed = True
+        body_ids = forward & backward
+        if start not in body_ids or end not in body_ids:
+            continue
+        params = node_map[lid].get("params") or {}
+        try:
+            times = max(1, int(_resolve_scalar(params.get("times", 1), variables)))
+        except (TypeError, ValueError):
+            times = 1
+        regions[lid] = {
+            "times": times,
+            "body_ids": body_ids,
+            "body_order": [nid for nid in node_map if nid in body_ids],
+        }
+    return regions
+
+
+def _depth_of_graph(nodes: list[dict], subgraphs: dict, variables: dict, proxy: bool, ratio: float,
+                    physical: bool, visited: set[str] | None = None, regions: dict | None = None,
+                    apply_regions: bool = False, node_map: dict | None = None) -> int:
+    """Recursive physical/execution depth of one graph (Loop regions and Repeats expanded).
+
+    * physical depth: distinct residual stages the graph owns (a Loop controller owns
+      no extra stages; its body region counts once; a static stack counts its layers)
+    * execution depth: residual stages executed per forward (a Loop region's body
+      counts ``times`` times; proxy scaling applies to the body Repeat, not to the
+      controller's pass count)
     """
     visited = set() if visited is None else visited
+    regions = regions or {}
+    node_map = node_map or {n.get("id"): n for n in nodes or []}
+    body_owner: dict[str, str] = {}
+    if apply_regions:
+        for lid, region in regions.items():
+            for bid in region.get("body_ids") or ():
+                body_owner[bid] = lid
     total = 0
     for node in nodes or []:
-        if node.get("type") not in ("Repeat", "Loop"):
+        nid = node.get("id")
+        if apply_regions and nid in body_owner:
+            continue
+        ntype = node.get("type")
+        if ntype == "Loop":
+            region = regions.get(nid) if apply_regions else None
+            if region is None:
+                continue
+            body_nodes = [
+                node_map[bid] for bid in region.get("body_order") or () if bid in node_map
+            ]
+            inner = _depth_of_graph(
+                body_nodes, subgraphs, variables, proxy, ratio, physical, visited,
+                regions=regions, apply_regions=False, node_map=node_map,
+            )
+            count = max(1, inner)
+            if not physical:
+                count *= max(1, int(region.get("times", 1)))
+            total += count
+            continue
+        if ntype != "Repeat":
             continue
         params = node.get("params") or {}
         times = _resolve_scalar(params.get("times", 1), variables)
@@ -1109,12 +1210,9 @@ def _depth_of_graph(nodes: list[dict], subgraphs: dict, variables: dict, proxy: 
             times = int(times)
         except (TypeError, ValueError):
             times = 1
-        if node.get("type") == "Loop":
-            mode = "loop"
-        else:
-            mode = params.get("mode")
-            if mode is None:
-                mode = "loop" if bool(params.get("share_weights", False)) else "stack"
+        mode = params.get("mode")
+        if mode is None:
+            mode = "loop" if bool(params.get("share_weights", False)) else "stack"
         if mode == "loop":
             body_raw = params.get("body_layers", params.get("inner_layers", 1))
             try:
@@ -1161,6 +1259,7 @@ def _execution_depth(architecture: dict, proxy: bool, physical: bool = False) ->
             }
         )
     ratio = float(ps.get("layer_ratio", 1.0))
+    regions = _loop_regions(architecture, variables)
     return _depth_of_graph(
         (architecture.get("graph") or {}).get("nodes") or [],
         architecture.get("subgraphs") or {},
@@ -1168,6 +1267,8 @@ def _execution_depth(architecture: dict, proxy: bool, physical: bool = False) ->
         proxy,
         ratio,
         physical,
+        regions=regions,
+        apply_regions=True,
     )
 
 

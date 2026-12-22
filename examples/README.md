@@ -5,7 +5,7 @@ Ready-made `.loom` projects for the four official RC1 presets.
 | File | Preset | Parameters |
 |---|---|---|
 | [`llama.loom`](llama.loom) | `llama` | 208,978,944 |
-| [`looped.loom`](looped.loom) | `looped` (Loop: 16 body layers × 2 passes, all components shared across passes) | 208,978,944 |
+| [`looped.loom`](looped.loom) | `looped` (Repeat 16-layer body + Loop controller ×2; `Loop.state -> Repeat.x` feedback; Attention/FFN/Norm shared across passes) | 208,978,944 |
 | [`selectively_tied.loom`](selectively_tied.loom) | `selectively_tied` | 51,652,608 |
 | [`photon_mod_loop.loom`](photon_mod_loop.loom) | `photon_mod_loop` | 180,731,904 |
 

@@ -102,40 +102,44 @@ _TABLE: dict[str, tuple[str, str]] = {
     # Both languages are always present so the distinction is visible in either UI mode.
     "param.Repeat.mode.label": ("循环模式 / Loop mode", "Loop mode / 循环模式"),
     "param.Repeat.mode.hint": (
-        "loop = 循环节点：循环体含 body_layers 个独立权重块，整组执行 times 遍；"
-        "stack = 静态展开堆叠（非循环）：按 times 展开独立层。 / "
-        "loop = Loop node: the body holds body_layers independent blocks and the whole body "
-        "runs for times passes; stack = static expanded stack (not a loop): times independent layers.",
-        "loop = Loop node: the body holds body_layers independent blocks and the whole body "
-        "runs for times passes; stack = static expanded stack (not a loop): times independent layers. / "
-        "loop = 循环节点：循环体含 body_layers 个独立权重块，整组执行 times 遍；"
-        "stack = 静态展开堆叠（非循环）：按 times 展开独立层。",
+        "旧版字段：loop 语义迁移为 Repeat 循环体 + Loop 控制器 + 反馈接线；"
+        "stack = 静态展开堆叠（非循环）：按 times 展开独立层。新项目不再写 mode。 / "
+        "Legacy field: loop semantics migrate to Repeat(body) + Loop(controller) + feedback "
+        "wiring; stack = static expanded stack (not a loop): times independent layers. New "
+        "projects do not write mode.",
+        "Legacy field: loop semantics migrate to Repeat(body) + Loop(controller) + feedback "
+        "wiring; stack = static expanded stack (not a loop): times independent layers. New "
+        "projects do not write mode. / "
+        "旧版字段：loop 语义迁移为 Repeat 循环体 + Loop 控制器 + 反馈接线；"
+        "stack = 静态展开堆叠（非循环）：按 times 展开独立层。新项目不再写 mode。",
     ),
-    "param.Repeat.body_layers.label": ("循环体层数 / Body layers", "Body layers / 循环体层数"),
+    "param.Repeat.body_layers.label": ("循环体层数（旧版） / Body layers (legacy)", "Body layers (legacy) / 循环体层数（旧版）"),
     "param.Repeat.body_layers.hint": (
-        "循环体包含的独立 Transformer Block 个数（每块权重各不相同）；每一遍依次执行全部 body_layers 块。"
-        "Looped 预设为 16 层 × 2 遍。 / "
-        "Number of independent Transformer blocks in the loop body (each has its own weights); "
-        "every pass runs all body_layers blocks in order. The Looped preset is 16 layers × 2 passes.",
-        "Number of independent Transformer blocks in the loop body (each has its own weights); "
-        "every pass runs all body_layers blocks in order. The Looped preset is 16 layers × 2 passes. / "
-        "循环体包含的独立 Transformer Block 个数（每块权重各不相同）；每一遍依次执行全部 body_layers 块。"
-        "Looped 预设为 16 层 × 2 遍。",
+        "旧版字段：迁移为 Repeat 循环体的 times（独立层数）与 Loop 控制器的执行遍数；"
+        "新结构没有 Loop.body_layers。 / "
+        "Legacy field: migrates to the Repeat body's times (independent layers) plus the Loop "
+        "controller's pass count; the new structure has no Loop.body_layers.",
+        "Legacy field: migrates to the Repeat body's times (independent layers) plus the Loop "
+        "controller's pass count; the new structure has no Loop.body_layers. / "
+        "旧版字段：迁移为 Repeat 循环体的 times（独立层数）与 Loop 控制器的执行遍数；"
+        "新结构没有 Loop.body_layers。",
     ),
     "param.Repeat.times.label": ("执行遍数 / Execution passes", "Execution passes / 执行遍数"),
     "param.Repeat.times.hint": (
-        "整个循环体（body_layers 个独立层）顺序执行多少遍；不等于物理层数。"
-        "值写 $n_layers 时跟随全局 n_layers，运行时 num_loops 可覆盖执行遍数"
-        "（若有组件不跨遍共享，则受 times 上限约束）。 / "
-        "How many passes execute the whole loop body (body_layers independent layers); this is "
-        "NOT the physical layer count. $n_layers follows the global n_layers and runtime num_loops "
-        "overrides the passes (capped by times when a component is not shared across passes).",
-        "How many passes execute the whole loop body (body_layers independent layers); this is "
-        "NOT the physical layer count. $n_layers follows the global n_layers and runtime num_loops "
-        "overrides the passes (capped by times when a component is not shared across passes). / "
-        "整个循环体（body_layers 个独立层）顺序执行多少遍；不等于物理层数。"
-        "值写 $n_layers 时跟随全局 n_layers，运行时 num_loops 可覆盖执行遍数"
-        "（若有组件不跨遍共享，则受 times 上限约束）。",
+        "Loop 控制器的执行遍数：整个循环体区域顺序执行多少遍；不等于物理层数。"
+        "静态 Repeat 堆叠中 times 是展开的独立层数。值写 $n_layers 时跟随全局 n_layers，"
+        "运行时 num_loops 可覆盖执行遍数（若有组件不跨遍共享，则受 times 上限约束）。 / "
+        "How many passes execute the loop body region; this is NOT the physical layer count. "
+        "On a static Repeat stack, times is the number of expanded independent layers. "
+        "$n_layers follows the global n_layers and runtime num_loops overrides the passes "
+        "(capped by times when a component is not shared across passes).",
+        "How many passes execute the loop body region; this is NOT the physical layer count. "
+        "On a static Repeat stack, times is the number of expanded independent layers. "
+        "$n_layers follows the global n_layers and runtime num_loops overrides the passes "
+        "(capped by times when a component is not shared across passes). / "
+        "Loop 控制器的执行遍数：整个循环体区域顺序执行多少遍；不等于物理层数。"
+        "静态 Repeat 堆叠中 times 是展开的独立层数。值写 $n_layers 时跟随全局 n_layers，"
+        "运行时 num_loops 可覆盖执行遍数（若有组件不跨遍共享，则受 times 上限约束）。",
     ),
     # legacy (migrated) keys: kept readable for un-migrated in-memory blueprints.
     "param.Repeat.inner_layers.label": (
@@ -143,22 +147,26 @@ _TABLE: dict[str, tuple[str, str]] = {
         "Layers per pass (legacy) / 每遍层数（旧版）",
     ),
     "param.Repeat.inner_layers.hint": (
-        "旧版字段，已迁移为 mode/body_layers 与组件级 weight_binding。 / "
-        "Legacy field, migrated to mode/body_layers plus per-component weight_binding.",
-        "Legacy field, migrated to mode/body_layers plus per-component weight_binding. / "
-        "旧版字段，已迁移为 mode/body_layers 与组件级 weight_binding。",
+        "旧版字段，已迁移为 Repeat 循环体 + Loop 控制器 + 反馈接线与组件级 weight_binding。 / "
+        "Legacy field, migrated to Repeat(body) + Loop(controller) + feedback wiring with "
+        "per-component weight_binding.",
+        "Legacy field, migrated to Repeat(body) + Loop(controller) + feedback wiring with "
+        "per-component weight_binding. / "
+        "旧版字段，已迁移为 Repeat 循环体 + Loop 控制器 + 反馈接线与组件级 weight_binding。",
     ),
     "param.Repeat.share_weights.label": (
         "权重共享（旧版） / Share weights (legacy)",
         "Share weights (legacy) / 权重共享（旧版）",
     ),
     "param.Repeat.share_weights.hint": (
-        "旧版字段，已迁移为循环模式 + 组件级权重共享；不再由 Loop 节点整体控制。 / "
-        "Legacy field, migrated to loop mode + per-component weight sharing; no longer a "
-        "whole-loop boolean.",
-        "Legacy field, migrated to loop mode + per-component weight sharing; no longer a "
-        "whole-loop boolean. / "
-        "旧版字段，已迁移为循环模式 + 组件级权重共享；不再由 Loop 节点整体控制。",
+        "旧版字段，已迁移为 Repeat 循环体 + Loop 控制器；share_weights=True 时循环体组件设为 "
+        "repeat_shared（跨遍共享），不再由 Loop 节点整体控制。 / "
+        "Legacy field, migrated to Repeat(body) + Loop(controller); share_weights=True sets the "
+        "body components repeat_shared across passes; no longer a whole-loop boolean.",
+        "Legacy field, migrated to Repeat(body) + Loop(controller); share_weights=True sets the "
+        "body components repeat_shared across passes; no longer a whole-loop boolean. / "
+        "旧版字段，已迁移为 Repeat 循环体 + Loop 控制器；share_weights=True 时循环体组件设为 "
+        "repeat_shared（跨遍共享），不再由 Loop 节点整体控制。",
     ),
     "loop.sharing.title": (
         "权重共享（跨循环遍复用） / Weight Sharing (reuse across passes)",
@@ -166,15 +174,39 @@ _TABLE: dict[str, tuple[str, str]] = {
     ),
     "loop.sharing.hint": (
         "勾选 = 该组件在所有循环遍之间复用同一组参数（repeat_shared）；"
-        "不勾选 = 每一遍拥有独立参数（unique）。修改会写到循环体各组件的 weight_binding。 / "
+        "不勾选 = 每一遍拥有独立参数（unique）。修改会写到循环体各组件的 weight_binding"
+        "（Repeat 子图组件或循环区域内的直接组件）。 / "
         "Checked = the component reuses one parameter set across all passes (repeat_shared); "
         "unchecked = every pass owns its own parameters (unique). Changes are written to the "
-        "body components' weight_binding.",
+        "body components' weight_binding (Repeat subgraph components or direct region nodes).",
         "Checked = the component reuses one parameter set across all passes (repeat_shared); "
         "unchecked = every pass owns its own parameters (unique). Changes are written to the "
-        "body components' weight_binding. / "
+        "body components' weight_binding (Repeat subgraph components or direct region nodes). / "
         "勾选 = 该组件在所有循环遍之间复用同一组参数（repeat_shared）；"
-        "不勾选 = 每一遍拥有独立参数（unique）。修改会写到循环体各组件的 weight_binding。",
+        "不勾选 = 每一遍拥有独立参数（unique）。修改会写到循环体各组件的 weight_binding"
+        "（Repeat 子图组件或循环区域内的直接组件）。",
+    ),
+    "loop.sharing.no_region": (
+        "循环体尚未接线：Loop 需要 Loop:state → 循环体入口的反馈边、该入口的外部初始边，"
+        "以及循环体末端 → Loop:x。请按此接线后再设置跨遍共享。 / "
+        "No loop region detected: Loop needs a Loop:state -> body-entry feedback edge, an "
+        "external initial edge into that same entry, and the body end feeding Loop:x.",
+        "No loop region detected: Loop needs a Loop:state -> body-entry feedback edge, an "
+        "external initial edge into that same entry, and the body end feeding Loop:x. / "
+        "循环体尚未接线：Loop 需要 Loop:state → 循环体入口的反馈边、该入口的外部初始边，"
+        "以及循环体末端 → Loop:x。请按此接线后再设置跨遍共享。",
+    ),
+    "loop.sharing.region_note": (
+        "循环体可为单个 Repeat 或多节点区域。单一 Repeat 循环体支持逐组件取消共享"
+        "（跨遍独立参数按遍复制）；多节点区域只支持全部共享，否则导出会给出明确诊断。 / "
+        "The body may be one Repeat or a multi-node region. A single-Repeat body supports "
+        "per-component unsharing (per-pass parameter copies); multi-node bodies support "
+        "all-shared only and export refuses mixed sharing with a named diagnostic.",
+        "The body may be one Repeat or a multi-node region. A single-Repeat body supports "
+        "per-component unsharing (per-pass parameter copies); multi-node bodies support "
+        "all-shared only and export refuses mixed sharing with a named diagnostic. / "
+        "循环体可为单个 Repeat 或多节点区域。单一 Repeat 循环体支持逐组件取消共享"
+        "（跨遍独立参数按遍复制）；多节点区域只支持全部共享，否则导出会给出明确诊断。",
     ),
     "loop.sharing.attention": ("Attention / 注意力", "Attention / 注意力"),
     "loop.sharing.ffn": ("FFN / 前馈", "FFN / 前馈"),
@@ -194,10 +226,12 @@ _TABLE: dict[str, tuple[str, str]] = {
     ),
     "param.Repeat.loop_norm.label": ("循环归一化 / Loop norm", "Loop norm / 循环归一化"),
     "param.Repeat.loop_norm.hint": (
-        "每遍结束时追加一个 RMSNorm；未显式设置时默认在 body_layers > 1 或 dynamic_t=True 时开启。 / "
-        "Adds an RMSNorm at the end of each pass; defaults on when body_layers > 1 or dynamic_t=True.",
-        "Adds an RMSNorm at the end of each pass; defaults on when body_layers > 1 or dynamic_t=True. / "
-        "每遍结束时追加一个 RMSNorm；未显式设置时默认在 body_layers > 1 或 dynamic_t=True 时开启。",
+        "每遍结束时在重新注入前追加一个 RMSNorm（Loop 控制器自身拥有该参数）。 / "
+        "Adds an RMSNorm after each pass before the feedback value is re-injected (owned by "
+        "the Loop controller).",
+        "Adds an RMSNorm after each pass before the feedback value is re-injected (owned by "
+        "the Loop controller). / "
+        "每遍结束时在重新注入前追加一个 RMSNorm（Loop 控制器自身拥有该参数）。",
     ),
     "param.Repeat.dynamic_t.label": ("动态遍数 / Dynamic passes", "Dynamic passes / 动态遍数"),
     "param.Repeat.dynamic_t.hint": (
@@ -268,7 +302,6 @@ LOOP_PARAMETERS: dict[str, tuple[str, ...]] = {
         "t_max",
     ),
     "Loop": (
-        "body_layers",
         "times",
         "loop_norm",
         "dynamic_t",
