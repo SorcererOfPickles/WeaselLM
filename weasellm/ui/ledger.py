@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import dearpygui.dearpygui as dpg
 
-from weasellm.compiler.weight_binding import resolve_weight_bindings
+from weasellm.compiler.loop_semantics import repeat_spec
+from weasellm.compiler.weight_binding import BINDABLE_NODE_TYPES, resolve_weight_bindings
 from weasellm.formatting import format_params
 from weasellm.ui.diagram import MOD_COMMENT_EN, MOD_COMMENT_ZH
 from weasellm.ui.i18n import is_en
@@ -84,20 +85,42 @@ def _resolved_repeat_times(node: object, blueprint: object) -> int:
 
 
 def _has_weight_shared_loop(blueprint: object) -> bool:
-    """True when any graph owns a fully-tied ``Repeat`` (a loop model)."""
+    """True when any graph owns a Loop node (``Repeat.mode="loop"``)."""
     return any(
         getattr(node, "type", None) == "Repeat"
-        and bool(getattr(node, "params", {}).get("share_weights", False))
+        and repeat_spec(getattr(node, "params", {}), blueprint).is_loop
         for graph in _all_graphs(blueprint)
         for node in getattr(graph, "nodes", [])
     )
 
 
+def _loop_components_shared(blueprint: object, node: object) -> tuple[bool, bool]:
+    """(any_shared, any_unique) over the bindable components of a loop body."""
+    params = getattr(node, "params", {})
+    spec = repeat_spec(params, blueprint)
+    if spec.is_loop and spec.legacy_all_shared:
+        return True, False
+    sg = getattr(blueprint, "subgraphs", {}).get(str(params.get("subgraph", "")))
+    if sg is None:
+        return False, False
+    plan = resolve_weight_bindings(blueprint)
+    shared = unique = False
+    for sn in sg.nodes:
+        if sn.type not in BINDABLE_NODE_TYPES:
+            continue
+        bt = plan.get(str(params.get("subgraph", "")), sn.id)
+        if bt is not None and bt.mode != "unique":
+            shared = True
+        else:
+            unique = True
+    return shared, unique
+
+
 def loop_chip_status(blueprint: object) -> tuple[str, bool]:
     """Telemetry label/active flag for genuine repeated execution.
 
-    Only a fully-tied ``Repeat`` with more than one pass actually re-executes a block.
-    Layers that merely share FFN weights (``Repeat(share_weights=False)`` with
+    Only a Loop node with more than one pass actually re-executes its body.
+    Layers that merely share FFN weights in a static stack (``mode="stack"`` with
     ``repeat_shared`` bindings, e.g. ``selectively_tied`` / ``photon_mod_loop``) are
     not loops, so they show ``LOOP: N/A``.
     """
@@ -106,11 +129,9 @@ def loop_chip_status(blueprint: object) -> tuple[str, bool]:
         for node in getattr(graph, "nodes", []):
             if getattr(node, "type", None) != "Repeat":
                 continue
-            if not bool(getattr(node, "params", {}).get("share_weights", False)):
-                continue
-            times = _resolved_repeat_times(node, blueprint)
-            if times > 1:
-                passes += times
+            spec = repeat_spec(getattr(node, "params", {}), blueprint)
+            if spec.is_loop and spec.times > 1:
+                passes += spec.times
     if passes:
         return f"LOOP: FULL ×{passes}", True
     return "LOOP: N/A", False
@@ -118,10 +139,23 @@ def loop_chip_status(blueprint: object) -> tuple[str, bool]:
 
 def tie_chip_status(blueprint: object) -> tuple[str, bool]:
     """Telemetry label/active flag for weight sharing/tying (independent of loops)."""
-    if _has_weight_shared_loop(blueprint):
-        return "TIE: FULL-TIED", True
+    has_loop_shared = False
+    for graph in _all_graphs(blueprint):
+        for node in getattr(graph, "nodes", []):
+            if getattr(node, "type", None) != "Repeat":
+                continue
+            spec = repeat_spec(getattr(node, "params", {}), blueprint)
+            if not spec.is_loop:
+                continue
+            shared, unique = _loop_components_shared(blueprint, node)
+            if shared and not unique:
+                return "TIE: FULL-TIED", True
+            if shared:
+                has_loop_shared = True
     plan = resolve_weight_bindings(blueprint)
-    if any(bt.mode in ("repeat_shared", "group_shared") for bt in plan.bindings.values()):
+    if has_loop_shared or any(
+        bt.mode in ("repeat_shared", "group_shared") for bt in plan.bindings.values()
+    ):
         return "TIE: SELECTIVE", True
     return "TIE: N/A", False
 
@@ -411,7 +445,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
                 dpg.add_text(f"  {txt}", parent=parent_tag, wrap=355, color=col)
 
         is_moe = any(n.type == "MoE" for sg in state.blueprint.subgraphs.values() for n in sg.nodes)
-        is_looped = any(n.type == "Repeat" and bool(n.params.get("share_weights", False)) for n in state.blueprint.graph.nodes)
+        is_looped = _has_weight_shared_loop(state.blueprint)
         is_sw = any(n.type == "Attention" and n.params.get("mask_type") == "sliding_window" for sg in state.blueprint.subgraphs.values() for n in sg.nodes)
         dpg.add_separator(parent=parent_tag)
         dpg.add_text("Notes:", parent=parent_tag, color=(255, 215, 130))
@@ -428,10 +462,11 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
             dpg.add_text("• MoE enabled: large total capacity, only top-k experts run per token.", parent=parent_tag, wrap=330, color=(180, 235, 180))
         if is_looped:
             dpg.add_text(
-                f"• Weight-shared loop: one block of unique parameters executed "
-                f"{lf.execution_depth} pass(es) per forward (execution passes / 执行遍数 = "
-                "Repeat.times, runtime num_loops overrides the pass count); physical depth "
-                f"stays {lf.physical_depth}.",
+                f"• Loop node: {lf.physical_depth} distinct block(s) with unique weights "
+                f"executed for {lf.execution_depth} block execution(s) per forward "
+                f"(execution depth = Repeat.times × body_layers; runtime num_loops overrides "
+                f"the pass count); shared components are counted once, per-component "
+                f"weight_binding decides cross-pass sharing.",
                 parent=parent_tag,
                 wrap=330,
                 color=(180, 235, 180),
@@ -466,7 +501,7 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
 
         # Plain-language architecture commentary
         is_moe = any(n.type == "MoE" for sg in state.blueprint.subgraphs.values() for n in sg.nodes)
-        is_looped = any(n.type == "Repeat" and bool(n.params.get("share_weights", False)) for n in state.blueprint.graph.nodes)
+        is_looped = _has_weight_shared_loop(state.blueprint)
         is_sw = any(n.type == "Attention" and n.params.get("mask_type") == "sliding_window" for sg in state.blueprint.subgraphs.values() for n in sg.nodes)
         dpg.add_separator(parent=parent_tag)
         dpg.add_text("架构点评:", parent=parent_tag, color=(255, 215, 130))
@@ -483,9 +518,10 @@ def render_ledger_panel(parent_tag: int | str, state: AppState, show_header: boo
             dpg.add_text("• 已启用多专家分工：总参数大但每次只激活部分专家，推理更快。", parent=parent_tag, wrap=330, color=(180, 235, 180))
         if is_looped:
             dpg.add_text(
-                f"• 已启用权重共享循环：唯一参数量只有一套，每次前向执行 {lf.execution_depth} 遍"
-                f"（执行遍数 = Repeat.times，运行时可用 num_loops 覆盖）；"
-                f"物理深度保持 {lf.physical_depth}。",
+                f"• 已启用 Loop 节点：{lf.physical_depth} 个不同权重的层，每次前向执行 "
+                f"{lf.execution_depth} 个层执行（执行深度 = Repeat.times × body_layers，"
+                f"运行时可用 num_loops 覆盖遍数）；每个组件由自己的 weight_binding "
+                f"决定是否跨遍共享，共享组件只计一次。",
                 parent=parent_tag,
                 wrap=330,
                 color=(180, 235, 180),

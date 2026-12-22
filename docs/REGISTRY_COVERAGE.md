@@ -72,7 +72,7 @@ These were genuine under-counts discovered by the audit; the ledger now matches
 1. `SDPA_Core` had no `count_params`; a hand-written L3 graph using `qk_norm` /
    `value_residual` was silently under-counted by `n_layers * (2*head_dim + 1)`.
 2. `Attention.value_residual` emits one scalar `lam_v` that the ledger never counted (+1 per attention module).
-3. A full-tie loop (`Repeat(share_weights=True)` with `dynamic_t` / `inner_layers>1` / `loop_norm`) emits one `<id>_loop_norm` RMSNorm per Repeat node (`+d_model`, e.g. Huginn's recurrent block).
+3. A Loop node (`Repeat.mode="loop"` with `dynamic_t` / `body_layers>1` / `loop_norm`) emits one `<id>_loop_norm` RMSNorm per Repeat node (`+d_model`, e.g. Huginn's recurrent block); unless `loop_norm=False` is set explicitly, as in the Looped preset (16 layers × 2 passes, no extra norm, unique params = Llama's 208,978,944). A Loop node owns `body_layers` physical blocks (default 1) executed `times` passes; per-component `weight_binding` decides cross-pass sharing. Legacy `share_weights`/`inner_layers` migrate to `mode`/`body_layers`.
 4. `ffn_only` MoD routers were never counted: codegen wraps each `SwiGLU` of the subgraph in `MoDWrapper`, adding one `dim`-wide router per block instance.
 5. `repeat_shared` weight binding was deduplicated across the *whole blueprint*; the emitted ties are per `Repeat` invocation, so two `Repeat` nodes over the same subgraph (PHOTON `enc1` + `enc2`) each instantiate their own shared group.
 6. L3 overrides previously assumed "parameter-equivalent to the native module"; they are now counted node-by-node, so a hand-written MLA-in-L3 graph is exact.

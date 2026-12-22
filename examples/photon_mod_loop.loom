@@ -349,7 +349,7 @@
         "params": {
           "subgraph": "llama_block",
           "times": "$n_layers",
-          "share_weights": false,
+          "mode": "stack",
           "scalable": true,
           "mod_capacity": 0.5,
           "mod_scope": "ffn_only"
@@ -382,7 +382,7 @@
         "params": {
           "subgraph": "llama_block",
           "times": "$n_layers",
-          "share_weights": false,
+          "mode": "stack",
           "scalable": true
         },
         "position": [
@@ -468,7 +468,7 @@
         "params": {
           "subgraph": "local_dec_block",
           "times": 2,
-          "share_weights": false,
+          "mode": "stack",
           "scalable": false
         },
         "position": [

@@ -205,7 +205,7 @@ selectively_tied / photon_mod_loop; `photon` is available through the CLI
 | Preset | Idea | Parameters |
 |---|---|---|
 | `llama` | Llama-style baseline (GQA / RoPE / SwiGLU) | 208,978,944 (209.0 M) |
-| `looped` | One block executed N times (all weights shared) | 43,782,144 (43.8 M) |
+| `looped` | Loop node: 16 independent body layers × 2 passes; per-component Attention/FFN/Norm sharing across passes (unique weights per layer); 16-layer body FLOPs 2×, total 1.76× Llama | 208,978,944 (209.0 M) |
 | `selectively_tied` | FFN shared, Attention unique per pass (not a loop) | 51,652,608 (51.7 M) |
 | `photon` | Two-level chunk compression + local decoder | 432,388,096 (432.4 M) |
 | `photon_mod_loop` | PHOTON + FFN-only MoD + selective FFN weight sharing (not a loop) | 180,731,904 (180.7 M) |
@@ -216,7 +216,7 @@ selectively_tied / photon_mod_loop; `photon` is available through the CLI
 
 | Verification | Result | Evidence |
 |---|---|---|
-| Test suite | `pytest -q` → **850 passed, 2 skipped** | This repository's `main`; see [TESTING.md](TESTING.md) |
+| Test suite | `pytest -q` → **881 passed, 2 skipped** | This repository's `main`; see [TESTING.md](TESTING.md) |
 | GUI dogfood | `python scripts/gui_dogfood.py` → **exit 0 (8/8 workflows)** | [docs/GUI_DOGFOOD.md](docs/GUI_DOGFOOD.md) |
 | RC2: five architectures hand-built from blank projects | **209/209** checks across the five projects: save/rebuild/reload, full+proxy export, independent-environment forward/backward, real-corpus training and checkpoint resume, node-id rename invariance, rejection of illegal architectures | [docs/RC2_ACCEPTANCE.md](docs/RC2_ACCEPTANCE.md) |
 | Exported-model GPU validation | 9 exported models × RTX 4070 / V100: **45/45** device×precision matrix combinations PASS (RTX 4070: FP32/FP16/BF16; V100: FP32/FP16, BF16 explicitly refused). Each combination had 20/20 effective updates, 0 skipped, 0 non-finite gradients. Additional linear-attention overflow-input and resume checks all PASS | [docs/GPU_EXPORT_VALIDATION.md](docs/GPU_EXPORT_VALIDATION.md) |

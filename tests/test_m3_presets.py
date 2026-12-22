@@ -22,12 +22,19 @@ def test_looped_preset_shared_weights() -> None:
 
     inf = infer_shapes_and_ledger(res.blueprint, dag)
     assert not inf.diagnostics
-    # Shared weights: body_params should be ~1 layer, not 16 layers
-    assert inf.ledger.body_params < 15_000_000
+    # 16 distinct layers (unique weights) executed for 2 passes: params equal the
+    # 16-layer Llama body, physical depth 16, execution depth 32.
+    assert inf.ledger.body_params == 176_210_944
+    assert inf.ledger.total_params == 208_978_944
+    assert dag.total_residual_layers == 16
+    assert dag.execution_residual_layers == 32
 
     art = generate_pytorch(res.blueprint, dag)
     ast.parse(art.model_py)
-    assert "_n_loops_layers = int(num_loops) if num_loops is not None else 16" in art.model_py
+    assert "self.layers = nn.ModuleList([Subgraph_LlamaBlock() for _ in range(16)])" in art.model_py
+    assert "_n_loops_layers = int(num_loops) if num_loops is not None else 2" in art.model_py
+    assert "for _t in range(_n_loops_layers):" in art.model_py
+    assert "for _blk in self.layers:" in art.model_py
 
 
 def test_photon_preset_chunk_unchunk_and_cross_attn() -> None:

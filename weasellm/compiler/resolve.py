@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from weasellm.compiler.loop_semantics import repeat_mode_from_params
 from weasellm.schema import ArchBlueprint, LintDiagnostic, NodeDef, ParamValue
 
 
@@ -50,9 +51,20 @@ def _resolve_nodes(
                 resolved_params[k] = v
 
         if proxy and node.type == "Repeat" and bool(resolved_params.get("scalable", True)):
-            times = resolved_params.get("times", 1)
-            if isinstance(times, (int, float)) and not isinstance(times, bool):
-                resolved_params["times"] = max(1, round(int(times) * layer_ratio))
+            mode = repeat_mode_from_params(resolved_params)
+            if mode == "loop":
+                # The body block count is the physical depth of a Loop; scale that, and
+                # keep the pass count (times=2 stays 2 passes over the shrunk body).
+                body_key = "body_layers" if "body_layers" in resolved_params else "inner_layers"
+                body_layers = resolved_params.get(body_key, 1)
+                if isinstance(body_layers, (int, float)) and not isinstance(body_layers, bool):
+                    resolved_params[body_key] = max(
+                        1, round(int(body_layers) * layer_ratio)
+                    )
+            else:
+                times = resolved_params.get("times", 1)
+                if isinstance(times, (int, float)) and not isinstance(times, bool):
+                    resolved_params["times"] = max(1, round(int(times) * layer_ratio))
 
         node.params = resolved_params
 

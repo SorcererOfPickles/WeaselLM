@@ -1,6 +1,6 @@
 """The ``photon_mod_loop`` preset shares FFN weights across layers; it is not a loop.
 
-Like ``selectively_tied``, its layers are independent (``Repeat(share_weights=False)``)
+Like ``selectively_tied``, its layers are independent (``Repeat.mode="stack"``)
 and only the SwiGLU/FFN weights are shared across layers
 (``weight_binding.mode=repeat_shared``); nothing is executed repeatedly.  The stored
 preset key and module name stay ``photon_mod_loop`` for compatibility, but every
@@ -46,7 +46,8 @@ def test_preset_meta_says_not_a_loop_and_structure_is_unchanged() -> None:
     repeats = [n for n in bp.graph.nodes if n.type == "Repeat"]
     assert repeats
     for node in repeats:
-        assert node.params["share_weights"] is False
+        assert node.params["mode"] == "stack"
+        assert "share_weights" not in node.params
     enc1 = next(n for n in bp.graph.nodes if n.id == "enc1")
     assert enc1.params["mod_capacity"] == 0.5
     assert enc1.params["mod_scope"] == "ffn_only"

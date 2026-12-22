@@ -1,9 +1,9 @@
-"""Loop settings are labelled as execution passes (执行遍数), not layer count.
+"""Loop node labels and the per-component Weight Sharing controls.
 
-The user-facing Inspector must say **执行遍数 / Execution passes** for ``Repeat.times``
-(and **每遍层数 / Layers per pass** for ``inner_layers``) while the stored parameter
-keys stay exactly ``times`` / ``inner_layers``.  The ledger depth line must spell out
-``execution=N passes`` for a fully-tied loop model.
+The Inspector says **循环体层数 / Body layers** for the loop body and
+**执行遍数 / Execution passes** for ``times``; Weight Sharing is a separate section
+with per-component checkboxes that write each body node's ``weight_binding``.  The
+ledger depth line spells out ``execution=N passes`` for a Loop model.
 """
 
 from __future__ import annotations
@@ -55,15 +55,16 @@ def _texts(root: str) -> list[str]:
     return out
 
 
-def _looped_state(times: int = 8):
+def _looped_state(times: int = 8, body_layers: int | None = None):
     state = AppState()
     state.load_preset("looped")
     gc = state.blueprint.global_config
     gc.vocab_size, gc.d_model, gc.n_heads, gc.n_kv_heads = 256, 64, 4, 2
-    gc.n_layers = times
+    gc.n_layers = body_layers or 16
     repeat = next(n for n in state.blueprint.graph.nodes if n.type == "Repeat")
     repeat.params["times"] = times
-    repeat.params["share_weights"] = True
+    repeat.params["body_layers"] = body_layers if body_layers is not None else "$n_layers"
+    repeat.params["mode"] = "loop"
     repeat.params["scalable"] = False
     state.recompute()
     return state, repeat
@@ -123,20 +124,52 @@ def test_real_inspector_labels_times_as_execution_passes_and_keeps_key(dpg_conte
     )
 
 
-def test_real_inspector_labels_other_loop_parameters_bilingual(dpg_context) -> None:
-    state, repeat = _looped_state(times=4)
+def test_real_inspector_labels_loop_body_and_sharing_controls_bilingual(dpg_context) -> None:
+    state, repeat = _looped_state(times=4, body_layers=16)
     _render_inspector(state, repeat.id)
     widgets = _widgets()
 
-    assert widgets["inner_layers"][1]["label"] == "每遍层数 / Layers per pass"
-    assert widgets["share_weights"][1]["label"] == "权重共享 / Share weights"
-    assert widgets["inner_layers"][1]["user_data"] == "inner_layers"
-    assert widgets["share_weights"][1]["user_data"] == "share_weights"
+    # Loop node params: mode, body blocks, execution passes.
+    assert widgets["mode"][1]["label"] == "循环模式 / Loop mode"
+    assert widgets["body_layers"][1]["label"] == "循环体层数 / Body layers"
+    assert widgets["body_layers"][1]["user_data"] == "body_layers"
+    assert widgets["times"][1]["label"] == "执行遍数 / Execution passes"
+
+    # Per-component Weight Sharing controls (not a whole-loop boolean).
+    expected_labels = {
+        "attention": "Attention / 注意力",
+        "ffn": "FFN / 前馈",
+        "norm": "Norm / 归一化",
+    }
+    for key in ("attention", "ffn", "norm"):
+        assert f"loop_share_{key}" in widgets
+        widget_id, cfg = widgets[f"loop_share_{key}"]
+        assert cfg.get("label") == expected_labels[key]
+        assert cfg.get("user_data") == f"loop_share_{key}"
+        assert dpg.get_value(widget_id) is True, f"Looped preset shares {key} across passes"
 
     texts = "\n".join(_texts(HOST))
-    assert "share_weights=True" in texts
-    assert "物理深度" in texts
-    assert "physical depth" in texts
+    assert "循环体" in texts
+    assert "独立" in texts
+    assert "权重共享（跨循环遍复用）" in texts
+    assert "repeat_shared" in texts
+
+    # Toggling Attention off writes weight_binding=unique on the body Attention only;
+    # FFN / Norm stay repeat_shared, and nothing is hidden state.
+    attention_widget, attention_cfg = widgets["loop_share_attention"]
+    callback = attention_cfg.get("callback")
+    assert callback is not None
+    callback(attention_widget, False, "loop_share_attention")
+    sg = state.blueprint.subgraphs["llama_block"]
+    for sn in sg.nodes:
+        if sn.type == "Attention":
+            assert sn.params["weight_binding"] == {"mode": "unique"}
+        elif sn.type in ("SwiGLU", "RMSNorm"):
+            assert sn.params["weight_binding"] == {"mode": "repeat_shared"}
+    # The Inspector is rebuilt/kept in sync: FFN and Norm checkboxes remain checked.
+    widgets = _widgets()
+    assert dpg.get_value(widgets["loop_share_ffn"][0]) is True
+    assert dpg.get_value(widgets["loop_share_norm"][0]) is True
 
 
 class _LedgerStub:
@@ -171,8 +204,9 @@ def test_ledger_panel_shows_execution_passes_for_loop_model() -> None:
         for node in bp.graph.nodes:
             if node.type == "Repeat":
                 node.params["times"] = 8
-                node.params["share_weights"] = True
                 node.params["scalable"] = False
+                # Explicit single-block loop: 1 physical block x 8 passes.
+                node.params["body_layers"] = 1
         state.blueprint = bp
         state.recompute()
         tags = build_ui(state)

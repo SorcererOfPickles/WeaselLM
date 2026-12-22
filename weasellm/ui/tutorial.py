@@ -7,6 +7,7 @@ from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
+from weasellm.compiler.loop_semantics import repeat_spec
 from weasellm.ui.i18n import is_en, t
 from weasellm.ui.state import AppState
 from weasellm.ui.theme import get_tokens
@@ -83,7 +84,10 @@ def _dry_ok(s: AppState) -> bool:
 
 
 def _is_looped(s: AppState) -> bool:
-    return any(n.type == "Repeat" and bool(n.params.get("share_weights", False)) for n in s.blueprint.graph.nodes)
+    return any(
+        n.type == "Repeat" and repeat_spec(n.params, s.blueprint).is_loop
+        for n in s.blueprint.graph.nodes
+    )
 
 
 TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
@@ -128,11 +132,11 @@ TUTORIAL_STEPS: tuple[TutorialStep, ...] = (
         "llama", ("L0",),
     ),
     TutorialStep(
-        "1.3", "权重共享循环 (Looped)",
-        "理解用计算换显存的路线。",
-        "在预设菜单选「Looped (权重共享循环)」，对比右侧总参数量与 16 层独立堆叠的差别。",
-        "Looped 模型只保留一组 block 权重，前向时重复调用 N 次。参数量约等于 1 层，但前向算力仍是 N 层。",
-        "参数量与显存骤降，训练算力不变。",
+        "1.3", "Loop 节点：16 层不同权重，执行两遍",
+        "理解循环体与组件级权重共享是两件事。",
+        "在预设菜单选「Looped（16 层 × 2 遍）」，对比右侧总参数量与 Llama 16 层堆叠的差别。",
+        "Loop 节点定义循环体（16 个独立 Transformer Block）和执行遍数（2 遍）；权重共享是独立机制：在 L1 选中循环体组件，用「权重共享（跨循环遍复用）」分别勾选 Attention / FFN / Norm。Looped 预设三者都勾选，所以跨遍复用同一组权重、唯一参数量等于 16 层 Llama，前向算力是 16 层块的 2 倍。",
+        "参数量与 16 层 Llama 相同；若取消某个组件的跨遍共享，该组件每一遍会拥有独立参数，参数量随之增加。",
         "looped", ("L0",), _is_looped,
     ),
     TutorialStep(
@@ -266,9 +270,9 @@ _EN_STEPS: dict[str, tuple[str, str, str, str]] = {
     "1.2": ("GQA and KV heads", "Keep n_heads at 16 and change n_kv_heads from 4 to 2; watch the 128K memory line.",
             "KV cache = 2 x layers x n_kv_heads x head_dim x seq_len x bytes. Halving n_kv_heads halves the cache.",
             "Lower long-context memory, slightly lower attention precision."),
-    "1.3": ("Looped weight sharing", "Pick the 'Looped (shared weights)' preset and compare total params with the dense stack.",
-            "Only one block of weights is kept and applied N times, so params ~ one layer while compute stays N layers.",
-            "Params and memory drop sharply; compute unchanged."),
+    "1.3": ("Loop node: 16 layers, 2 passes", "Pick the 'Looped (16 layers × 2 passes)' preset.",
+            "The Loop node defines the loop body (16 independent Transformer blocks) and the pass count (2). Weight Sharing is separate: in L1 select the loop body components and tick Attention / FFN / Norm under 'Weight Sharing (reuse across passes)'. The Looped preset ticks all three, so unique params equal a 16-layer Llama and the body compute doubles.",
+            "Params match the 16-layer Llama; unticking a component gives every pass its own copy of that component, raising the parameter count."),
     "2.1": ("Attention mask modes", "In L2 attention, switch the mode to sliding window (then try the experimental bidirectional mask).",
             "causal = full prefix; sliding_window = last W tokens; bidirectional = non-causal, encoder/prefix only (the export warns).",
             "Long-context memory drops; a bidirectional mask sees the future and must not be used for autoregressive training."),
@@ -375,8 +379,11 @@ def compute_theoretical_delta(state: AppState) -> list[tuple[str, tuple[int, int
             lines.append(("• MTP: multi-token supervision on (no extra params)", TEXT_ACCENT))
         if any(n.type == "Repeat" and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in state.blueprint.graph.nodes):
             lines.append(("• MoD: some tokens skip the FFN only; attention always runs in full", TEXT_ACCENT))
-        if any(n.type == "Repeat" and bool(n.params.get("share_weights", False)) for n in state.blueprint.graph.nodes):
-            lines.append(("• Looped: shared weights, ~one block of params", TEXT_ACCENT))
+        if any(
+            n.type == "Repeat" and repeat_spec(n.params, state.blueprint).is_loop
+            for n in state.blueprint.graph.nodes
+        ):
+            lines.append(("• Looped: 16 distinct layers reused across 2 passes, params = 16-layer Llama", TEXT_ACCENT))
         if state.blueprint.l3_graphs:
             lines.append(("• L3 custom graph overrides some modules", TEXT_ACCENT))
         return lines
@@ -403,8 +410,11 @@ def compute_theoretical_delta(state: AppState) -> list[tuple[str, tuple[int, int
         lines.append(("• MTP: 已开启多词元预测监督（参数不增加）", TEXT_ACCENT))
     if any(n.type == "Repeat" and float(n.params.get("mod_capacity", 1.0)) < 1.0 for n in state.blueprint.graph.nodes):
         lines.append(("• MoD: 部分 token 仅跳过 FFN，Attention 始终完整执行", TEXT_ACCENT))
-    if any(n.type == "Repeat" and bool(n.params.get("share_weights", False)) for n in state.blueprint.graph.nodes):
-        lines.append(("• Looped: 权重共享，参数量约等于 1 层", TEXT_ACCENT))
+    if any(
+        n.type == "Repeat" and repeat_spec(n.params, state.blueprint).is_loop
+        for n in state.blueprint.graph.nodes
+    ):
+        lines.append(("• Looped: 16 层不同权重跨 2 遍复用，参数量等于 16 层 Llama", TEXT_ACCENT))
     if state.blueprint.l3_graphs:
         lines.append(("• L3 自定义算子已接管对应模块", TEXT_ACCENT))
 

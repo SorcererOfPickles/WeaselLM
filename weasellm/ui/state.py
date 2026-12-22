@@ -1123,7 +1123,9 @@ class AppState:
                 p_cur = dict(base_params)
                 p_cur["times"] = 1
                 p_cur["subgraph"] = new_id
-                p_cur["share_weights"] = False
+                p_cur["mode"] = "stack"
+                p_cur.pop("body_layers", None)
+                p_cur.pop("loop_norm", None)
                 cur_nid = f"{tid}_u_{self.selected_layer}"
                 chain_nodes.append(NodeDef(id=cur_nid, type="Repeat", params=p_cur, position=target_node.position))
                 if local_offset < total_times:

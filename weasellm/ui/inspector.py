@@ -7,6 +7,7 @@ from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
+from weasellm.compiler.loop_semantics import repeat_spec
 from weasellm.hardware import PROFILE_SPECS, detect_hardware_profile, resolve_profile
 from weasellm.registry.capabilities import (
     DEFAULT_MOD_ROUTING_MODE,
@@ -147,7 +148,7 @@ def _option_notes(node_type: str, parameter: str) -> tuple[list[str], str]:
 def param_display_label(node_type: str, parameter: str) -> str:
     """Visible Inspector label for ``parameter``; the stored key is never changed.
 
-    Loop-related parameters (``Repeat.times``, ``inner_layers``, ...) get a bilingual
+    Loop-related parameters (``Repeat.mode``, ``body_layers``, ``times``, ...) get a bilingual
     execution-oriented label so they cannot be mistaken for a physical layer count.
     Every other parameter keeps its raw key label.
     """
@@ -174,6 +175,7 @@ def _find_selected_node(state: AppState):
 _PLAIN_BLUEPRINT_NAMES: dict[str, str] = {
     "Llama-Style Baseline": "标准堆叠模型",
     "Looped Transformer": "循环共享模型",
+    "Looped Transformer (16 layers × 2 passes)": "16 层 × 2 遍循环模型",
     "MoE (8x2 Experts)": "多专家分工模型",
     "PHOTON Hierarchical": "分层压缩模型",
     "YOCO (跨层 KV 共享)": "跨层 KV 共享模型",
@@ -527,6 +529,82 @@ def render_inspector_panel(
                 wrap=340,
                 color=(210, 150, 120),
             )
+
+        # Loop node: per-component weight sharing across passes.  The controls write the
+        # same node-level weight_binding the compiler reads (explicit + serializable).
+        if sel_node.type == "Repeat":
+            spec = repeat_spec(sel_node.params, state.blueprint)
+            dpg.add_separator(parent=parent_tag)
+            dpg.add_text(t("loop.sharing.title"), parent=parent_tag, color=(130, 200, 255))
+            if spec.is_loop:
+                sg_name = str(sel_node.params.get("subgraph", ""))
+                sg = state.blueprint.subgraphs.get(sg_name)
+                groups = {
+                    "attention": ("Attention", "MLA", "SDPA_Core"),
+                    "ffn": ("SwiGLU", "MoE"),
+                    "norm": ("RMSNorm", "Norm"),
+                }
+                shared_labels: list[str] = []
+                for group_key, node_types in groups.items():
+                    members = [sn for sn in (sg.nodes if sg else []) if sn.type in node_types]
+                    if not members:
+                        continue
+
+                    def _is_shared(sn) -> bool:
+                        wb = sn.params.get("weight_binding")
+                        return (
+                            isinstance(wb, dict)
+                            and str(wb.get("mode", "unique"))
+                            in ("repeat_shared", "group_shared", "explicit")
+                        )
+
+                    all_shared = bool(members) and all(_is_shared(sn) for sn in members)
+
+                    def _set_group_shared(shared: bool, _members=members) -> None:
+                        state.history.push(state.blueprint)
+                        for sn in _members:
+                            sn.params["weight_binding"] = {
+                                "mode": "repeat_shared" if shared else "unique"
+                            }
+                        state.recompute()
+                        on_change()
+
+                    label = t(f"loop.sharing.{group_key}")
+                    widget = dpg.add_checkbox(
+                        label=label,
+                        default_value=all_shared,
+                        user_data=f"loop_share_{group_key}",
+                        parent=parent_tag,
+                        callback=lambda s, a, key, _cb=_set_group_shared: _cb(bool(a)),
+                    )
+                    param_widgets[f"loop_share_{group_key}"] = widget
+                    if all_shared:
+                        shared_labels.append(label)
+                dpg.add_text(
+                    t(
+                        "loop.sharing.summary",
+                        blocks=spec.body_layers,
+                        passes=spec.times,
+                        execution=spec.execution_count,
+                        shared=", ".join(shared_labels) if shared_labels else "—",
+                    ),
+                    parent=parent_tag,
+                    wrap=340,
+                    color=(180, 235, 180),
+                )
+                dpg.add_text(
+                    t("loop.sharing.hint"),
+                    parent=parent_tag,
+                    wrap=340,
+                    color=(150, 190, 230),
+                )
+            else:
+                dpg.add_text(
+                    t("loop.sharing.stack_note"),
+                    parent=parent_tag,
+                    wrap=340,
+                    color=(150, 190, 230),
+                )
 
         # Visible warning, not just a combo tooltip: a leaky MoD router on an
         # autoregressive path is a training defect, and export/Wind Tunnel will refuse it.

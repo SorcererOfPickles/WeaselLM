@@ -61,6 +61,11 @@ def build_huginn_preset() -> ArchBlueprint:
         description="Prelude (4) -> Recurrent R(h, e) with dynamic T & truncated BPTT -> Coda (4).",
     )
     bp.subgraphs["huginn_recurrent"] = _build_recurrent_block()
+    # The recurrent Loop shares every component across its passes (the historical
+    # all-weight-shared loop).  Per-component sharing is now explicit on the body.
+    for sn in bp.subgraphs["huginn_recurrent"].nodes:
+        if sn.type in ("Attention", "SwiGLU", "RMSNorm"):
+            sn.params["weight_binding"] = {"mode": "repeat_shared"}
     bp.graph.nodes = [
         NodeDef(
             id="embed",
@@ -71,7 +76,7 @@ def build_huginn_preset() -> ArchBlueprint:
         NodeDef(
             id="prelude",
             type="Repeat",
-            params={"subgraph": "llama_block", "times": 4, "share_weights": False, "scalable": True},
+            params={"subgraph": "llama_block", "mode": "stack", "times": 4, "scalable": True},
             position=(240.0, 180.0),
         ),
         NodeDef(
@@ -79,8 +84,9 @@ def build_huginn_preset() -> ArchBlueprint:
             type="Repeat",
             params={
                 "subgraph": "huginn_recurrent",
+                "mode": "loop",
+                "body_layers": 1,
                 "times": 4,
-                "share_weights": True,
                 "scalable": True,
                 "dynamic_t": True,
                 "t_mean": 4.0,
@@ -93,7 +99,7 @@ def build_huginn_preset() -> ArchBlueprint:
         NodeDef(
             id="coda",
             type="Repeat",
-            params={"subgraph": "llama_block", "times": 4, "share_weights": False, "scalable": True},
+            params={"subgraph": "llama_block", "mode": "stack", "times": 4, "scalable": True},
             position=(240.0, 380.0),
         ),
         NodeDef(

@@ -9,8 +9,8 @@ def build_photon_mod_loop_preset() -> ArchBlueprint:
     """Build a PHOTON preset with MoD (capacity=0.5, ffn_only) on enc1 and repeat_shared SwiGLU.
 
     The SwiGLU/FFN weights are shared across layers, but the graph is not a loop:
-    ``Repeat(share_weights=False)`` expands independent layers and nothing executes
-    repeatedly.  The preset key ``photon_mod_loop`` is kept for compatibility.
+    the expanded stack (``Repeat.mode="stack"``) holds independent layers and nothing
+    executes repeatedly.  The preset key ``photon_mod_loop`` is kept for compatibility.
     """
     bp = build_photon_preset()
     bp.meta = ArchMeta(

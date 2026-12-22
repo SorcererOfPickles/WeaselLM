@@ -41,7 +41,15 @@ def _compile_moe(times: int | None = None, share_weights: bool | None = None):
                     node.params["times"] = times
                     node.params["scalable"] = False
                 if share_weights is not None:
-                    node.params["share_weights"] = share_weights
+                    # Loop node (1 body block x times passes) with every body component
+                    # shared across passes; the old share_weights=True meaning.
+                    node.params["mode"] = "loop" if share_weights else "stack"
+                    node.params["body_layers"] = 1
+    if share_weights:
+        for sg in bp.subgraphs.values():
+            for sn in sg.nodes:
+                if sn.type in ("Attention", "SwiGLU", "MoE", "RMSNorm"):
+                    sn.params["weight_binding"] = {"mode": "repeat_shared"}
     res = resolve_blueprint(bp, proxy=True)
     dag = analyze_dag(res.blueprint)
     assert not dag.diagnostics

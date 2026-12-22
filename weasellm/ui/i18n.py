@@ -32,7 +32,7 @@ _TABLE: dict[str, tuple[str, str]] = {
     "file.export_png": ("导出当前画布图片 (PNG)", "Export Canvas as PNG"),
     # presets
     "preset.llama": ("Llama（标准堆叠）", "Llama (standard stack)"),
-    "preset.looped": ("Looped（权重共享循环）", "Looped (shared weights)"),
+    "preset.looped": ("Looped（16 层 × 2 遍）", "Looped (16 layers × 2 passes)"),
     "preset.moe": ("MoE（多专家分工）", "MoE (mixture of experts)"),
     "preset.yoco": ("YOCO（跨层 KV 共享）", "YOCO (shared KV)"),
     "preset.selectively_tied": ("Selectively Tied（选择性权重共享，非循环）", "Selectively Tied (FFN shared, not a loop)"),
@@ -95,50 +95,109 @@ _TABLE: dict[str, tuple[str, str]] = {
     "crumb.back": ("返回此层级", "Go back to this level"),
     # diagram
     "arch.standard": ("标准堆叠架构", "Standard Stack"),
-    "arch.looped": ("循环共享架构", "Looped (shared weights)"),
+    "arch.looped": ("16 层 × 2 遍循环架构", "Looped (16 layers × 2 passes)"),
     "arch.yoco": ("YOCO 跨层 KV 共享架构", "YOCO (shared KV)"),
     "arch.title": ("{name}  |  共 {n} 层（点击任意层可钻入查看）", "{name}  |  {n} layers (click a layer to dive in)"),
-    # loop parameter labels / hints (display-only: stored keys stay times/inner_layers/...).
+    # loop parameter labels / hints (display-only: stored keys stay mode/body_layers/times/...).
     # Both languages are always present so the distinction is visible in either UI mode.
+    "param.Repeat.mode.label": ("循环模式 / Loop mode", "Loop mode / 循环模式"),
+    "param.Repeat.mode.hint": (
+        "loop = 循环节点：循环体含 body_layers 个独立权重块，整组执行 times 遍；"
+        "stack = 静态展开堆叠（非循环）：按 times 展开独立层。 / "
+        "loop = Loop node: the body holds body_layers independent blocks and the whole body "
+        "runs for times passes; stack = static expanded stack (not a loop): times independent layers.",
+        "loop = Loop node: the body holds body_layers independent blocks and the whole body "
+        "runs for times passes; stack = static expanded stack (not a loop): times independent layers. / "
+        "loop = 循环节点：循环体含 body_layers 个独立权重块，整组执行 times 遍；"
+        "stack = 静态展开堆叠（非循环）：按 times 展开独立层。",
+    ),
+    "param.Repeat.body_layers.label": ("循环体层数 / Body layers", "Body layers / 循环体层数"),
+    "param.Repeat.body_layers.hint": (
+        "循环体包含的独立 Transformer Block 个数（每块权重各不相同）；每一遍依次执行全部 body_layers 块。"
+        "Looped 预设为 16 层 × 2 遍。 / "
+        "Number of independent Transformer blocks in the loop body (each has its own weights); "
+        "every pass runs all body_layers blocks in order. The Looped preset is 16 layers × 2 passes.",
+        "Number of independent Transformer blocks in the loop body (each has its own weights); "
+        "every pass runs all body_layers blocks in order. The Looped preset is 16 layers × 2 passes. / "
+        "循环体包含的独立 Transformer Block 个数（每块权重各不相同）；每一遍依次执行全部 body_layers 块。"
+        "Looped 预设为 16 层 × 2 遍。",
+    ),
     "param.Repeat.times.label": ("执行遍数 / Execution passes", "Execution passes / 执行遍数"),
     "param.Repeat.times.hint": (
-        "同一套权重（或每遍一层）顺序执行多少次；不等于物理层数。"
-        "值写 $n_layers 时跟随全局 n_layers，运行时 num_loops 可覆盖执行遍数。 / "
-        "How many times the same weights (or one layer per pass) execute in sequence; "
-        "this is NOT the physical layer count. $n_layers follows the global n_layers and "
-        "the runtime num_loops overrides the execution passes.",
-        "How many times the same weights (or one layer per pass) execute in sequence; "
-        "this is NOT the physical layer count. $n_layers follows the global n_layers and "
-        "the runtime num_loops overrides the execution passes. / "
-        "同一套权重（或每遍一层）顺序执行多少次；不等于物理层数。"
-        "值写 $n_layers 时跟随全局 n_layers，运行时 num_loops 可覆盖执行遍数。",
+        "整个循环体（body_layers 个独立层）顺序执行多少遍；不等于物理层数。"
+        "值写 $n_layers 时跟随全局 n_layers，运行时 num_loops 可覆盖执行遍数"
+        "（若有组件不跨遍共享，则受 times 上限约束）。 / "
+        "How many passes execute the whole loop body (body_layers independent layers); this is "
+        "NOT the physical layer count. $n_layers follows the global n_layers and runtime num_loops "
+        "overrides the passes (capped by times when a component is not shared across passes).",
+        "How many passes execute the whole loop body (body_layers independent layers); this is "
+        "NOT the physical layer count. $n_layers follows the global n_layers and runtime num_loops "
+        "overrides the passes (capped by times when a component is not shared across passes). / "
+        "整个循环体（body_layers 个独立层）顺序执行多少遍；不等于物理层数。"
+        "值写 $n_layers 时跟随全局 n_layers，运行时 num_loops 可覆盖执行遍数"
+        "（若有组件不跨遍共享，则受 times 上限约束）。",
     ),
-    "param.Repeat.inner_layers.label": ("每遍层数 / Layers per pass", "Layers per pass / 每遍层数"),
+    # legacy (migrated) keys: kept readable for un-migrated in-memory blueprints.
+    "param.Repeat.inner_layers.label": (
+        "每遍层数（旧版） / Layers per pass (legacy)",
+        "Layers per pass (legacy) / 每遍层数（旧版）",
+    ),
     "param.Repeat.inner_layers.hint": (
-        "仅在 share_weights=True（权重共享）时生效：每一遍依次执行 inner_layers 个不同的层。 / "
-        "Only effective when share_weights=True (shared weights): each pass runs "
-        "inner_layers distinct layers in sequence.",
-        "Only effective when share_weights=True (shared weights): each pass runs "
-        "inner_layers distinct layers in sequence. / "
-        "仅在 share_weights=True（权重共享）时生效：每一遍依次执行 inner_layers 个不同的层。",
+        "旧版字段，已迁移为 mode/body_layers 与组件级 weight_binding。 / "
+        "Legacy field, migrated to mode/body_layers plus per-component weight_binding.",
+        "Legacy field, migrated to mode/body_layers plus per-component weight_binding. / "
+        "旧版字段，已迁移为 mode/body_layers 与组件级 weight_binding。",
     ),
-    "param.Repeat.share_weights.label": ("权重共享 / Share weights", "Share weights / 权重共享"),
+    "param.Repeat.share_weights.label": (
+        "权重共享（旧版） / Share weights (legacy)",
+        "Share weights (legacy) / 权重共享（旧版）",
+    ),
     "param.Repeat.share_weights.hint": (
-        "True = 所有遍共用同一套权重（完全绑定，物理深度不变）；False = 每遍各自拥有独立权重"
-        "（按 times 展开，物理深度随遍数增加）。 / "
-        "True = every pass shares one set of weights (fully tied, physical depth unchanged); "
-        "False = each pass gets its own weights (expanded by times, so physical depth grows).",
-        "True = every pass shares one set of weights (fully tied, physical depth unchanged); "
-        "False = each pass gets its own weights (expanded by times, so physical depth grows). / "
-        "True = 所有遍共用同一套权重（完全绑定，物理深度不变）；False = 每遍各自拥有独立权重"
-        "（按 times 展开，物理深度随遍数增加）。",
+        "旧版字段，已迁移为循环模式 + 组件级权重共享；不再由 Loop 节点整体控制。 / "
+        "Legacy field, migrated to loop mode + per-component weight sharing; no longer a "
+        "whole-loop boolean.",
+        "Legacy field, migrated to loop mode + per-component weight sharing; no longer a "
+        "whole-loop boolean. / "
+        "旧版字段，已迁移为循环模式 + 组件级权重共享；不再由 Loop 节点整体控制。",
+    ),
+    "loop.sharing.title": (
+        "权重共享（跨循环遍复用） / Weight Sharing (reuse across passes)",
+        "Weight Sharing (reuse across passes) / 权重共享（跨循环遍复用）",
+    ),
+    "loop.sharing.hint": (
+        "勾选 = 该组件在所有循环遍之间复用同一组参数（repeat_shared）；"
+        "不勾选 = 每一遍拥有独立参数（unique）。修改会写到循环体各组件的 weight_binding。 / "
+        "Checked = the component reuses one parameter set across all passes (repeat_shared); "
+        "unchecked = every pass owns its own parameters (unique). Changes are written to the "
+        "body components' weight_binding.",
+        "Checked = the component reuses one parameter set across all passes (repeat_shared); "
+        "unchecked = every pass owns its own parameters (unique). Changes are written to the "
+        "body components' weight_binding. / "
+        "勾选 = 该组件在所有循环遍之间复用同一组参数（repeat_shared）；"
+        "不勾选 = 每一遍拥有独立参数（unique）。修改会写到循环体各组件的 weight_binding。",
+    ),
+    "loop.sharing.attention": ("Attention / 注意力", "Attention / 注意力"),
+    "loop.sharing.ffn": ("FFN / 前馈", "FFN / 前馈"),
+    "loop.sharing.norm": ("Norm / 归一化", "Norm / 归一化"),
+    "loop.sharing.summary": (
+        "循环体：{blocks} 个独立块 × {passes} 遍（执行深度 {execution}）；共享组件：{shared}",
+        "Loop body: {blocks} independent blocks × {passes} passes (execution depth {execution}); "
+        "shared components: {shared}",
+    ),
+    "loop.sharing.stack_note": (
+        "当前是静态展开堆叠（非循环）：weight_binding 表示跨层共享（repeat_shared）。 / "
+        "This is a static expanded stack (not a loop): weight_binding means cross-layer "
+        "sharing (repeat_shared).",
+        "This is a static expanded stack (not a loop): weight_binding means cross-layer "
+        "sharing (repeat_shared). / "
+        "当前是静态展开堆叠（非循环）：weight_binding 表示跨层共享（repeat_shared）。",
     ),
     "param.Repeat.loop_norm.label": ("循环归一化 / Loop norm", "Loop norm / 循环归一化"),
     "param.Repeat.loop_norm.hint": (
-        "每遍结束时追加一个 RMSNorm；未显式设置时默认在 inner_layers > 1 或 dynamic_t=True 时开启。 / "
-        "Adds an RMSNorm at the end of each pass; defaults on when inner_layers > 1 or dynamic_t=True.",
-        "Adds an RMSNorm at the end of each pass; defaults on when inner_layers > 1 or dynamic_t=True. / "
-        "每遍结束时追加一个 RMSNorm；未显式设置时默认在 inner_layers > 1 或 dynamic_t=True 时开启。",
+        "每遍结束时追加一个 RMSNorm；未显式设置时默认在 body_layers > 1 或 dynamic_t=True 时开启。 / "
+        "Adds an RMSNorm at the end of each pass; defaults on when body_layers > 1 or dynamic_t=True.",
+        "Adds an RMSNorm at the end of each pass; defaults on when body_layers > 1 or dynamic_t=True. / "
+        "每遍结束时追加一个 RMSNorm；未显式设置时默认在 body_layers > 1 或 dynamic_t=True 时开启。",
     ),
     "param.Repeat.dynamic_t.label": ("动态遍数 / Dynamic passes", "Dynamic passes / 动态遍数"),
     "param.Repeat.dynamic_t.hint": (
@@ -186,10 +245,12 @@ _TABLE: dict[str, tuple[str, str]] = {
 }
 
 #: Loop-related parameters whose Inspector label/hint is localized.  This table is
-#: **display-only**: the stored parameter keys (``times``, ``inner_layers``, ...) and
-#: their values in a blueprint/export are never renamed.
+#: **display-only**: the stored parameter keys (``mode``, ``body_layers``, ``times``, ...)
+#: and their values in a blueprint/export are never renamed.
 LOOP_PARAMETERS: dict[str, tuple[str, ...]] = {
     "Repeat": (
+        "mode",
+        "body_layers",
         "times",
         "inner_layers",
         "share_weights",

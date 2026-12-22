@@ -183,7 +183,7 @@ class LintDiagnostic(BaseModel):
 | **MoE** | `x -> out` | `dim`, `num_experts`, `top_k`, `mult` | Keep | Top-K Router + Expert FFN；**返回 `(out, aux_loss)` 函数式透传，严禁内部 `append` 副作用** |
 | **Linear** | `x -> out` | `in_dim`, `out_dim`, `bias`, `tie_weights`, `tie_to` | `[..., in] -> [..., out]` | `nn.Linear`；若 `tie_to` 指向 `TokenEmbedding` 则生成权重共享且账本归为 Head 参数 |
 | **Add** | `a, b -> out` | `mode` (`"add"` \| `"weighted"` \| `"gated"`) | `shape(a) == shape(b)`（同一序列轴且比例一致）| `a + b` / Learnable Weight / Sigmoid Gate |
-| **Repeat** | Dynamic (继承 `subgraph`) | `subgraph`, `times`, `share_weights`, `scalable` | Recursive | `share_weights=False` 生成 `nn.ModuleList`；`True` 生成共享权重循环 |
+| **Repeat** | Dynamic (继承 `subgraph`) | `subgraph`, `mode` (`loop` \| `stack`), `body_layers`, `times`, `scalable`；组件级共享由 subgraph 节点的 `weight_binding` 控制 | Recursive | `mode="loop"` 是 Loop 节点：循环体 `body_layers` 个独立权重块 × `times` 遍；`mode="stack"` 静态展开 `times` 个独立层。`weight_binding.repeat_shared`（Loop 内=跨遍共享；Stack 内=跨层共享）、`unique`（独立）。旧 `share_weights`/`inner_layers` 迁移为上述字段 |
 | **Chunk** | `x -> out` | `chunk_size` (`k`), `method` (`"concat_proj"` \| `"mean_pool"`), `out_dim`, `pad_to_multiple` | `[B, S, D] -> [B, S/k, D_out]` | 自动 `F.pad` 到 `k` 的倍数；**`mean_pool` 必须使用 `pad_mask` 做 masked mean**；显式产出并记录 `orig_len` 张量/元数据 |
 | **Unchunk** | `x -> out` | `chunk_size` (`k`), `method` (`"repeat"` \| `"linear_split"`), `out_dim`, `source_chunk` | `[B, S/k, D] -> [B, S, D_out]` | Repeat / LinearSplit + Reshape，**读取配对 `source_chunk` 传入的显式 `orig_len` 精确切片还原** |
 
@@ -260,17 +260,22 @@ the four rules below are normative and are enforced by tests.
    Regression: `tests/test_moe_router_gradient.py`.
 3. **Loop depth.** Four quantities are distinct and reported by the ledger, the exported
    `config.json` (`depth` block), the Wind Tunnel fidelity report and the docs:
-   **物理深度 physical depth** (distinct block sets; a fully-tied loop is 1),
-   **执行遍数 execution passes** (= execution depth; `times × inner_layers` for a tied
-   loop, `times` for a non-shared expansion), **唯一参数量 unique parameter count**
-   (loops/ties never multiply it) and **执行 FLOPs execution FLOPs** (scales with
-   execution depth). `num_loops` (runtime 执行遍数 override) must be an integer
-   in `[1, 1024]`; `0`, negatives, booleans and non-integers raise `ValueError` in the
-   generated model, and `Repeat.times`/`inner_layers` are lint errors. The Inspector
-   labels `Repeat.times` as **执行遍数 / Execution passes** and `Repeat.inner_layers` as
-   **每遍层数 / Layers per pass**; the labels are display-only and the stored keys
-   (`times`, `inner_layers`, …) never change. `inner_layers` only takes effect when
-   `share_weights=True`. Residual-output
+   **物理深度 physical depth** (distinct block sets; a Loop node is `body_layers`),
+   **执行遍数 execution passes** (= execution depth; `times × body_layers` for a Loop,
+   `times` for a static stack), **唯一参数量 unique parameter count** (a component shared
+   across passes counts once per body block; an unshared component counts once per pass)
+   and **执行 FLOPs execution FLOPs** (scales with execution depth). `num_loops`
+   (runtime 执行遍数 override) must be an integer in `[1, 1024]`; `0`, negatives,
+   booleans and non-integers raise `ValueError` in the generated model, and
+   `Repeat.times`/`Repeat.body_layers` are lint errors. A hybrid Loop (at least one
+   component `unique`) additionally caps `num_loops <= times` because only `times`
+   per-pass copies exist. The Inspector labels `Repeat.mode` as **循环模式 / Loop mode**,
+   `Repeat.body_layers` as **循环体层数 / Body layers**, and `Repeat.times` as
+   **执行遍数 / Execution passes**; Weight Sharing is a separate section with per-component
+   Attention / FFN / Norm controls that write each body node's `weight_binding`. Labels are
+   display-only and the stored keys (`mode`, `body_layers`, `times`, …) never change.
+   Legacy `share_weights`/`inner_layers` migrate to `mode`/`body_layers` + body
+   `weight_binding` with warnings. Residual-output
    projections are initialised by `0.02 / sqrt(2 × execution_depth)` (previously the
    physical depth, which was wrong for loops). Regression:
    `tests/test_loop_depth_semantics.py`, `tests/test_loop_parameter_labels.py`.

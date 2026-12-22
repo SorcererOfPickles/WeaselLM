@@ -310,7 +310,9 @@ def test_fresh_loop_rejects_bad_num_loops_strictly() -> None:
         if node.type == "Repeat":
             node.params["times"] = 8
             node.params["scalable"] = False
-            node.params["share_weights"] = True
+            # Explicit single-block Loop (1 physical block x 8 passes).
+            node.params["mode"] = "loop"
+            node.params["body_layers"] = 1
     ns, source = _fresh_model(bp, "fresh_loop_validate")
     assert "_validate_num_loops" in source
     model = ns["WeaselLMModel"]()
@@ -482,7 +484,9 @@ def test_fresh_loop_residual_init_scales_with_execution_depth() -> None:
             if node.type == "Repeat":
                 node.params["times"] = times
                 node.params["scalable"] = False
-                node.params["share_weights"] = True
+                # Explicit single-block Loop (1 physical block x `times` passes).
+                node.params["mode"] = "loop"
+                node.params["body_layers"] = 1
         ns, source = _fresh_model(bp, f"loop_init_{times}")
         assert f"math.sqrt(2 * {times})" in source, "fresh export did not scale by execution depth"
         torch.manual_seed(0)

@@ -10,14 +10,14 @@ def build_selectively_tied_preset() -> ArchBlueprint:
     bp.meta = ArchMeta(
         name="Selectively Tied",
         description=(
-            "4-layer Repeat(share_weights=False) with unique Attention/RMSNorm and repeat_shared SwiGLU. "
+            "4-layer expanded stack with unique Attention/RMSNorm and repeat_shared SwiGLU. "
             "This is not a loop (layers share FFN weights; no repeated execution)."
         ),
     )
     for node in bp.graph.nodes:
         if node.type == "Repeat":
             node.params["times"] = 4
-            node.params["share_weights"] = False
+            node.params["mode"] = "stack"
     if "llama_block" in bp.subgraphs:
         for node in bp.subgraphs["llama_block"].nodes:
             if node.type in ("Attention", "RMSNorm"):

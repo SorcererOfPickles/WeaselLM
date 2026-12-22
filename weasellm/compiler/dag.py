@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 
+from weasellm.compiler.loop_semantics import repeat_spec
 from weasellm.registry.nodes import resolve_node_ports
 from weasellm.schema import ArchBlueprint, EdgeDef, LintDiagnostic, NodeDef
 
@@ -16,12 +17,13 @@ class CompiledDAG:
     Two depths, both explicit:
 
     * ``total_residual_layers`` -- **physical** depth: the number of distinct residual
-      stages the graph owns.  A fully-tied loop (1 block executed N times) is depth 1.
+      stages the graph owns.  A Loop node (``mode="loop"``) owns ``body_layers``
+      distinct blocks (default 1, executed N passes).
     * ``execution_residual_layers`` -- **execution** depth: the number of residual
-      stages actually executed per forward.  The same tied loop is depth N.
+      stages actually executed per forward.  The same Loop is ``times * body_layers``.
 
     They differ exactly when a ``Repeat`` executes its subgraph more than it owns it
-    (``times``/``inner_layers``).  Parameter counts follow the physical depth, FLOPs and
+    (``times``/``body_layers``).  Parameter counts follow the physical depth, FLOPs and
     the residual-init scale follow the execution depth.
     """
 
@@ -145,10 +147,10 @@ def _count_residual_layers(
     for node in nodes:
         if node.type == "Repeat":
             sg_id = str(node.params.get("subgraph", ""))
-            times = _numeric_int(node.params.get("times", 1), 1)
-            inner_layers = _numeric_int(node.params.get("inner_layers", 1), 1)
-            # For weight-shared loops, physical unique depth is inner_layers (not loop count T)
-            phys_count = max(1, inner_layers) if bool(node.params.get("share_weights", False)) else times
+            spec = repeat_spec(node.params, blueprint)
+            # Physical unique depth: loop body blocks (body_layers) for a Loop node;
+            # the expanded layer count (times) for a static stack.
+            phys_count = max(1, spec.physical_count)
             if sg_id in blueprint.subgraphs and sg_id not in visited:
                 inner = _count_residual_layers(
                     blueprint.subgraphs[sg_id].nodes,
@@ -168,9 +170,9 @@ def _count_execution_layers(
 ) -> int:
     """Residual stages executed per forward, with every Repeat fully expanded.
 
-    A ``Repeat`` executes its subgraph ``times`` times; when weights are shared and
-    ``inner_layers > 1`` it executes that many distinct blocks per iteration, so the
-    execution count is ``times * inner_layers``.  Nested repeats multiply the same way.
+    A Loop node executes its body of ``body_layers`` distinct blocks ``times`` times,
+    so the execution count is ``times * body_layers``; a stack executes ``times``
+    layers.  Nested repeats multiply the same way.
     """
     if visited is None:
         visited = set()
@@ -179,9 +181,8 @@ def _count_execution_layers(
         if node.type != "Repeat":
             continue
         sg_id = str(node.params.get("subgraph", ""))
-        times = max(1, _numeric_int(node.params.get("times", 1), 1))
-        inner_layers = max(1, _numeric_int(node.params.get("inner_layers", 1), 1))
-        exec_count = times * (inner_layers if bool(node.params.get("share_weights", False)) else 1)
+        spec = repeat_spec(node.params, blueprint)
+        exec_count = max(1, spec.execution_count)
         if sg_id in blueprint.subgraphs and sg_id not in visited:
             inner = _count_execution_layers(
                 blueprint.subgraphs[sg_id].nodes,

@@ -13,6 +13,7 @@ from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
+from weasellm.compiler.loop_semantics import repeat_spec
 from weasellm.registry.capabilities import DEFAULT_MOD_ROUTING_MODE
 from weasellm.registry.nodes import NODE_REGISTRY, resolve_node_ports
 from weasellm.schema import ArchBlueprint, NodeType, SymbolicDim, TensorShape
@@ -1176,16 +1177,21 @@ def render_node_canvas(
 
             plain = _PLAIN_NAMES.get(node.type, node.type) if not is_en() else node.type
             if node.type == "Repeat":
-                raw_t = node.params.get("times", n_layers_val)
-                t_val = n_layers_val if raw_t == "$n_layers" else raw_t
-                shared = bool(node.params.get("share_weights", False))
-                if is_en():
-                    label = f"{plain} (shared x{t_val})" if shared else f"{plain} (x{t_val} layers)"
-                elif plain_mode:
-                    label = f"{plain} (↻ 循环 {t_val} 次)" if shared else f"{plain} (× {t_val} 层)"
+                spec = repeat_spec(node.params, blueprint)
+                if spec.is_loop:
+                    if is_en():
+                        label = f"{plain} (Loop: {spec.body_layers} blocks × {spec.times} passes)"
+                    elif plain_mode:
+                        label = f"{plain} (↻ {spec.times} 遍 × {spec.body_layers} 层)"
+                    else:
+                        label = f"{plain} (Loop x{spec.times} passes × {spec.body_layers} blocks)"
                 else:
-                    mode = "共享循环" if shared else "展开堆叠"
-                    label = f"{plain} (Repeat x{t_val} [{mode}])"
+                    if is_en():
+                        label = f"{plain} (x{spec.times} layers)"
+                    elif plain_mode:
+                        label = f"{plain} (× {spec.times} 层)"
+                    else:
+                        label = f"{plain} (Repeat x{spec.times} [展开堆叠])"
             else:
                 if graph_key.startswith("L3:"):
                     if plain_mode and not is_en():
@@ -1229,7 +1235,12 @@ def render_node_canvas(
                 if plain_mode and show_desc:
                     desc = _PLAIN_DESCS.get(node.type, "")
                     if node.type == "Repeat":
-                        desc = "共享同一组参数反复思考" if node.params.get("share_weights", False) else "双击可查看内部结构"
+                        spec = repeat_spec(node.params, blueprint)
+                        desc = (
+                            "循环体在每一遍复用（权重共享按组件设置）"
+                            if spec.is_loop
+                            else "静态展开堆叠（非循环）"
+                        )
                     if desc:
                         with dpg.node_attribute(attribute_type=dpg.mvNode_Attr_Static):
                             dpg.add_text(desc, color=tok["text_secondary"])

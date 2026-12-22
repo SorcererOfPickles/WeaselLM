@@ -49,6 +49,7 @@ something else.
 
 from __future__ import annotations
 
+from weasellm.compiler.weight_binding import BINDABLE_NODE_TYPES
 from weasellm.registry.capabilities import (
     CAUSAL_MOD_ROUTING_MODES,
     DEFAULT_MOD_ROUTING_MODE,
@@ -157,6 +158,98 @@ def canonicalize_legacy_blueprint(blueprint: ArchBlueprint) -> tuple[ArchBluepri
     return canonical, diagnostics
 
 
+def _migrate_legacy_repeat_loop(
+    blueprint: ArchBlueprint, diagnostics: list[LintDiagnostic]
+) -> None:
+    """Rewrite legacy ``Repeat.share_weights`` / ``inner_layers`` into the new model.
+
+    * ``share_weights=True``: the old fully-tied loop becomes a Loop with
+      ``mode="loop"``, ``body_layers=inner_layers`` and every bindable body component
+      set to ``weight_binding={"mode": "repeat_shared"}`` (shared across passes).
+    * ``share_weights=False`` (or absent): the old expanded stack becomes
+      ``mode="stack"``; ``inner_layers`` was ignored and is dropped.
+    """
+    # How each body subgraph is used by legacy Repeats: a subgraph shared by a
+    # share_weights=True loop and a share_weights=False stack cannot carry both sharing
+    # policies, so the loop gets a private clone of the body.
+    legacy_refs: dict[str, list[tuple[object, bool]]] = {}
+    for _scope, graph in _iter_graphs(blueprint):
+        for node in graph.nodes:
+            if node.type != "Repeat":
+                continue
+            if "share_weights" not in node.params and "inner_layers" not in node.params:
+                continue
+            sg_name = str(node.params.get("subgraph", ""))
+            legacy_refs.setdefault(sg_name, []).append(
+                (node, bool(node.params.get("share_weights", False)))
+            )
+
+    for scope, graph in _iter_graphs(blueprint):
+        where = f" in graph {scope!r}" if scope is not None else ""
+        for node in graph.nodes:
+            if node.type != "Repeat":
+                continue
+            params = node.params
+            if "share_weights" not in params and "inner_layers" not in params:
+                continue
+            old_sw = bool(params.get("share_weights", False))
+            old_inner = params.get("inner_layers", 1)
+            old_times = params.get("times", 1)
+            if old_sw:
+                params["mode"] = "loop"
+                params["body_layers"] = old_inner
+                sg_name = str(params.get("subgraph", ""))
+                # If any legacy stack also uses this body subgraph, give this loop its
+                # own clone so marking every component repeat_shared does not change
+                # the stack's unique weights.
+                others = [sw for ref, sw in legacy_refs.get(sg_name, []) if ref is not node]
+                if any(not sw for sw in others) and sg_name in blueprint.subgraphs:
+                    base = f"{sg_name}_loop"
+                    new_sg = base
+                    idx = 1
+                    while new_sg in blueprint.subgraphs:
+                        idx += 1
+                        new_sg = f"{base}_{idx}"
+                    blueprint.subgraphs[new_sg] = blueprint.subgraphs[sg_name].model_copy(
+                        deep=True
+                    )
+                    params["subgraph"] = new_sg
+                    sg_name = new_sg
+                sg = blueprint.subgraphs.get(sg_name)
+                if sg is not None:
+                    for sn in sg.nodes:
+                        if sn.type in BINDABLE_NODE_TYPES:
+                            sn.params["weight_binding"] = {"mode": "repeat_shared"}
+                message = (
+                    f"Repeat node '{node.id}'{where}: legacy share_weights=True, "
+                    f"inner_layers={old_inner!r}, times={old_times!r} migrated to a Loop node: "
+                    f"mode='loop', body_layers={old_inner!r} (independent blocks), times={old_times!r} "
+                    "passes; every body component (Attention/FFN/Norm/...) was set to "
+                    "weight_binding={'mode': 'repeat_shared'} (weights shared across passes, "
+                    "unique per body layer). Save the project to persist the migration."
+                )
+            else:
+                params["mode"] = "stack"
+                params.pop("inner_layers", None)
+                message = (
+                    f"Repeat node '{node.id}'{where}: legacy share_weights=False, "
+                    f"inner_layers={old_inner!r}, times={old_times!r} migrated to a static "
+                    f"expanded stack: mode='stack', times={old_times!r}. inner_layers was ignored "
+                    "by the old stack semantics and was dropped; existing weight_binding entries "
+                    "(e.g. repeat_shared FFN) are unchanged. Save the project to persist the migration."
+                )
+            params.pop("share_weights", None)
+            params.pop("inner_layers", None)
+            diagnostics.append(
+                LintDiagnostic(
+                    node_id=node.id,
+                    subgraph_id=scope,
+                    level="warn",
+                    message=message,
+                )
+            )
+
+
 def migrate_legacy_blueprint(
     blueprint: ArchBlueprint,
 ) -> tuple[ArchBlueprint, list[LintDiagnostic]]:
@@ -231,4 +324,5 @@ def migrate_legacy_blueprint(
                         ),
                     )
                 )
+    _migrate_legacy_repeat_loop(migrated, diagnostics)
     return migrated, diagnostics

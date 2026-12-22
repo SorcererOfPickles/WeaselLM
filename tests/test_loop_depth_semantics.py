@@ -46,7 +46,10 @@ def _tied_loop(times: int, *, scalable: bool = False):
         if node.type == "Repeat":
             node.params["times"] = times
             node.params["scalable"] = scalable
-            node.params["share_weights"] = True
+            # Explicitly construct the single-block Loop (1 physical block, N passes)
+            # instead of relying on the Looped preset (16 distinct blocks x 2 passes).
+            node.params["mode"] = "loop"
+            node.params["body_layers"] = 1
     return resolve_blueprint(bp).blueprint
 
 
@@ -95,7 +98,8 @@ def test_exported_config_states_all_four_depth_quantities(tmp_path: Path) -> Non
         if node.type == "Repeat":
             node.params["times"] = 4
             node.params["scalable"] = False
-            node.params["share_weights"] = True
+            node.params["mode"] = "loop"
+            node.params["body_layers"] = 1
     export_blueprint(bp, tmp_path)
     cfg = json.loads((tmp_path / "full_model" / "config.json").read_text(encoding="utf-8"))
     depth = cfg["depth"]
@@ -117,7 +121,8 @@ def test_num_loops_is_validated_in_the_generated_model(tmp_path: Path) -> None:
         if node.type == "Repeat":
             node.params["times"] = 2
             node.params["scalable"] = False
-            node.params["share_weights"] = True
+            node.params["mode"] = "loop"
+            node.params["body_layers"] = 1
     export_blueprint(bp, tmp_path)
     source = (tmp_path / "full_model" / "model.py").read_text(encoding="utf-8")
     assert "num_loops = _validate_num_loops(num_loops)" in source

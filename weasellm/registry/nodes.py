@@ -100,10 +100,11 @@ class ModelSemantics:
     layers: tuple[str, ...] = ()
     final_norm: tuple[str, ...] = ()
     extra_heads: tuple[str, ...] = ()
-    #: Physical residual depth: distinct residual stages owned by the graph (a
-    #: fully-tied loop owns one block set no matter how many execution passes it
-    #: runs).  This is the authoritative ``SEMANTICS["n_layers"]`` value and the
-    #: exported ``config.semantics.n_layers``.
+    #: Physical residual depth: distinct residual stages owned by the graph (a Loop
+    #: node owns ``body_layers`` block sets -- default 1 -- no matter how many
+    #: execution passes ``times`` runs; a static stack owns ``times`` layers).  This
+    #: is the authoritative ``SEMANTICS["n_layers"]`` value and the exported
+    #: ``config.semantics.n_layers``.
     n_layers: int = 1
     #: Design-time layer count (``global_config.n_layers``, the ``$n_layers``
     #: variable).  For a loop / short Repeat expansion this legitimately differs
@@ -1098,7 +1099,18 @@ def _repeat_validate_config(
                 "message": "Repeat subgraph must be non-empty",
             }
         ]
-    for name in ("times", "inner_layers"):
+    if "mode" in p and str(p.get("mode")) not in ("loop", "stack"):
+        return [
+            {
+                "node_id": node_id,
+                "subgraph_id": subgraph_id,
+                "level": "error",
+                "message": (
+                    f"Repeat mode must be 'loop' or 'stack', got {p.get('mode')!r}"
+                ),
+            }
+        ]
+    for name in ("times", "body_layers", "inner_layers"):
         if name not in p:
             continue
         issues = _validate_loop_depth(node_id, name, p[name], subgraph_id)
@@ -1380,14 +1392,16 @@ def _repeat_count_params(p: dict[str, Any], ctx: ResourceContext) -> tuple[int, 
     * block-scoped MoD owns one router per scheduled layer
     """
     dim = int(ctx.d_model)
-    times = max(1, int(p.get("times", 1)))
-    share_weights = bool(p.get("share_weights", False))
-    inner_layers = max(1, int(p.get("inner_layers", 1))) if share_weights else 1
-    use_loop_norm = bool(p.get("loop_norm", inner_layers > 1 or bool(p.get("dynamic_t", False))))
-    owned = dim if (share_weights and use_loop_norm) else 0
+    from weasellm.compiler.loop_semantics import repeat_spec
+
+    spec = repeat_spec(p)
+    use_loop_norm = bool(
+        p.get("loop_norm", spec.is_loop and (spec.body_layers > 1 or bool(p.get("dynamic_t", False))))
+    )
+    owned = dim if (spec.is_loop and use_loop_norm) else 0
     mod_cap = float(p.get("mod_capacity", 1.0))
     if mod_cap < 1.0 and str(p.get("mod_scope", "block")) == "block":
-        owned += dim * (times if not share_weights else inner_layers)
+        owned += dim * spec.copies_per_pass
     return (owned, owned, 0)
 
 
@@ -1803,9 +1817,9 @@ _RAW_NODE_REGISTRY: dict[NodeType, NodeSpec] = {
         outputs=("out",),
         default_params={
             "subgraph": "",
+            "mode": "stack",
             "times": "$n_layers",
-            "share_weights": False,
-            "inner_layers": 1,
+            "body_layers": 1,
             "param_scope": "per_layer",
             "scalable": True,
             # MoD is a wrapper modifier, not a node (see the registry's "MoD" note).

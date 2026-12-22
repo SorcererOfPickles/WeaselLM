@@ -1095,8 +1095,8 @@ def _depth_of_graph(nodes: list[dict], subgraphs: dict, variables: dict, proxy: 
                     physical: bool, visited: set[str] | None = None) -> int:
     """Recursive physical/execution depth of one graph (Repeat expanded per mode).
 
-    * physical depth: distinct block sets (a fully-tied loop counts ``inner_layers``, not T)
-    * execution depth: block executions per forward (``times * inner_layers`` when tied)
+    * physical depth: distinct block sets (Loop counts ``body_layers``, static stack counts T)
+    * execution depth: block executions per forward (``body_layers * times`` for a Loop)
     """
     visited = set() if visited is None else visited
     total = 0
@@ -1109,14 +1109,22 @@ def _depth_of_graph(nodes: list[dict], subgraphs: dict, variables: dict, proxy: 
             times = int(times)
         except (TypeError, ValueError):
             times = 1
-        try:
-            inner_layers = max(1, int(_resolve_scalar(params.get("inner_layers", 1), variables)))
-        except (TypeError, ValueError):
-            inner_layers = 1
-        if proxy and bool(params.get("scalable", True)):
-            times = max(1, round(times * ratio))
-        tied = bool(params.get("share_weights", False))
-        count = max(1, inner_layers) if (tied and physical) else times * (inner_layers if tied else 1)
+        mode = params.get("mode")
+        if mode is None:
+            mode = "loop" if bool(params.get("share_weights", False)) else "stack"
+        if mode == "loop":
+            body_raw = params.get("body_layers", params.get("inner_layers", 1))
+            try:
+                body_layers = max(1, int(_resolve_scalar(body_raw, variables)))
+            except (TypeError, ValueError):
+                body_layers = 1
+            if proxy and bool(params.get("scalable", True)):
+                body_layers = max(1, round(body_layers * ratio))
+            count = body_layers if physical else body_layers * times
+        else:
+            if proxy and bool(params.get("scalable", True)):
+                times = max(1, round(times * ratio))
+            count = times
         sg_id = str(params.get("subgraph", ""))
         subgraph = subgraphs.get(sg_id) if sg_id else None
         if subgraph is not None and sg_id not in visited:

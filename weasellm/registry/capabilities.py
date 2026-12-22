@@ -712,11 +712,37 @@ _TABLE: tuple[Capability, ...] = (
     ),
     _row(
         "Repeat",
+        "mode",
+        "loop",
+        SUPPORTED,
+        "Loop node: the body is body_layers independent blocks (unique weights per "
+        "block) and is executed times passes; per-component weight_binding decides "
+        "whether a component is shared across passes (repeat_shared) or separate per "
+        "pass (unique).",
+    ),
+    _row(
+        "Repeat",
+        "mode",
+        "stack",
+        SUPPORTED,
+        "Static expanded stack of times independent layers (non-loop); repeat_shared "
+        "shares a component across the expanded layers.",
+    ),
+    _row(
+        "Repeat",
+        "mode",
+        ANY_OTHER,
+        NOT_IMPLEMENTED,
+        "Only 'loop' and 'stack' exist.",
+    ),
+    _row(
+        "Repeat",
         "param_scope",
         ANY_OTHER,
         INEFFECTIVE,
         "Codegen never reads param_scope: parameter sharing is controlled by "
-        "share_weights / inner_layers / the weight_binding block.",
+        "the node-level weight_binding block (inside a Loop: repeat_shared = shared "
+        "across passes, unique = separate per pass).",
     ),
     _row(
         "SwiGLU",
@@ -1441,9 +1467,10 @@ OPEN_PARAMETER_NOTES: dict[str, str] = {
     "Linear": "in_dim/out_dim/bias/tie_weights/tie_to are numeric/boolean (validated by "
     "_linear_validate_config and the weight-binding plan); quant is a closed set above.",
     "Add": "mode is a closed set above.",
-    "Repeat": "subgraph/times/share_weights/inner_layers/loop_norm/dynamic_t/bptt_steps/"
-    "t_mean/t_min/t_max are numeric or boolean; mod_scope/routing_mode/param_scope are "
-    "closed sets above.",
+    "Repeat": "subgraph/times/body_layers/loop_norm/dynamic_t/bptt_steps/"
+    "t_mean/t_min/t_max are numeric or boolean; mode ('loop' | 'stack'), "
+    "mod_scope/routing_mode/param_scope are closed sets above. Legacy share_weights/"
+    "inner_layers are migrated to mode/body_layers + body weight_binding.",
     "Chunk": "chunk_size/in_dim/out_dim are numeric; method/pad_to_multiple are above.",
     "Unchunk": "chunk_size/in_dim/out_dim/intra_chunk_ar are numeric/boolean; "
     "method/source_chunk are above.",
@@ -1666,7 +1693,10 @@ def render_audit_markdown() -> str:
             "### `Repeat.param_scope`",
             "",
             "Codegen never reads `param_scope`: parameter sharing is controlled by",
-            "`share_weights` / `inner_layers` / the `weight_binding` block.",
+            "`Repeat.mode` (`loop` / `stack`), `body_layers`, `times`, and the node-level",
+            "`weight_binding` block (`repeat_shared` = shared across loop passes or across",
+            "expanded stack layers; `unique` = separate). Legacy `share_weights` /",
+            "`inner_layers` are migrated with warnings.",
             "",
             "## Cross-parameter refusals",
             "",

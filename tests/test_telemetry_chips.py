@@ -29,14 +29,17 @@ def test_looped_preset_reports_real_loop_and_full_tie() -> None:
     bp = build_looped_preset()
     loop_label, loop_active = ledger.loop_chip_status(bp)
     assert loop_active is True
-    assert loop_label == "LOOP: FULL ×16"
+    # The Looped preset executes its 16 distinct layers for 2 passes.
+    assert loop_label == "LOOP: FULL ×2"
     assert "SELECTIVE" not in loop_label
     assert ledger.tie_chip_status(bp) == ("TIE: FULL-TIED", True)
 
 
 def test_tied_repeat_with_one_pass_is_not_a_loop() -> None:
     bp = build_looped_preset()
-    bp.global_config.n_layers = 1
+    for node in bp.graph.nodes:
+        if node.type == "Repeat":
+            node.params["times"] = 1
     assert ledger.loop_chip_status(bp) == ("LOOP: N/A", False)
     assert ledger.tie_chip_status(bp) == ("TIE: FULL-TIED", True)
 
@@ -157,7 +160,7 @@ def test_rendered_chips_for_looped_and_llama(monkeypatch) -> None:
     assert [text for _pos, text, _kw in row_texts] == [
         "MoD TARGET N/A",
         "ACTUAL N/A",
-        "LOOP: FULL ×16",
+        "LOOP: FULL ×2",
         "TIE: FULL-TIED",
     ]
     assert chip_rects[2][2]["color"] == tokens["success"]

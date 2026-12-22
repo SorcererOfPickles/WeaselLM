@@ -192,7 +192,7 @@
         "params": {
           "subgraph": "llama_block",
           "times": "$n_layers",
-          "share_weights": false,
+          "mode": "stack",
           "scalable": true
         },
         "position": [

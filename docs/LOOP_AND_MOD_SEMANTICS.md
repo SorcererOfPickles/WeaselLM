@@ -85,29 +85,48 @@ backward pass).
 
 ## 3. Loop depth semantics
 
-A fully-tied loop (`Repeat.share_weights = True`) owns **one physical block set** and
-executes it `times` (or the runtime `num_loops`) **execution passes (执行遍数)**. Four
-quantities are kept distinct and are reported in the ledger, the exported `config.json`,
-the Wind Tunnel fidelity report and the docs:
+A **Loop node** is `Repeat` with `mode="loop"`. It defines the **loop body**
+(`body_layers` independent blocks, each with its own weights, default 1) and the
+**execution count** `times` (passes). The whole body runs `times` times (or the runtime
+`num_loops` times). **Weight Sharing is a separate, per-component mechanism**: each body
+component carries its own node-level `weight_binding`. Inside a Loop, `repeat_shared`
+means "reuse the same parameters across passes" and `unique` means "a separate parameter
+set per pass" (Attention, FFN, Norm are chosen independently). The **Looped preset** is
+`mode="loop", body_layers="$n_layers" (16), times=2, loop_norm=False`, with every body
+component (Attention / FFN / Norm) set to `repeat_shared`: 16 layers with different
+weights, executed for 2 passes (`f o f o ...` over 16 layers), with weights shared only
+across the passes. `mode="stack"` is the non-loop static expansion of `times` independent
+layers; there `repeat_shared` shares a component across the expanded layers and the
+non-loop cross-layer sharing capability is unchanged.
+
+Four quantities are kept distinct and are reported in the ledger, the exported
+`config.json`, the Wind Tunnel fidelity report and the docs:
 
 | Quantity | Definition | Where |
 |---|---|---|
-| **物理深度 physical depth** | distinct residual stages the graph owns (`Repeat` counted once, `times` ignored for tied loops) | `CompiledDAG.total_residual_layers`, `ledger.physical_depth`, `config.json.depth.physical_residual_layers`, fidelity row `physical_depth` |
-| **执行遍数 execution passes** (= execution depth) | residual stages actually executed per forward (`times × inner_layers` for a tied loop, loops expanded; `times` for a non-shared expansion) | `CompiledDAG.execution_residual_layers`, `ledger.execution_depth`, `config.json.depth.execution_residual_layers`, fidelity row `depth` |
-| **唯一参数量 unique parameter count** | every parameter tensor once; loops and ties never multiply it | `ledger.total_params`, `config.json.depth.unique_params` |
+| **物理深度 physical depth** | distinct residual stages the graph owns (`body_layers` for a Loop node; `times` for a static stack) | `CompiledDAG.total_residual_layers`, `ledger.physical_depth`, `config.json.depth.physical_residual_layers`, fidelity row `physical_depth` |
+| **执行遍数 execution passes** (= execution depth) | residual stages actually executed per forward (`times × body_layers` for a Loop; `times` for a static stack) | `CompiledDAG.execution_residual_layers`, `ledger.execution_depth`, `config.json.depth.execution_residual_layers`, fidelity row `depth` |
+| **唯一参数量 unique parameter count** | every parameter tensor once; a component shared across passes counts once per body block, an unshared component counts once per pass | `ledger.total_params`, `config.json.depth.unique_params` |
 | **执行 FLOPs execution FLOPs** | per token; the ledger's loop multiplier is the execution depth, so the block term scales exactly with it | `ledger.flops_per_token`, `config.json.depth.flops_per_token` |
 
 The Inspector exposes these same quantities without renaming any stored parameter:
 
 | Stored key | Visible label | Meaning |
 |---|---|---|
-| `Repeat.times` | 执行遍数 / Execution passes | how many times the block runs in sequence (not the physical layer count) |
-| `Repeat.inner_layers` | 每遍层数 / Layers per pass | distinct blocks per pass; only effective when `share_weights = True` |
-| `Repeat.share_weights` | 权重共享 / Share weights | `True` keeps one weight set for all passes; `False` expands `times` independent layers |
+| `Repeat.mode` | 循环模式 / Loop mode | `loop` = Loop node (body + pass count); `stack` = static expanded stack (not a loop) |
+| `Repeat.body_layers` | 循环体层数 / Body layers | independent blocks in the loop body (unique weights per block) |
+| `Repeat.times` | 执行遍数 / Execution passes | how many passes execute the whole body (not the physical layer count); runtime `num_loops` overrides it |
+| `Repeat.weight_binding` on each body component | Weight Sharing (reuse across passes) | `repeat_shared` = shared across loop passes; `unique` = separate per pass. The Inspector's Weight Sharing section has per-component Attention / FFN / Norm controls that write these bindings |
 | `Repeat.loop_norm`, `dynamic_t`, `bptt_steps`, `t_mean`, `t_min`, `t_max` | 循环归一化 / 动态遍数 / 截断反传遍数 / … | loop-normalisation, dynamic pass count and truncated-BPTT knobs |
 
 These labels are display-only: `.loom` files, exported code, `config.json` and the
-runtime `num_loops` argument keep the raw keys `times`, `inner_layers`, ….
+runtime `num_loops` argument keep the raw keys `mode`, `body_layers`, `times`, ….
+Legacy blueprints with `Repeat.share_weights` / `inner_layers` are migrated on load and
+export (with warnings): `share_weights=True, inner_layers=K, times=T` becomes a Loop with
+`body_layers=K`, `times=T` and every body component `repeat_shared`;
+`share_weights=False` becomes `mode="stack"` (inner_layers was ignored and is dropped).
+If a legacy loop body subgraph is also used by a stack, the loop gets a private copy of
+the body so the two sharing policies do not collide.
 
 Measured for the small tied-loop probe (d_model 64, vocab 256, llama block):
 
@@ -123,6 +142,29 @@ that reason (it is not 8 because the fixed term is not looped). The exported
 `config.json` for a `times=4` loop states `physical 1 / execution 4 / unique params
 61,696 / FLOPs 4,654,720`.
 
+**Looped preset (16 layers × 2 passes).** The preset's Repeat is
+`mode="loop", body_layers="$n_layers" (16), times=2, loop_norm=False`; its body
+components Attention / SwiGLU / RMSNorm carry
+`weight_binding={"mode": "repeat_shared"}` (shared across passes, unique per body layer).
+Its full-size ledger is:
+
+| Quantity | Looped preset | 16-layer Llama |
+|---|---|---|
+| physical depth | 16 | 16 |
+| execution depth | 32 (16 × 2) | 16 |
+| unique params | 208,978,944 | 208,978,944 |
+| body params | 176,210,944 | 176,210,944 |
+| execution FLOPs/token | 1,438,320,640 | 817,465,344 |
+
+The 16-layer body term is exactly 2× Llama's (the 16 blocks are executed twice); the
+root cost (embedding/LM head/MTP/final norm) is paid once, so the ledger total is
+1.759× Llama (`1,438,320,640 / 817,465,344`). The exported model emits
+`nn.ModuleList([Subgraph_LlamaBlock() for _ in range(16)])` and
+`for _t in range(2): for _blk in self.layers: ...`; `num_loops=3` runs the same 16
+blocks for 3 passes. Residual init uses the execution depth 32 (`sqrt(2 * 32)`). The
+preset is defined in `weasellm/presets/looped.py`; `tests/test_looped_preset_semantics.py`
+pins these numbers and the runtime behaviour.
+
 ### 3.0 Config field semantics (design-time vs physical)
 
 The exported `config.json` states two different notions of depth explicitly:
@@ -131,16 +173,21 @@ The exported `config.json` states two different notions of depth explicitly:
   **design-time** `global_config` value (the `$n_layers` variable). It is kept for
   backward compatibility and describes what the blueprint *asked for*.
 * **`semantics.n_layers`** is the **physical residual depth** the generated model
-  actually exposes as `model.SEMANTICS["n_layers"]` (distinct block sets; a fully-tied
-  loop is `1`). `semantics.design_n_layers` records the design-time value, and the
+  actually exposes as `model.SEMANTICS["n_layers"]` (distinct block sets; a Loop node is
+  its `body_layers` — 1 for a one-block Loop, 16 for the Looped preset).
+  `semantics.design_n_layers` records the design-time value, and the
   `semantics` block also carries the actual `n_heads` / `n_kv_heads` (plus their
   design-time counterparts). The `semantics` block is the authoritative model semantics.
 * **`depth`** records all four quantities above: `physical_residual_layers`,
   `execution_residual_layers`, `unique_params`, `flops_per_token`.
 
 For a looped model the top-level design `n_layers` and the physical
-`semantics.n_layers` legitimately differ (e.g. design `8`, physical `1`, execution
-`8`). The exported trainer (`exports/train.py`) checks compatibility against the
+`semantics.n_layers` can legitimately differ (e.g. design `8`, physical `1`, execution
+`8` for a one-block Loop with `mode="loop", body_layers=1, times=8`). The Looped preset
+has design 16, physical 16 (`body_layers=16`), and execution 32 (`times=2`), so its
+top-level `n_layers` equals `semantics.n_layers` while
+`depth.execution_residual_layers` differs. The exported
+trainer (`exports/train.py`) checks compatibility against the
 authoritative `semantics` block / `model.SEMANTICS` (including physical depth and the
 `depth.physical_residual_layers` consistency check), and compares the top-level
 design fields against the model's `design_n_layers` / `design_n_heads` /
@@ -151,19 +198,24 @@ A config whose `vocab_size`, `d_model`, head counts, physical depth (`n_layers` 
 ### 3.1 `num_loops` validation (执行遍数 override)
 
 `WeaselLMModel.forward(..., num_loops=None)` overrides the blueprint's `times` (执行遍数)
-for tied loops. It is validated once, before any block runs:
+for Loop nodes. It is validated once, before any block runs:
 
 * `None` → use the blueprint's `times`;
 * must be an integer in `[1, 1024]` (`MAX_NUM_LOOPS` / `MAX_LOOP_DEPTH`);
 * `0`, negative values, booleans, non-integers (including `"3"` and `2.5`) and values
   above 1024 raise `ValueError` naming the contract. `1024` is the documented upper
-  bound: one execution is a full sequential pass (一遍) over the block set, so a larger
+  bound: one execution is a full sequential pass (一遍) over the body, so a larger
   number is a typo, not a model.
+* Additional cap for a **hybrid** Loop (at least one component is `unique`, i.e. not
+  shared across passes): only `times` per-pass copies exist, so `num_loops > times`
+  raises `ValueError`; `num_loops <= times` runs that many passes. A Loop whose
+  components are all shared across passes has no such cap (the same body modules are
+  reused for any pass count).
 
-The blueprint-side `Repeat.times` / `inner_layers` follow the same contract
+The blueprint-side `Repeat.times` / `Repeat.body_layers` follow the same contract
 (`registry/nodes.py::_repeat_validate_config`), reported as a lint error instead of an
-exception. `inner_layers` (每遍层数) only takes effect when `share_weights=True`; a
-non-shared `Repeat` expands `times` independent layers and ignores `inner_layers`.
+exception. `body_layers` is the number of independent blocks in the Loop body; for a
+static stack (`mode="stack"`) it is ignored and `times` independent layers are emitted.
 
 ### 3.2 Residual initialisation (finding)
 
@@ -173,7 +225,8 @@ change `depth` was the **physical** depth; for a tied loop that is 1 regardless 
 many times the projection is applied, so the residual stream grew `sqrt(times)` too fast
 as the loop unrolled. This was wrong: the relevant depth is the number of times the
 residual projection is applied per forward, i.e. the **execution depth / 执行遍数**. The emitted
-constant now uses `execution_residual_layers` (e.g. `sqrt(2 * 8)` for a loop of 8) and
+constant now uses `execution_residual_layers` (e.g. `sqrt(2 * 8)` for a one-block loop
+of 8, `sqrt(2 * 32)` for the Looped preset's 16 layers × 2 passes) and
 `tests/test_loop_depth_semantics.py` proves both the emitted constant and the empirical
 parameter std ratio (1/sqrt(8)).
 

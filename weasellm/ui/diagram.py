@@ -16,6 +16,7 @@ from typing import Callable, Iterable
 
 import dearpygui.dearpygui as dpg
 
+from weasellm.compiler.loop_semantics import repeat_spec
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.registry.capabilities import (
     ATTN_MODE_LABELS_ZH,
@@ -870,7 +871,7 @@ def _needs_topological_flow(state: AppState, wb_plan: WeightBindingPlan) -> bool
         if n.type == "Repeat":
             if expand_loops:
                 return True
-            if bool(n.params.get("share_weights", False)):
+            if repeat_spec(n.params, bp).is_loop:
                 return True
             if float(n.params.get("mod_capacity", 1.0)) < 1.0:
                 return True
@@ -929,7 +930,8 @@ def _expanded_pass_list(times: int) -> list[int | None]:
 def _repeat_container_height(node: NodeDef, blueprint, expand_loops: bool, zoom: float) -> int:
     """Height of a Repeat container at ``zoom`` (shared by renderer *and* camera)."""
     if expand_loops:
-        times = _repeat_times(node, blueprint)
+        spec = repeat_spec(node.params, blueprint)
+        times = spec.times
         passes = _expanded_pass_list(times)
         row_h = int(28 * zoom)
         row_gap = int(12 * zoom)
@@ -1331,20 +1333,44 @@ def _render_topological_flow(
                 y += trap_h
             elif n.type == "Repeat":
                 rh = _repeat_height(n)
-                times = _repeat_times(n, bp)
+                spec = repeat_spec(n.params, bp)
+                times = spec.times
+                body_blocks = spec.body_layers if spec.is_loop else 1
                 repeat_first_layer = layer_cursor + 1
-                layer_cursor += max(1, int(times))
-                share_w = bool(n.params.get("share_weights", False))
+                layer_cursor += max(1, int(body_blocks if spec.is_loop else times))
+                share_w = spec.is_loop
                 mod_cap = float(n.params.get("mod_capacity", 1.0))
                 sg_id = str(n.params.get("subgraph", ""))
                 sg = bp.subgraphs.get(sg_id)
 
                 attn_node = next((sn for sn in sg.nodes if sn.type == "Attention"), None) if sg else None
                 ffn_node = next((sn for sn in sg.nodes if sn.type in ("SwiGLU", "MoE")), None) if sg else None
-                abt = wb_plan.get(sg_id, attn_node.id) if attn_node is not None else None
-                fbt = wb_plan.get(sg_id, ffn_node.id) if ffn_node is not None else None
-                attn_shared = share_w or (abt is not None and abt.mode != "unique")
-                ffn_shared = share_w or (fbt is not None and fbt.mode != "unique")
+                norm_types = ("RMSNorm", "Norm")
+                attn_shared = (
+                    (wb_plan.get(sg_id, attn_node.id).mode != "unique")
+                    if attn_node is not None and wb_plan.get(sg_id, attn_node.id) is not None
+                    else False
+                )
+                ffn_shared = (
+                    (wb_plan.get(sg_id, ffn_node.id).mode != "unique")
+                    if ffn_node is not None and wb_plan.get(sg_id, ffn_node.id) is not None
+                    else False
+                )
+                norm_nodes = [sn for sn in (sg.nodes if sg else []) if sn.type in norm_types]
+                norm_shared = bool(norm_nodes) and all(
+                    (wb_plan.get(sg_id, sn.id) is not None)
+                    and wb_plan.get(sg_id, sn.id).mode != "unique"
+                    for sn in norm_nodes
+                )
+                any_shared = attn_shared or ffn_shared or norm_shared
+                all_components_shared = any_shared and not any(
+                    sn.type in ("Attention", "SwiGLU", "MoE", "RMSNorm", "Norm")
+                    and not (
+                        wb_plan.get(sg_id, sn.id) is not None
+                        and wb_plan.get(sg_id, sn.id).mode != "unique"
+                    )
+                    for sn in (sg.nodes if sg else [])
+                )
 
                 if expand_loops:
                     if mod_cap < 1.0:
@@ -1355,7 +1381,7 @@ def _render_topological_flow(
                     cur_rep_w = max(int(208 * zoom), int(rep_w * scale))
                 rx = cx - cur_rep_w // 2
 
-                cont_border = sage_color if (share_w or ffn_shared) else accent_color
+                cont_border = sage_color if any_shared else accent_color
                 rep_key = f"L0:repeat:{n.id}"
                 rep_selected = state.diagram_selected == rep_key
                 if rep_selected:
@@ -1372,13 +1398,28 @@ def _render_topological_flow(
                     cont_border,
                     thickness=2.0 if rep_selected else 1.5,
                 )
-                if share_w:
-                    tie_suffix = "  ·  WEIGHT-SHARED" if en else "  ·  全权重共享"
-                elif ffn_shared or attn_shared:
-                    tie_suffix = "  ·  SELECTIVE-TIE" if en else "  ·  选择性权重共享"
+                if spec.is_loop:
+                    shared_parts = []
+                    if attn_shared:
+                        shared_parts.append("ATTN")
+                    if ffn_shared:
+                        shared_parts.append("FFN")
+                    if norm_shared:
+                        shared_parts.append("NORM")
+                    if shared_parts:
+                        if en:
+                            tie_suffix = "  ·  SHARED ACROSS PASSES: " + "+".join(shared_parts)
+                        else:
+                            tie_suffix = "  ·  跨遍共享: " + "+".join(shared_parts)
+                    else:
+                        tie_suffix = "  ·  UNSHARED ACROSS PASSES" if en else "  ·  跨遍不共享"
+                    hdr = f"LOOP x{times} PASSES × {body_blocks} BLOCKS  [{n.id}]{tie_suffix}"
                 else:
-                    tie_suffix = ""
-                hdr = f"REPEAT x{times}  [{n.id}]{tie_suffix}"
+                    if ffn_shared or attn_shared or norm_shared:
+                        tie_suffix = "  ·  SELECTIVE-TIE" if en else "  ·  选择性权重共享"
+                    else:
+                        tie_suffix = ""
+                    hdr = f"STACK x{times}  [{n.id}]{tie_suffix}"
                 _draw_text((rx + int(10 * zoom), y + int(6 * zoom)), hdr, size=fs_sm, color=cont_border)
 
                 if expand_loops:
@@ -1623,15 +1664,19 @@ def _render_topological_flow(
                             _draw_text((pg_x + 4, iy + int(5 * zoom)), "PARAM GRP", size=max(8, fs_sm - 2), color=sage_color)
                             _draw_dashed_line((pg_x + pg_w, iy + inner_h // 2), (inner_x, iy + inner_h // 2), sage_color, thickness=1.0, dash=3.0, gap=2.0)
 
-                    # Right-side NEXT PASS loop-back arrow when share_weights=True
-                    if share_w:
+                    # Right-side NEXT PASS loop-back arrow for a Loop node
+                    if spec.is_loop and spec.all_shared_across_passes:
                         lx = rx + cur_rep_w + int(24 * zoom)
                         y_top = y + int(14 * zoom)
                         y_bot = y + rh - int(14 * zoom)
                         _draw_line((rx + cur_rep_w, y_bot), (lx, y_bot), color=sage_color, thickness=2)
                         _draw_line((lx, y_bot), (lx, y_top), color=sage_color, thickness=2)
                         _draw_arrow((rx + cur_rep_w + 2, y_top), (lx, y_top), color=sage_color, thickness=2, size=6)
-                        loop_lbl = f"NEXT PASS\nx{times}" if en else f"循环复用\nx{times}"
+                        loop_lbl = (
+                            f"NEXT PASS\nx{times} × {body_blocks}"
+                            if en
+                            else f"循环复用\n{times} 遍 × {body_blocks} 层"
+                        )
                         _draw_text((lx + int(8 * zoom), (y_top + y_bot) // 2 - int(8 * zoom)), loop_lbl, size=fs_sm, color=sage_color)
 
                 node_anchors[n.id] = (rx + cur_rep_w, y + rh // 2)
@@ -1789,7 +1834,7 @@ def render_2d_diagram(
     n_layers = max(1, gc.n_layers)
     selected = max(1, min(n_layers, state.selected_layer))
     is_looped = any(
-        n.type == "Repeat" and bool(n.params.get("share_weights", False))
+        n.type == "Repeat" and repeat_spec(n.params, state.blueprint).is_loop
         for n in state.blueprint.graph.nodes
     )
     plain = state.plain_mode

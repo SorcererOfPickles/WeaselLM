@@ -5,7 +5,8 @@ The exported config has two legitimately different notions of depth:
 * top-level ``n_layers`` -- the design-time ``global_config.n_layers``
   (``$n_layers``) kept for backward compatibility;
 * ``semantics.n_layers`` -- the PHYSICAL residual depth the generated model exposes
-  as ``SEMANTICS["n_layers"]`` (one block set for a fully-tied loop);
+  as ``SEMANTICS["n_layers"]`` (``inner_layers`` for a fully-tied loop; 16 for the
+  Looped preset);
 * ``depth`` -- physical / execution layers, unique params and execution FLOPs.
 
 The shared flat trainer must compare the authoritative ``semantics`` block (and the
@@ -49,6 +50,25 @@ def _shrink(bp, *, n_layers: int | None = None):
         gc.n_layers = n_layers
     ps = gc.proxy_scale
     ps.vocab_size, ps.d_model, ps.n_heads, ps.n_kv_heads = 64, 32, 4, 2
+    return bp
+
+
+def _single_block_loop(bp, *, n_layers: int):
+    """Explicit old-style fully-tied loop: 1 physical block x n_layers passes.
+
+    The Looped preset itself is now 16 distinct layers executed for 2 passes, so a
+    test that needs design != physical depth must construct the single-block loop on
+    purpose (mode="loop", body_layers=1, times=N, all components repeat_shared).
+    """
+    _shrink(bp, n_layers=n_layers)
+    for node in bp.graph.nodes:
+        if node.type == "Repeat":
+            node.params["mode"] = "loop"
+            node.params["body_layers"] = 1
+            node.params["times"] = "$n_layers"
+            node.params["loop_norm"] = False
+            node.params.pop("share_weights", None)
+            node.params.pop("inner_layers", None)
     return bp
 
 
@@ -99,7 +119,7 @@ def test_looped_and_photon_loop_configs_pass_trainer_compatibility(tmp_path: Pat
         if node.type == "Repeat" and node.id == "enc2":
             node.params["share_weights"] = True
     models = {
-        "loop": _shrink(build_looped_preset(), n_layers=3),
+        "loop": _single_block_loop(build_looped_preset(), n_layers=3),
         "Photon loop": photon_loop,
     }
     entries = {name: project.add_model(name, bp) for name, bp in models.items()}
@@ -184,7 +204,9 @@ def test_looped_and_photon_loop_configs_pass_trainer_compatibility(tmp_path: Pat
 )
 def test_genuinely_mismatched_config_is_still_refused(tmp_path: Path, mutate, expected) -> None:
     project = Project.create(tmp_path / "proj")
-    entry = project.add_model("loop", _shrink(build_looped_preset(), n_layers=3))
+    entry = project.add_model(
+        "loop", _single_block_loop(build_looped_preset(), n_layers=3)
+    )
     result = project.export_model(entry.model_id)
     model = _load_module(result.python_path)
     config = json.loads(result.config_path.read_text(encoding="utf-8"))
@@ -239,11 +261,13 @@ def test_config_semantics_matches_model_semantics_for_all_presets(tmp_path: Path
         assert model.SEMANTICS["n_heads"] == bp.global_config.n_heads, builder.__name__
         assert model.SEMANTICS["n_kv_heads"] == bp.global_config.n_kv_heads, builder.__name__
 
-    # Spot-check the looped preset's design/physical split.
+    # Spot-check the Looped preset: 16 distinct layers (physical depth) executed twice
+    # (execution depth 32); design n_layers is 16 and the 16 layers have unique weights.
     looped = resolve_blueprint(build_looped_preset()).blueprint
     looped_dag = analyze_dag(looped)
-    assert looped_dag.total_residual_layers == 1
-    assert looped_dag.execution_residual_layers == looped.global_config.n_layers
+    assert looped_dag.total_residual_layers == 16
+    assert looped_dag.execution_residual_layers == 32
+    assert looped.global_config.n_layers == 16
     for name in ("photon", "selectively_tied"):
         bp = resolve_blueprint(
             build_photon_preset()

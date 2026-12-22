@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 from weasellm.compiler.dag import CompiledDAG
+from weasellm.compiler.loop_semantics import repeat_spec
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.registry.capabilities import (
     CAUSAL_MOD_ROUTING_MODES,
@@ -441,6 +442,8 @@ def _infer_graph(
     emitted_diag_keys: set[str] | None = None,
     binding_scope: str = "root",
     semantics: ModelSemantics | None = None,
+    loop_body: bool = False,
+    loop_pass_mult: int = 1,
 ) -> dict[str, TensorShape]:
     if param_registry is None:
         param_registry = {}
@@ -633,8 +636,40 @@ def _infer_graph(
             if spec.count_params is not None:
                 skip_count = False
                 bt = binding_plan.get(subgraph_id, nid) if binding_plan is not None else None
+                bindable_shared = bt is not None and bt.mode != "unique"
+                base_param_mult = ctx.param_mult
+                if loop_body:
+                    # Inside a Loop: a component with a non-unique binding is shared
+                    # across passes but still owns one block per body layer (multiplier
+                    # K); unique components (and non-bindable nodes) get a separate
+                    # instance per pass (K * T).
+                    effective_mult = (
+                        base_param_mult
+                        if bindable_shared
+                        else base_param_mult * max(1, int(loop_pass_mult))
+                    )
+                else:
+                    # Static stack: repeat_shared collapses the expanded layer
+                    # multiplier to one parameter set; everything else keeps it.
+                    effective_mult = 1 if bindable_shared else base_param_mult
                 param_ctx = ctx
-                if bt is not None and bt.mode != "unique":
+                if effective_mult != ctx.param_mult:
+                    param_ctx = ResourceContext(
+                        d_model=ctx.d_model,
+                        vocab_size=ctx.vocab_size,
+                        seq_len=ctx.seq_len,
+                        param_mult=effective_mult,
+                        flops_mult=ctx.flops_mult,
+                        seq_scale=ctx.seq_scale,
+                        active_scale=ctx.active_scale,
+                        has_embed=ctx.has_embed,
+                        n_heads=ctx.n_heads,
+                        n_kv_heads=ctx.n_kv_heads,
+                        param_registry=ctx.param_registry,
+                        seen_param_ids=ctx.seen_param_ids,
+                        param_role=ctx.param_role,
+                    )
+                if bindable_shared:
                     # Bound weights are tied inside *each* Repeat invocation, so the
                     # sharing scope is the Repeat node, not the whole blueprint.
                     scoped_key = f"{bt.canonical_key}@{binding_scope}"
@@ -642,23 +677,9 @@ def _infer_graph(
                         skip_count = True
                     else:
                         seen_binding_keys.add(scoped_key)
-                        param_ctx = ResourceContext(
-                            d_model=ctx.d_model,
-                            vocab_size=ctx.vocab_size,
-                            seq_len=ctx.seq_len,
-                            param_mult=1,
-                            flops_mult=ctx.flops_mult,
-                            seq_scale=ctx.seq_scale,
-                            active_scale=ctx.active_scale,
-                            has_embed=ctx.has_embed,
-                            n_heads=ctx.n_heads,
-                            n_kv_heads=ctx.n_kv_heads,
-                            param_registry=ctx.param_registry,
-                            seen_param_ids=ctx.seen_param_ids,
-                            param_role=ctx.param_role,
-                        )
                     if (
                         not skip_count
+                        and not loop_body
                         and node.type == "SwiGLU"
                         and float(eff_p.get("mod_capacity", 1.0)) < 1.0
                     ):
@@ -696,7 +717,7 @@ def _infer_graph(
                     at_target = int(round(dense_flops * ctx.active_scale * cap))
                     label = f"{subgraph_id or 'root'}.{nid}"
                     # ``param_mult`` is the number of module instances the enclosing
-                    # Repeat executes/owns (times/times*inner_layers); it matches codegen.
+                    # Repeat executes/owns; it matches codegen.
                     instances = max(1, int(param_mult))
                     for index in range(instances):
                         row_label = label if instances == 1 else f"{label}[{index}]"
@@ -957,9 +978,10 @@ def _infer_graph(
 
         elif node.type == "Repeat":
             sg_name = str(p.get("subgraph", ""))
-            times = int(p.get("times", 1))
-            sw = bool(p.get("share_weights", False))
-            inner_layers = max(1, int(p.get("inner_layers", 1))) if sw else 1
+            spec_r = repeat_spec(p, blueprint)
+            times = spec_r.times
+            inner_layers = spec_r.body_layers
+            is_loop = spec_r.is_loop
             if sg_name not in blueprint.subgraphs:
                 diagnostics.append(
                     LintDiagnostic(
@@ -1002,26 +1024,40 @@ def _infer_graph(
                                     ),
                                 )
                             )
-                # A full-tie loop owns one extra RMSNorm (``<id>_loop_norm``); codegen
-                # inserts it for loop_norm=True, inner_layers>1 or dynamic_t.
-                use_loop_norm = bool(p.get("loop_norm", inner_layers > 1 or bool(p.get("dynamic_t", False))))
-                if sw and use_loop_norm:
+                # A Loop owns one extra RMSNorm (``<id>_loop_norm``) per Repeat node;
+                # codegen inserts it for loop_norm=True, body_layers>1 or dynamic_t.
+                use_loop_norm = bool(
+                    p.get(
+                        "loop_norm",
+                        is_loop and (inner_layers > 1 or bool(p.get("dynamic_t", False))),
+                    )
+                )
+                if is_loop and use_loop_norm:
                     ledger.body_params += dim_r * param_mult
                     ledger.active_body_params += dim_r * param_mult
-                child_param_mult = multiplier * (inner_layers if sw else times)
-                child_flops_mult = eff_flops_mult * (times * inner_layers if sw else times)
+                if is_loop:
+                    # K body blocks; unique components additionally own one copy per pass.
+                    child_param_mult = multiplier * inner_layers
+                    child_flops_mult = eff_flops_mult * (times * inner_layers)
+                    loop_pass_mult = 1 if spec_r.all_shared_across_passes else times
+                    loop_instances = inner_layers * loop_pass_mult
+                else:
+                    child_param_mult = multiplier * times
+                    child_flops_mult = eff_flops_mult * times
+                    loop_pass_mult = 1
+                    loop_instances = times
                 child_active = active_scale * (mod_cap if (mod_cap < 1.0 and mod_scope == "block") else 1.0)
                 if mod_cap < 1.0 and mod_scope == "block":
                     bt_rep = binding_plan.get(subgraph_id, nid) if binding_plan is not None else None
-                    if bt_rep is not None and bt_rep.mode != "unique":
+                    if bt_rep is not None and bt_rep.mode != "unique" and not is_loop:
                         scoped_rep_key = f"{bt_rep.canonical_key}@{binding_scope}"
                         if scoped_rep_key not in seen_binding_keys:
                             seen_binding_keys.add(scoped_rep_key)
                             ledger.body_params += dim_r
                             ledger.active_body_params += dim_r
                     else:
-                        ledger.body_params += dim_r * child_param_mult
-                        ledger.active_body_params += dim_r * child_param_mult
+                        ledger.body_params += dim_r * loop_instances * multiplier
+                        ledger.active_body_params += dim_r * loop_instances * multiplier
                     if any(n.type == "Attention" for n in sg.nodes):
                         diagnostics.append(
                             LintDiagnostic(
@@ -1048,7 +1084,7 @@ def _infer_graph(
                     multiplier=child_param_mult,
                     flops_mult=child_flops_mult,
                     active_scale=child_active,
-                    share_weights=share_weights or sw,
+                    share_weights=is_loop,
                     param_registry=param_registry,
                     seen_param_ids=seen_param_ids,
                     binding_plan=binding_plan,
@@ -1056,6 +1092,8 @@ def _infer_graph(
                     emitted_diag_keys=emitted_diag_keys,
                     binding_scope=f"{binding_scope}/{nid}" if binding_scope else nid,
                     semantics=semantics,
+                    loop_body=is_loop,
+                    loop_pass_mult=loop_pass_mult,
                 )
                 out_shapes.update(sg_out)
                 if mod_cap < 1.0 and mod_scope == "block":
@@ -1063,9 +1101,11 @@ def _infer_graph(
                     # the whole block were charged at the *target* capacity; record the
                     # dense counterpart so the measured rate can be applied per layer.
                     block_flops = int(ledger.flops_per_token - flops_before)
-                    # Instance count mirrors codegen: non-shared loops own `times`
-                    # wrappers, a tied loop owns one per inner layer.
-                    instances = max(1, int(round(child_param_mult / max(1, param_mult))))
+                    # Instance count mirrors codegen: a shared loop owns one wrapper per
+                    # body block, a hybrid loop one per block per pass, a stack `times`.
+                    instances = max(1, int(loop_instances)) if is_loop else max(
+                        1, int(round(child_param_mult / max(1, param_mult)))
+                    )
                     per_instance = int(round(block_flops / instances)) if instances else block_flops
                     dense_per_instance = (
                         int(round(per_instance / mod_cap)) if mod_cap > 0 else per_instance

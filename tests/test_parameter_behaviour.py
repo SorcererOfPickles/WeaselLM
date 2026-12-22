@@ -374,6 +374,26 @@ def _norm_type_run(value: str) -> torch.Tensor:
         return module(x).flatten()
 
 
+def _repeat_mode_signature(value: str) -> torch.Tensor:
+    """Topology signature: (body block modules, emitted runtime loop yes/no)."""
+    blueprint = _llama_small()
+    for node in blueprint.graph.nodes:
+        if node.type == "Repeat":
+            node.params["mode"] = value
+            node.params["times"] = 2
+            node.params["body_layers"] = 1
+    art = generate_pytorch(blueprint, analyze_dag(blueprint))
+    ns = _exec(art.model_py, f"probe_repeat_mode_{value}")
+    torch.manual_seed(0)
+    model = ns["WeaselLMModel"]()
+    model.train()
+    with torch.no_grad():
+        logits = model(torch.randint(0, 64, (1, 8)))
+    assert logits.shape[0] == 1 and torch.isfinite(logits).all()
+    has_runtime_loop = float("for _t in range(_n_loops_layers):" in art.model_py)
+    return torch.tensor([len(model.layers), has_runtime_loop], dtype=torch.float32)
+
+
 def _mod_scope_signature(value: str) -> torch.Tensor:
     """Topology signature: (wrappers around the block, wrappers around a SwiGLU)."""
     blueprint = _llama_small()
@@ -444,6 +464,8 @@ CASES: tuple[Case, ...] = (
     Case("SwiGLU", "routing_mode", ("legacy", "causal_threshold"), _mod_routing_run),
     Case("Repeat", "mod_scope", ("block", "ffn_only"), _mod_scope_signature,
          "emitted MoD wrapper topology"),
+    Case("Repeat", "mode", ("loop", "stack"), _repeat_mode_signature,
+         "emitted Loop runtime vs expanded stack topology"),
 )
 
 

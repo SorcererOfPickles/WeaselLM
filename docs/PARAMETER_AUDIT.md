@@ -14,14 +14,14 @@ exported module's own `__init__`, and never offered by the editor.
 
 | Status | Rows | Meaning |
 |---|---|---|
-| `SUPPORTED` | 39 | implemented; changing the value provably changes the computation |
+| `SUPPORTED` | 41 | implemented; changing the value provably changes the computation |
 | `EXPERIMENTAL` | 3 | implemented and selectable, but the semantics/numerics may change |
-| `NOT_IMPLEMENTED` | 22 | no implementation; rejected by the compiler, the runtime and the GUI |
+| `NOT_IMPLEMENTED` | 23 | no implementation; rejected by the compiler, the runtime and the GUI |
 | `UNEXPOSED` | 2 | implemented and accepted, deliberately not offered by the GUI |
 | `INEFFECTIVE` | 3 | accepted silently but never read by codegen (legacy compatibility; no warning) |
-| **capability rows** | **69** | audited enum-like values |
+| **capability rows** | **72** | audited enum-like values |
 
-Closed value sets: **22** `(node type, parameter)` pairs across **13** node types; 47 explicitly enumerated values plus the `any other value` rows that close each set. `136` audit rows cover every parameter of the 25 registered node types.
+Closed value sets: **23** `(node type, parameter)` pairs across **13** node types; 49 explicitly enumerated values plus the `any other value` rows that close each set. `138` audit rows cover every parameter of the 25 registered node types.
 
 ## What each status does
 
@@ -60,7 +60,10 @@ shows that the model still binds and runs correctly.
 ### `Repeat.param_scope`
 
 Codegen never reads `param_scope`: parameter sharing is controlled by
-`share_weights` / `inner_layers` / the `weight_binding` block.
+`Repeat.mode` (`loop` / `stack`), `body_layers`, `times`, and the node-level
+`weight_binding` block (`repeat_shared` = shared across loop passes or across
+expanded stack layers; `unique` = separate). Legacy `share_weights` /
+`inner_layers` are migrated with warnings.
 
 ## Cross-parameter refusals
 
@@ -194,17 +197,19 @@ drift from the registry's own defaults.
 
 | Parameter | Value | Status | Default | Reason |
 |---|---|---|---|---|
-| `inner_layers` | `(numeric/boolean)` | `SUPPORTED` | 1 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
+| `body_layers` | `(numeric/boolean)` | `SUPPORTED` | 1 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `mod_capacity` | `(numeric/boolean)` | `SUPPORTED` | 1.0 | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `mod_scope` | `block` | `SUPPORTED` | 'block' | Wrap the repeated block in MoDWrapper: token routing over attention + FFN. |
 | `mod_scope` | `ffn_only` | `EXPERIMENTAL` | 'block' | The capacity is propagated to every SwiGLU of the subgraph; attention stays dense. **Caveat:** Only FFN tokens are routed; the ledger charges one router per SwiGLU. Prefer this over 'block' when strict RoPE position preservation matters. |
 | `mod_scope` | `any other value` | `NOT_IMPLEMENTED` | 'block' | Only 'block' and 'ffn_only' exist; any other value emitted no MoD wrapper at all (a silent no-op). |
-| `param_scope` | `any other value` | `INEFFECTIVE` | 'per_layer' | Codegen never reads param_scope: parameter sharing is controlled by share_weights / inner_layers / the weight_binding block. |
+| `mode` | `loop` | `SUPPORTED` | 'stack' | Loop node: the body is body_layers independent blocks (unique weights per block) and is executed times passes; per-component weight_binding decides whether a component is shared across passes (repeat_shared) or separate per pass (unique). |
+| `mode` | `stack` | `SUPPORTED` | 'stack' | Static expanded stack of times independent layers (non-loop); repeat_shared shares a component across the expanded layers. |
+| `mode` | `any other value` | `NOT_IMPLEMENTED` | 'stack' | Only 'loop' and 'stack' exist. |
+| `param_scope` | `any other value` | `INEFFECTIVE` | 'per_layer' | Codegen never reads param_scope: parameter sharing is controlled by the node-level weight_binding block (inside a Loop: repeat_shared = shared across passes, unique = separate per pass). |
 | `routing_mode` | `legacy` | `SUPPORTED` | 'causal_threshold' | Training uses a static top-k over the whole sequence; eval uses the EMA threshold. The top-k is computed from every token's score, so future tokens decide which earlier tokens are processed: training-time leakage, refused by export/Wind Tunnel. **Caveat:** Not causal in training: the router ranks all 40 (or T) tokens before selecting, so token i's gate depends on tokens > i (measured prefix-logit error 0.412273 vs 8.05e-7 for causal_threshold). Kept only for explicit, labelled inference-time experimentation; generate_pytorch/export refuse it on a training path. |
 | `routing_mode` | `causal_threshold` | `SUPPORTED` | 'causal_threshold' | Every token whose score exceeds the causal EMA threshold is processed (no top-k). This is the default: each token's gate depends on that token only, so the MoD wrapper is strictly causal on a training path. |
 | `routing_mode` | `any other value` | `NOT_IMPLEMENTED` | 'causal_threshold' | Only 'legacy' and 'causal_threshold' exist; any other value behaved as causal_threshold silently. |
 | `scalable` | `(numeric/boolean)` | `SUPPORTED` | True | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
-| `share_weights` | `(numeric/boolean)` | `SUPPORTED` | False | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `subgraph` | `(numeric/boolean)` | `SUPPORTED` | '' | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 | `times` | `(numeric/boolean)` | `SUPPORTED` | `$n_layers` (= 16) | Open value (number/string/boolean/structure), no closed set: validated by this node's validate_config handler. |
 
@@ -375,7 +380,7 @@ by the node's own `validate_config` handler.
 | `MoE` | Routing is data-dependent, not an enum: top_k/num_experts are numeric and _moe_validate_config enforces 0 < top_k <= num_experts; the router is the learned gate. tests/test_parameter_behaviour.py proves top_k changes the expert assignment. |
 | `Linear` | in_dim/out_dim/bias/tie_weights/tie_to are numeric/boolean (validated by _linear_validate_config and the weight-binding plan); quant is a closed set above. |
 | `Add` | mode is a closed set above. |
-| `Repeat` | subgraph/times/share_weights/inner_layers/loop_norm/dynamic_t/bptt_steps/t_mean/t_min/t_max are numeric or boolean; mod_scope/routing_mode/param_scope are closed sets above. |
+| `Repeat` | subgraph/times/body_layers/loop_norm/dynamic_t/bptt_steps/t_mean/t_min/t_max are numeric or boolean; mode ('loop' \| 'stack'), mod_scope/routing_mode/param_scope are closed sets above. Legacy share_weights/inner_layers are migrated to mode/body_layers + body weight_binding. |
 | `Chunk` | chunk_size/in_dim/out_dim are numeric; method/pad_to_multiple are above. |
 | `Unchunk` | chunk_size/in_dim/out_dim/intra_chunk_ar are numeric/boolean; method/source_chunk are above. |
 | `Split` | dim/sizes are structural (validated by the DAG/shape inference). |

@@ -1,8 +1,8 @@
 {
   "schema_version": "0.4.0",
   "meta": {
-    "name": "Looped Transformer",
-    "description": "Weight-shared Transformer block iterated N times."
+    "name": "Looped Transformer (16 layers × 2 passes)",
+    "description": "16 distinct Transformer layers (unique weights per layer) executed for 2 passes; Attention, FFN and Norm weights are shared across the passes (f o f o ...)."
   },
   "global_config": {
     "vocab_size": 32000,
@@ -38,7 +38,10 @@
           "label": null,
           "params": {
             "dim": "$d_model",
-            "eps": 1e-6
+            "eps": 1e-6,
+            "weight_binding": {
+              "mode": "repeat_shared"
+            }
           },
           "position": [
             115.0,
@@ -56,7 +59,10 @@
             "attn_mode": "self",
             "rope_mode": "self",
             "mask_type": "causal",
-            "window_size": 512
+            "window_size": 512,
+            "weight_binding": {
+              "mode": "repeat_shared"
+            }
           },
           "position": [
             275.0,
@@ -81,7 +87,10 @@
           "label": null,
           "params": {
             "dim": "$d_model",
-            "eps": 1e-6
+            "eps": 1e-6,
+            "weight_binding": {
+              "mode": "repeat_shared"
+            }
           },
           "position": [
             445.0,
@@ -94,7 +103,10 @@
           "label": null,
           "params": {
             "dim": "$d_model",
-            "mult": 2.6667
+            "mult": 2.6667,
+            "weight_binding": {
+              "mode": "repeat_shared"
+            }
           },
           "position": [
             605.0,
@@ -191,8 +203,10 @@
         "label": null,
         "params": {
           "subgraph": "llama_block",
-          "times": "$n_layers",
-          "share_weights": true,
+          "mode": "loop",
+          "body_layers": "$n_layers",
+          "times": 2,
+          "loop_norm": false,
           "scalable": true
         },
         "position": [
