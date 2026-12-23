@@ -173,18 +173,24 @@ _TABLE: dict[str, tuple[str, str]] = {
         "Weight Sharing (reuse across passes) / 权重共享（跨循环遍复用）",
     ),
     "loop.sharing.hint": (
-        "勾选 = 该组件在所有循环遍之间复用同一组参数（repeat_shared）；"
-        "不勾选 = 每一遍拥有独立参数（unique）。修改会写到循环体各组件的 weight_binding"
-        "（Repeat 子图组件或循环区域内的直接组件）。 / "
-        "Checked = the component reuses one parameter set across all passes (repeat_shared); "
-        "unchecked = every pass owns its own parameters (unique). Changes are written to the "
-        "body components' weight_binding (Repeat subgraph components or direct region nodes).",
-        "Checked = the component reuses one parameter set across all passes (repeat_shared); "
-        "unchecked = every pass owns its own parameters (unique). Changes are written to the "
-        "body components' weight_binding (Repeat subgraph components or direct region nodes). / "
-        "勾选 = 该组件在所有循环遍之间复用同一组参数（repeat_shared）；"
-        "不勾选 = 每一遍拥有独立参数（unique）。修改会写到循环体各组件的 weight_binding"
-        "（Repeat 子图组件或循环区域内的直接组件）。",
+        "勾选 = Loop 在所有循环遍之间复用该组件的同一组参数（share_attention / share_ffn / "
+        "share_norm = True，默认开启）；不勾选 = 每一遍拥有独立参数（False，按遍复制）。"
+        "修改直接写到 Loop 节点自己的参数；循环体 Repeat 的各层始终相互独立，"
+        "不使用 body 节点的 weight_binding（那是非循环 Repeat 的跨层共享机制）。 / "
+        "Checked = the Loop reuses one parameter set for that component across all passes "
+        "(share_attention / share_ffn / share_norm = True, the default); unchecked = per-pass "
+        "copies (False). Changes are written to the Loop node's own params; the Repeat body "
+        "layers stay independent and body weight_binding (the non-loop Repeat cross-layer "
+        "mechanism) is not used.",
+        "Checked = the Loop reuses one parameter set for that component across all passes "
+        "(share_attention / share_ffn / share_norm = True, the default); unchecked = per-pass "
+        "copies (False). Changes are written to the Loop node's own params; the Repeat body "
+        "layers stay independent and body weight_binding (the non-loop Repeat cross-layer "
+        "mechanism) is not used. / "
+        "勾选 = Loop 在所有循环遍之间复用该组件的同一组参数（share_attention / share_ffn / "
+        "share_norm = True，默认开启）；不勾选 = 每一遍拥有独立参数（False，按遍复制）。"
+        "修改直接写到 Loop 节点自己的参数；循环体 Repeat 的各层始终相互独立，"
+        "不使用 body 节点的 weight_binding（那是非循环 Repeat 的跨层共享机制）。",
     ),
     "loop.sharing.no_region": (
         "循环体尚未接线：Loop 需要 Loop:state → 循环体入口的反馈边、该入口的外部初始边，"
@@ -198,23 +204,33 @@ _TABLE: dict[str, tuple[str, str]] = {
     ),
     "loop.sharing.region_note": (
         "循环体可为单个 Repeat 或多节点区域。单一 Repeat 循环体支持逐组件取消共享"
-        "（跨遍独立参数按遍复制）；多节点区域只支持全部共享，否则导出会给出明确诊断。 / "
+        "（未勾选组按遍复制）；多节点区域只支持全部共享，取消勾选会让导出给出明确诊断。"
+        "循环体 Repeat 各层相互独立；若循环体内组件带有 weight_binding，会被明确拒绝"
+        "（旧版蓝图会先迁移到 Loop 开关并移除 body binding）。 / "
         "The body may be one Repeat or a multi-node region. A single-Repeat body supports "
-        "per-component unsharing (per-pass parameter copies); multi-node bodies support "
-        "all-shared only and export refuses mixed sharing with a named diagnostic.",
+        "per-component unsharing (unchecked groups get per-pass copies); multi-node bodies "
+        "support all-shared only and unchecking a present group is refused with a named "
+        "diagnostic. Repeat body layers are independent; explicit body weight_binding inside "
+        "a Loop is rejected (legacy blueprints migrate to Loop switches and lose the body "
+        "binding first).",
         "The body may be one Repeat or a multi-node region. A single-Repeat body supports "
-        "per-component unsharing (per-pass parameter copies); multi-node bodies support "
-        "all-shared only and export refuses mixed sharing with a named diagnostic. / "
+        "per-component unsharing (unchecked groups get per-pass copies); multi-node bodies "
+        "support all-shared only and unchecking a present group is refused with a named "
+        "diagnostic. Repeat body layers are independent; explicit body weight_binding inside "
+        "a Loop is rejected (legacy blueprints migrate to Loop switches and lose the body "
+        "binding first). / "
         "循环体可为单个 Repeat 或多节点区域。单一 Repeat 循环体支持逐组件取消共享"
-        "（跨遍独立参数按遍复制）；多节点区域只支持全部共享，否则导出会给出明确诊断。",
+        "（未勾选组按遍复制）；多节点区域只支持全部共享，取消勾选会让导出给出明确诊断。"
+        "循环体 Repeat 各层相互独立；若循环体内组件带有 weight_binding，会被明确拒绝"
+        "（旧版蓝图会先迁移到 Loop 开关并移除 body binding）。",
     ),
     "loop.sharing.attention": ("Attention / 注意力", "Attention / 注意力"),
     "loop.sharing.ffn": ("FFN / 前馈", "FFN / 前馈"),
     "loop.sharing.norm": ("Norm / 归一化", "Norm / 归一化"),
     "loop.sharing.summary": (
-        "循环体：{blocks} 个独立块 × {passes} 遍（执行深度 {execution}）；共享组件：{shared}",
-        "Loop body: {blocks} independent blocks × {passes} passes (execution depth {execution}); "
-        "shared components: {shared}",
+        "循环体：{blocks} 个独立层 × {passes} 遍（执行深度 {execution}）；跨遍共享组件：{shared}",
+        "Loop body: {blocks} independent layers × {passes} passes (execution depth {execution}); "
+        "shared across passes: {shared}",
     ),
     "loop.sharing.stack_note": (
         "当前是静态展开堆叠（非循环）：weight_binding 表示跨层共享（repeat_shared）。 / "
@@ -223,6 +239,50 @@ _TABLE: dict[str, tuple[str, str]] = {
         "This is a static expanded stack (not a loop): weight_binding means cross-layer "
         "sharing (repeat_shared). / "
         "当前是静态展开堆叠（非循环）：weight_binding 表示跨层共享（repeat_shared）。",
+    ),
+    # Loop-owned across-pass sharing switches (rendered by the dedicated Weight
+    # Sharing checkboxes; these labels/hints cover tooltips and direct display).
+    "param.Loop.share_attention.label": (
+        "跨遍共享 Attention / Share Attention across passes",
+        "Share Attention across passes / 跨遍共享 Attention",
+    ),
+    "param.Loop.share_attention.hint": (
+        "勾选 = 所有循环遍复用同一组 Attention 权重（默认）；不勾选 = 每一遍独立 Attention 参数"
+        "（仅单一 Repeat 循环体，按遍复制）。 / "
+        "Checked = every pass reuses the same Attention weights (default); unchecked = each pass "
+        "owns Attention parameters (single-Repeat body only, per-pass copies).",
+        "Checked = every pass reuses the same Attention weights (default); unchecked = each pass "
+        "owns Attention parameters (single-Repeat body only, per-pass copies). / "
+        "勾选 = 所有循环遍复用同一组 Attention 权重（默认）；不勾选 = 每一遍独立 Attention 参数"
+        "（仅单一 Repeat 循环体，按遍复制）。",
+    ),
+    "param.Loop.share_ffn.label": (
+        "跨遍共享 FFN / Share FFN across passes",
+        "Share FFN across passes / 跨遍共享 FFN",
+    ),
+    "param.Loop.share_ffn.hint": (
+        "勾选 = 所有循环遍复用同一组 FFN（SwiGLU/MoE）权重（默认）；不勾选 = 每一遍独立 FFN 参数"
+        "（仅单一 Repeat 循环体，按遍复制）。 / "
+        "Checked = every pass reuses the same FFN (SwiGLU/MoE) weights (default); unchecked = "
+        "each pass owns FFN parameters (single-Repeat body only, per-pass copies).",
+        "Checked = every pass reuses the same FFN (SwiGLU/MoE) weights (default); unchecked = "
+        "each pass owns FFN parameters (single-Repeat body only, per-pass copies). / "
+        "勾选 = 所有循环遍复用同一组 FFN（SwiGLU/MoE）权重（默认）；不勾选 = 每一遍独立 FFN 参数"
+        "（仅单一 Repeat 循环体，按遍复制）。",
+    ),
+    "param.Loop.share_norm.label": (
+        "跨遍共享 Norm / Share Norm across passes",
+        "Share Norm across passes / 跨遍共享 Norm",
+    ),
+    "param.Loop.share_norm.hint": (
+        "勾选 = 所有循环遍复用同一组 Norm 权重（默认）；不勾选 = 每一遍独立 Norm 参数"
+        "（仅单一 Repeat 循环体，按遍复制）。 / "
+        "Checked = every pass reuses the same Norm weights (default); unchecked = each pass "
+        "owns Norm parameters (single-Repeat body only, per-pass copies).",
+        "Checked = every pass reuses the same Norm weights (default); unchecked = each pass "
+        "owns Norm parameters (single-Repeat body only, per-pass copies). / "
+        "勾选 = 所有循环遍复用同一组 Norm 权重（默认）；不勾选 = 每一遍独立 Norm 参数"
+        "（仅单一 Repeat 循环体，按遍复制）。",
     ),
     "param.Repeat.loop_norm.label": ("循环归一化 / Loop norm", "Loop norm / 循环归一化"),
     "param.Repeat.loop_norm.hint": (
@@ -309,6 +369,9 @@ LOOP_PARAMETERS: dict[str, tuple[str, ...]] = {
         "t_mean",
         "t_min",
         "t_max",
+        "share_attention",
+        "share_ffn",
+        "share_norm",
     ),
 }
 

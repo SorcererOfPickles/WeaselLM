@@ -10,8 +10,10 @@ from dataclasses import dataclass
 from weasellm.compiler.dag import CompiledDAG, _kahn_sort
 from weasellm.compiler.loop_regions import (
     LoopRegion,
+    component_shared_for_loop,
     edge_source_expr,
     loop_controller_times,
+    region_components,
 )
 from weasellm.compiler.loop_semantics import node_loop_spec, repeat_spec
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
@@ -1277,11 +1279,38 @@ class LearnableParamNode(nn.Module):
         return self.param
 '''
 
+#: Generic parameter-identity tie used for heterogeneous components (MoE / MLA /
+#: SDPA_Core / Chunk / ...) when a Loop body needs per-pass copies with only some
+#: components shared.  Parameters are rebound by their qualified name so the tied
+#: modules share the exact same ``nn.Parameter`` objects.
+_TIE_MODULE_PARAMS_HELPER = '''def _tie_module_params(dst: nn.Module, src: nn.Module) -> None:
+    """Bind every parameter in ``dst`` to the same object as ``src``, by name."""
+    src_params = dict(src.named_parameters())
+    for name, src_param in src_params.items():
+        parts = name.split(".")
+        parent = dst
+        ok = True
+        for part in parts[:-1]:
+            if not hasattr(parent, part):
+                ok = False
+                break
+            parent = getattr(parent, part)
+        if ok and hasattr(parent, parts[-1]):
+            setattr(parent, parts[-1], src_param)
+'''
+
 #: The complete preamble: the class library above plus the capability guards generated
 #: from :mod:`weasellm.registry.capabilities`.  Keeping them in one string means a
 #: consumer that ``exec``s the preamble directly (tests, probes) always gets the
 #: ``_require_supported`` helper the classes call.
-_PREAMBLE = _PREAMBLE_BODY + "\n\n" + render_runtime_guards() + "\n"
+_PREAMBLE = (
+    _PREAMBLE_BODY
+    + "\n\n"
+    + render_runtime_guards()
+    + "\n\n"
+    + _TIE_MODULE_PARAMS_HELPER
+    + "\n"
+)
 
 
 def _safe_ident(name: str) -> str:
@@ -2421,14 +2450,10 @@ def _emit_param_tie_stmts(dst_expr: str, src_expr: str, node_type: str, indent: 
         ]
     if node_type == "RMSNorm":
         return [f"{indent}{dst_expr}.weight = {src_expr}.weight"]
-    if node_type == "Attention":
-        return [
-            f"{indent}{dst_expr}.q_proj.weight = {src_expr}.q_proj.weight",
-            f"{indent}{dst_expr}.k_proj.weight = {src_expr}.k_proj.weight",
-            f"{indent}.v_proj.weight = {src_expr}.v_proj.weight".replace(f"{indent}.v_proj", f"{indent}{dst_expr}.v_proj"),
-            f"{indent}{dst_expr}.o_proj.weight = {src_expr}.o_proj.weight",
-        ]
-    return []
+    # Generic fallback (Attention incl. qk_norm/lam_v, MoE, MLA, SDPA_Core, Chunk,
+    # Unchunk, ...): bind every Parameter object by name so the resulting modules
+    # share tensor identity -- no component parameter is left behind per pass.
+    return [f"{indent}_tie_module_params({dst_expr}, {src_expr})"]
 
 
 def _emit_weight_binding_lines(
@@ -2474,16 +2499,19 @@ def _emit_weight_binding_lines(
         if region is not None:
             if region.hybrid and region.body_repeat_id == node.id:
                 # Pass-major copies of the Repeat stack (index = pass*K + layer).
-                # Components marked repeat_shared are tied across pass copies per
-                # layer index; unique components keep their own per-pass copy.
+                # Components whose Loop sharing switch is ON are tied across pass
+                # copies per layer index; switched-OFF groups keep their own per-pass
+                # copies.  Sharing is Loop-owned here, not body weight_binding.
                 rnid = _safe_ident(nid)
-                for sn in sg.nodes:
-                    bt = binding_plan.get(sg_name, sn.id)
-                    if (
-                        bt is None
-                        or bt.mode != "repeat_shared"
-                        or _is_l3_overridden(blueprint, sg_name, sn.id)
-                    ):
+                body_components = [
+                    sn
+                    for owner, sn in region_components(blueprint, region)
+                    if owner == node.id
+                ]
+                for sn in body_components:
+                    if not component_shared_for_loop(region, sn.type):
+                        continue
+                    if _is_l3_overridden(blueprint, sg_name, sn.id):
                         continue
                     snid = _safe_ident(sn.id)
                     for layer_index in range(times):

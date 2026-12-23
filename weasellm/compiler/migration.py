@@ -49,7 +49,6 @@ something else.
 
 from __future__ import annotations
 
-from weasellm.compiler.weight_binding import BINDABLE_NODE_TYPES
 from weasellm.registry.capabilities import (
     CAUSAL_MOD_ROUTING_MODES,
     DEFAULT_MOD_ROUTING_MODE,
@@ -174,7 +173,6 @@ _BODY_MOVE_KEYS = (
     "routing_mode",
     "param_scope",
     "scalable",
-    "weight_binding",
 )
 _LOOP_MOVE_KEYS = (
     "loop_norm",
@@ -183,6 +181,25 @@ _LOOP_MOVE_KEYS = (
     "t_mean",
     "t_min",
     "t_max",
+)
+
+#: Structural nodes with no trainable component parameters (same set as the Loop
+#: region analysis); they are never weight-sharing components.
+_STRUCTURAL_NODE_TYPES = frozenset(
+    {
+        "Add",
+        "Split",
+        "Concat",
+        "Reshape",
+        "Permute",
+        "MathOp",
+        "Activation",
+        "RoPE",
+        "MTP",
+        "TokenEmbedding",
+        "Loop",
+        "Repeat",
+    }
 )
 
 
@@ -195,6 +212,152 @@ def _clone_subgraph_for_body(blueprint: ArchBlueprint, sg_name: str) -> str:
         new_name = f"{base}_{idx}"
     blueprint.subgraphs[new_name] = blueprint.subgraphs[sg_name].model_copy(deep=True)
     return new_name
+
+
+def _derive_loop_sharing_from_components(
+    components: list[NodeDef],
+    *,
+    loop_id: str,
+    legacy_all_shared: bool,
+    diagnostics: list[LintDiagnostic],
+    body_nodes: list[NodeDef] | None = None,
+) -> dict[str, bool]:
+    """Map legacy body-component weight modes to Loop-owned switches and strip them.
+
+    Old blueprints encoded across-pass sharing on each body component's
+    ``weight_binding`` (``repeat_shared`` = shared across passes, ``unique`` /
+    absent = per-pass).  The new Loop owns ``share_attention`` / ``share_ffn`` /
+    ``share_norm``; grouping is per component type.  Repeat layers become
+    independent.  Mixed modes inside a group and non-group components are reported
+    explicitly, never silently reinterpreted.
+    """
+    from weasellm.compiler.loop_regions import (
+        component_binding_mode,
+        component_sharing_group,
+    )
+
+    groups: dict[str, list[tuple[NodeDef, str]]] = {
+        "attention": [],
+        "ffn": [],
+        "norm": [],
+        "other": [],
+    }
+    explicit_ids: set[str] = set()
+    for sn in components:
+        if sn.type in _STRUCTURAL_NODE_TYPES:
+            continue
+        group = component_sharing_group(sn.type)
+        mode = component_binding_mode(sn)
+        if "weight_binding" in sn.params and sn.params.get("weight_binding") is not None:
+            explicit_ids.add(sn.id)
+        groups[group].append((sn, mode))
+
+    switches = {"attention": True, "ffn": True, "norm": True}
+    if legacy_all_shared:
+        # Legacy share_weights=True meant every component was shared across passes.
+        for group in ("attention", "ffn", "norm"):
+            entries = groups[group]
+            conflicting = [
+                (sn, mode)
+                for sn, mode in entries
+                if sn.id in explicit_ids and mode == "unique"
+            ]
+            if conflicting:
+                detail = ", ".join(f"{sn.id}:{mode}" for sn, mode in conflicting)
+                diagnostics.append(
+                    LintDiagnostic(
+                        node_id=loop_id,
+                        level="warn",
+                        message=(
+                            f"Loop '{loop_id}': legacy share_weights=True ignored explicit "
+                            f"unique weight_binding on ({detail}); every body component is "
+                            f"shared across passes in the new model (share_{group}=True)."
+                        ),
+                    )
+                )
+    else:
+        for group in ("attention", "ffn", "norm"):
+            entries = groups[group]
+            if not entries:
+                switches[group] = True
+                continue
+            shared_flags = [mode != "unique" for _sn, mode in entries]
+            switches[group] = all(shared_flags)
+            if any(shared_flags) and not all(shared_flags):
+                detail = ", ".join(f"{sn.id}:{mode}" for sn, mode in entries)
+                diagnostics.append(
+                    LintDiagnostic(
+                        node_id=loop_id,
+                        level="warn",
+                        message=(
+                            f"Loop '{loop_id}': mixed across-pass weight modes in the "
+                            f"{group} group ({detail}); the Loop-level switch cannot "
+                            f"represent per-node mixing, so share_{group}=False "
+                            "(per-pass copies for the whole group). Components that were "
+                            "repeat_shared in this group now have per-pass copies; save "
+                            "the project to persist the migration."
+                        ),
+                    )
+                )
+
+    other_explicit = [
+        (sn, mode)
+        for sn, mode in groups["other"]
+        if sn.id in explicit_ids
+    ]
+    if other_explicit:
+        detail = ", ".join(f"{sn.id}:{mode}" for sn, mode in other_explicit)
+        unique_other = any(mode == "unique" for _sn, mode in other_explicit)
+        diagnostics.append(
+            LintDiagnostic(
+                node_id=loop_id,
+                level="warn",
+                message=(
+                    f"Loop '{loop_id}': weight_binding on non-Attention/FFN/Norm "
+                    f"component(s) ({detail}) cannot be represented by the Loop-level "
+                    "switches; in the new Loop model all other components are shared "
+                    "across passes"
+                    + (
+                        " (their unique mode is now shared; parameter count decreases)."
+                        if unique_other
+                        else "."
+                    )
+                    + " Save the project to persist the migration."
+                ),
+            )
+        )
+
+    # Strip across-pass weight_binding from the body so Repeat layers are independent
+    # and the Loop switches are the single source of truth.
+    for sn in components:
+        if "weight_binding" in sn.params:
+            sn.params.pop("weight_binding", None)
+    for bn in body_nodes or []:
+        if "weight_binding" in bn.params and bn.params.get("weight_binding") is not None:
+            diagnostics.append(
+                LintDiagnostic(
+                    node_id=loop_id,
+                    level="warn",
+                    message=(
+                        f"Loop '{loop_id}': chain/Repeat node '{bn.id}' carried a "
+                        "weight_binding; across-pass sharing is Loop-owned and Repeat "
+                        "layers are independent, so it was removed."
+                    ),
+                )
+            )
+        bn.params.pop("weight_binding", None)
+    return switches
+
+
+def _format_loop_switches(switches: dict[str, bool]) -> str:
+    return ", ".join(
+        f"{key}={bool(switches[group])}"
+        for group, key in (
+            ("attention", "share_attention"),
+            ("ffn", "share_ffn"),
+            ("norm", "share_norm"),
+        )
+    )
 
 
 def _split_loop_into_repeat_and_loop(
@@ -248,10 +411,30 @@ def _split_loop_into_repeat_and_loop(
     if others:
         body_sg_name = _clone_subgraph_for_body(blueprint, sg_name)
         sg = blueprint.subgraphs[body_sg_name]
-    if legacy_share_weights:
-        for sn in sg.nodes:
-            if sn.type in BINDABLE_NODE_TYPES:
-                sn.params["weight_binding"] = {"mode": "repeat_shared"}
+
+    # Old across-pass sharing lived on each body component's weight_binding (or
+    # implicitly all-shared with legacy share_weights=True).  Move that decision to
+    # the Loop controller's share_* switches and leave the Repeat layers independent.
+    old_node_binding = params.get("weight_binding")
+    sharing_switches = _derive_loop_sharing_from_components(
+        sg.nodes,
+        loop_id=old_id,
+        legacy_all_shared=legacy_share_weights,
+        diagnostics=diagnostics,
+    )
+    if old_node_binding is not None:
+        diagnostics.append(
+            LintDiagnostic(
+                node_id=old_id,
+                level="warn",
+                message=(
+                    f"{'Loop' if from_loop_node else 'Repeat'} node '{old_id}': "
+                    "node-level weight_binding removed; across-pass sharing is controlled "
+                    f"by the Loop controller switches ({_format_loop_switches(sharing_switches)})."
+                ),
+            )
+        )
+        params.pop("weight_binding", None)
 
     # --- new Repeat body node -------------------------------------------------
     existing_node_ids = {n.id for n in graph.nodes}
@@ -283,6 +466,9 @@ def _split_loop_into_repeat_and_loop(
     loop_params: dict = {
         "times": old_times,
         "loop_norm": old_loop_norm,
+        "share_attention": sharing_switches["attention"],
+        "share_ffn": sharing_switches["ffn"],
+        "share_norm": sharing_switches["norm"],
     }
     loop_params.update(saved_loop_fields)
     loop_params["loop_norm"] = old_loop_norm
@@ -375,8 +561,11 @@ def _split_loop_into_repeat_and_loop(
                 f"times={old_times!r}) migrated to a Repeat body node '{body_id}' "
                 f"(subgraph={body_sg_name!r}, times={body_times!r}) plus the pure Loop "
                 f"controller '{old_id}' (times={old_times!r}); Loop:state feeds back into "
-                f"'{body_id}:{entry_port}' and Loop:out is the final result. Component "
-                "weight_binding entries were preserved. Save the project to persist the migration."
+                f"'{body_id}:{entry_port}' and Loop:out is the final result. Across-pass "
+                f"sharing migrated from body weight_binding to Loop switches "
+                f"({_format_loop_switches(sharing_switches)}); body weight_binding was "
+                "removed and the Repeat layers are independent. Save the project to persist "
+                "the migration."
             ),
         )
     )
@@ -465,6 +654,96 @@ def _migrate_legacy_repeat_loop(
                 p.pop("inner_layers", None)
                 p.pop("share_weights", None)
                 p.pop("body_layers", None)
+
+    _migrate_loop_controller_sharing(blueprint, diagnostics)
+
+
+def _migrate_loop_controller_sharing(
+    blueprint: ArchBlueprint, diagnostics: list[LintDiagnostic]
+) -> None:
+    """Migrate b9e9eef-style Loop controllers whose body components carry weight_binding.
+
+    Old Loop controllers (no ``share_*`` params) encoded across-pass sharing via body
+    component ``weight_binding`` (``repeat_shared`` = across passes, ``unique`` /
+    absent = per-pass).  Rewrite that to Loop-owned switches, strip the body bindings
+    and leave the Repeat layers independent.  New-style Loop nodes already have
+    ``share_*`` params and are left untouched; explicit body bindings there are refused
+    by the loop-region analysis instead of being silently reinterpreted.
+    """
+    from weasellm.compiler.loop_regions import (
+        LOOP_SHARE_KEY_ORDER,
+        analyze_loops,
+        region_components,
+    )
+
+    root = blueprint.graph
+    node_map = {n.id: n for n in root.nodes}
+    analysis = analyze_loops(blueprint)
+    for node in list(root.nodes):
+        if node.type != "Loop":
+            continue
+        if any(key in node.params for key in LOOP_SHARE_KEY_ORDER):
+            continue
+        region = analysis.regions.get(node.id)
+        if region is None:
+            continue
+        region_body = set(region.body_ids)
+        # If a non-loop Repeat stack also uses a body subgraph, give the loop body a
+        # private clone before stripping bindings so cross-layer sharing outside the
+        # loop is untouched.
+        outside_repeats = [
+            n for n in root.nodes if n.type == "Repeat" and n.id not in region_body
+        ]
+        for bid in region.body_order:
+            bn = node_map.get(bid)
+            if bn is None or bn.type != "Repeat":
+                continue
+            sg_name = str(bn.params.get("subgraph", ""))
+            if sg_name in blueprint.subgraphs and any(
+                str(r.params.get("subgraph", "")) == sg_name for r in outside_repeats
+            ):
+                bn.params["subgraph"] = _clone_subgraph_for_body(blueprint, sg_name)
+        components = [sn for _owner, sn in region_components(blueprint, region)]
+        body_nodes = [
+            node_map[bid]
+            for bid in region.body_order
+            if bid in node_map and node_map[bid].type == "Repeat"
+        ]
+        has_explicit = any(
+            "weight_binding" in sn.params and sn.params.get("weight_binding") is not None
+            for sn in [*components, *body_nodes]
+        )
+        if not has_explicit:
+            # A binding-free old Loop has no encoded across-pass decision to migrate;
+            # leave the new Loop defaults (sharing ON) in place.
+            continue
+        switches = _derive_loop_sharing_from_components(
+            components,
+            loop_id=node.id,
+            legacy_all_shared=False,
+            diagnostics=diagnostics,
+            body_nodes=body_nodes,
+        )
+        node.params.update(
+            {
+                "share_attention": switches["attention"],
+                "share_ffn": switches["ffn"],
+                "share_norm": switches["norm"],
+            }
+        )
+        diagnostics.append(
+            LintDiagnostic(
+                node_id=node.id,
+                level="warn",
+                message=(
+                    f"Loop controller '{node.id}': across-pass weight sharing was encoded "
+                    "on body component weight_binding; migrated to Loop-owned switches "
+                    f"({_format_loop_switches(switches)}). Body weight_binding entries were "
+                    "removed and the Repeat layers are independent. Save the project to "
+                    "persist the migration."
+                ),
+            )
+        )
 
 
 def migrate_legacy_blueprint(

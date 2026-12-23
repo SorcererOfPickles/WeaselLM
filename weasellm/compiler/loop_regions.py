@@ -19,8 +19,42 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from weasellm.compiler.weight_binding import BINDABLE_NODE_TYPES
 from weasellm.schema import ArchBlueprint, EdgeDef, LintDiagnostic, NodeDef
+
+#: Loop-owned across-pass weight-sharing switches (default ON = reuse the same
+#: component parameters across every loop pass).  These are the single source of
+#: truth for across-pass sharing; the Repeat body's own component ``weight_binding``
+#: remains the cross-layer mechanism for *non-loop* Repeat stacks and is rejected
+#: inside a Loop body (legacy blueprints are migrated on load/export).
+LOOP_SHARE_KEYS: dict[str, str] = {
+    "attention": "share_attention",
+    "ffn": "share_ffn",
+    "norm": "share_norm",
+}
+LOOP_SHARE_KEY_ORDER: tuple[str, ...] = ("share_attention", "share_ffn", "share_norm")
+
+_ATTENTION_GROUP_TYPES = frozenset({"Attention", "MLA", "SDPA_Core"})
+_FFN_GROUP_TYPES = frozenset({"SwiGLU", "MoE"})
+_NORM_GROUP_TYPES = frozenset({"RMSNorm", "Norm"})
+
+#: Structural nodes that own no trainable component parameters; they are not
+#: components for across-pass sharing (Add/Split/... are tied with the data path).
+_NON_COMPONENT_TYPES = frozenset(
+    {
+        "Add",
+        "Split",
+        "Concat",
+        "Reshape",
+        "Permute",
+        "MathOp",
+        "Activation",
+        "RoPE",
+        "MTP",
+        "TokenEmbedding",
+        "Loop",
+        "Repeat",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -36,6 +70,10 @@ class LoopRegion:
     initial_source: str
     body_ids: tuple[str, ...]
     body_order: tuple[str, ...]
+    #: Across-pass sharing switches copied from the Loop node at analysis time.
+    share_attention: bool = True
+    share_ffn: bool = True
+    share_norm: bool = True
     #: True when at least one body component is unshared across loop passes.
     hybrid: bool = False
     #: The single body node when the body is one Repeat node (hybrid supported).
@@ -87,89 +125,169 @@ def loop_controller_times(params: dict, blueprint: ArchBlueprint) -> int:
     return _resolve_int(params.get("times", 1), blueprint, 1)
 
 
-def _component_binding_mode(node: NodeDef) -> str:
+def loop_share_switches(params: dict) -> dict[str, bool]:
+    """Resolve the Loop-owned across-pass sharing switches (default ON)."""
+    out: dict[str, bool] = {}
+    for group, key in LOOP_SHARE_KEYS.items():
+        value = params.get(key, True)
+        out[group] = value if isinstance(value, bool) else bool(value)
+    return out
+
+
+def component_binding_mode(node: NodeDef) -> str:
     wb = node.params.get("weight_binding")
     if isinstance(wb, dict):
         return str(wb.get("mode", "unique"))
     return "unique"
 
 
-def _repeat_components(blueprint: ArchBlueprint, repeat_id: str) -> list[NodeDef]:
-    node = next((n for n in blueprint.graph.nodes if n.id == repeat_id), None)
-    if node is None or node.type != "Repeat":
-        return []
-    sg = blueprint.subgraphs.get(str(node.params.get("subgraph", "")))
-    return [sn for sn in sg.nodes if sn.type in BINDABLE_NODE_TYPES] if sg else []
+def component_sharing_group(node_type: str) -> str:
+    """Sharing group of a body component: attention / ffn / norm / other.
+
+    ``other`` covers all remaining trainable components (Linear, Chunk, ...);
+    they are always shared across passes.
+    """
+    if node_type in _ATTENTION_GROUP_TYPES:
+        return "attention"
+    if node_type in _FFN_GROUP_TYPES:
+        return "ffn"
+    if node_type in _NORM_GROUP_TYPES:
+        return "norm"
+    return "other"
 
 
-def _region_components(
+def component_shared_for_loop(region: LoopRegion, node_type: str) -> bool:
+    """True when a component of ``node_type`` is reused across loop passes."""
+    group = component_sharing_group(node_type)
+    if group == "other":
+        return True
+    return bool(getattr(region, LOOP_SHARE_KEYS[group], True))
+
+
+def region_components(
     blueprint: ArchBlueprint, region: LoopRegion
 ) -> list[tuple[str | None, NodeDef]]:
-    """(maybe Repeat node id, component node) pairs inside a region."""
+    """(maybe owning Repeat node id, component node) pairs inside a region.
+
+    For a Repeat body node the component nodes are its subgraph's trainable nodes;
+    direct region nodes (multi-node bodies) are components themselves.
+    """
     node_map = {n.id: n for n in blueprint.graph.nodes}
     out: list[tuple[str | None, NodeDef]] = []
-    for nid in region.body_ids:
+    for nid in region.body_order:
         node = node_map.get(nid)
         if node is None:
             continue
         if node.type == "Repeat":
-            for sn in _repeat_components(blueprint, nid):
-                out.append((nid, sn))
-        elif node.type in BINDABLE_NODE_TYPES and node.type != "Loop":
+            sg = blueprint.subgraphs.get(str(node.params.get("subgraph", "")))
+            if sg is None:
+                continue
+            for sn in sg.nodes:
+                if sn.type not in _NON_COMPONENT_TYPES:
+                    out.append((nid, sn))
+        elif node.type not in _NON_COMPONENT_TYPES:
             out.append((None, node))
     return out
 
 
-def _assign_sharing(blueprint: ArchBlueprint, region: LoopRegion, diagnostics: list[LintDiagnostic]) -> LoopRegion:
-    components = _region_components(blueprint, region)
-    single_repeat = (
+def _single_body_repeat(blueprint: ArchBlueprint, region: LoopRegion) -> str | None:
+    if (
         region.start_id == region.end_id
-        and region.start_id in {r for r in region.body_ids}
+        and region.start_id in set(region.body_ids)
         and len(region.body_ids) == 1
-        and next((n for n in blueprint.graph.nodes if n.id == region.start_id), None) is not None
-        and next(n for n in blueprint.graph.nodes if n.id == region.start_id).type == "Repeat"
+    ):
+        node = next((n for n in blueprint.graph.nodes if n.id == region.start_id), None)
+        if node is not None and node.type == "Repeat":
+            return region.start_id
+    return None
+
+
+def _explicit_binding_nodes(
+    blueprint: ArchBlueprint, region: LoopRegion
+) -> list[NodeDef]:
+    """Body nodes carrying an explicit ``weight_binding`` (legacy across-pass encoding)."""
+    node_map = {n.id: n for n in blueprint.graph.nodes}
+    found: list[NodeDef] = []
+    seen: set[str] = set()
+    for nid in region.body_order:
+        node = node_map.get(nid)
+        if node is None:
+            continue
+        if "weight_binding" in node.params and node.params.get("weight_binding") is not None:
+            if node.id not in seen:
+                seen.add(node.id)
+                found.append(node)
+        if node.type == "Repeat":
+            sg = blueprint.subgraphs.get(str(node.params.get("subgraph", "")))
+            if sg is None:
+                continue
+            for sn in sg.nodes:
+                if (
+                    "weight_binding" in sn.params
+                    and sn.params.get("weight_binding") is not None
+                    and sn.id not in seen
+                ):
+                    seen.add(sn.id)
+                    found.append(sn)
+    return found
+
+
+def _assign_sharing(
+    blueprint: ArchBlueprint,
+    region: LoopRegion,
+    loop_params: dict,
+    diagnostics: list[LintDiagnostic],
+) -> LoopRegion:
+    switches = loop_share_switches(loop_params)
+    region = LoopRegion(
+        **{
+            **region.__dict__,
+            "share_attention": switches["attention"],
+            "share_ffn": switches["ffn"],
+            "share_norm": switches["norm"],
+        }
     )
-    body_repeat_id = region.start_id if single_repeat else None
-    modes: list[tuple[str | None, NodeDef, str]] = []
-    for owner, node in components:
-        mode = _component_binding_mode(node)
-        if mode not in ("unique", "repeat_shared"):
-            diagnostics.append(
-                _err(
-                    region.loop_id,
-                    f"Loop '{region.loop_id}': body component '{node.id}' uses "
-                    f"weight_binding mode {mode!r}; inside a Loop body only "
-                    "'repeat_shared' (shared across passes) and 'unique' (per-pass "
-                    "independent) are supported.",
-                )
+    body_repeat_id = _single_body_repeat(blueprint, region)
+    components = region_components(blueprint, region)
+
+    # Across-pass sharing is Loop-owned.  An explicit body weight_binding inside a
+    # Loop is ambiguous (cross-layer vs across-pass) and is rejected with a named
+    # diagnostic; migration rewrites old b9e9eef/legacy blueprints to Loop switches.
+    for node in _explicit_binding_nodes(blueprint, region):
+        mode = component_binding_mode(node)
+        diagnostics.append(
+            _err(
+                region.loop_id,
+                f"Loop '{region.loop_id}': body component '{node.id}' has explicit "
+                f"weight_binding mode {mode!r}. Inside a Loop the Repeat layers are "
+                "independent and across-pass sharing is controlled by the Loop node's "
+                "share_attention/share_ffn/share_norm switches (default True); remove "
+                "the body weight_binding (legacy blueprints are migrated on load/export).",
             )
-            return LoopRegion(**{**region.__dict__, "hybrid": False, "body_repeat_id": body_repeat_id})
-        modes.append((owner, node, mode))
-    unique_components = [(owner, node) for owner, node, mode in modes if mode == "unique"]
+        )
+
+    unique_components = [
+        (owner, node)
+        for owner, node in components
+        if not component_shared_for_loop(region, node.type)
+    ]
     hybrid = bool(unique_components)
-    if hybrid and single_repeat:
-        node = next(n for n in blueprint.graph.nodes if n.id == body_repeat_id)
-        sg = blueprint.subgraphs.get(str(node.params.get("subgraph", "")))
-        if sg is not None and list(sg.inputs) != ["x"]:
-            diagnostics.append(
-                _err(
-                    region.loop_id,
-                    f"Loop '{region.loop_id}': per-pass-independent weight sharing on a "
-                    f"single-Repeat body requires the body subgraph to have one input 'x' "
-                    f"(got {list(sg.inputs)}). Set all body components to repeat_shared "
-                    "or simplify the body.",
-                )
-            )
-            hybrid = False
-    elif hybrid and not single_repeat:
+    if hybrid and body_repeat_id is None:
         names = ", ".join(node.id for _owner, node in unique_components)
+        groups = sorted(
+            {
+                component_sharing_group(node.type)
+                for _owner, node in unique_components
+            }
+        )
+        switch_names = ", ".join(LOOP_SHARE_KEYS[g] for g in groups if g in LOOP_SHARE_KEYS)
         diagnostics.append(
             _err(
                 region.loop_id,
                 f"Loop '{region.loop_id}': per-pass-independent components ({names}) are "
-                "only supported when the loop body is a single Repeat node. Mark every "
-                "body component repeat_shared (shared across passes) or use one Repeat "
-                "node as the body.",
+                "only supported when the loop body is a single Repeat node. Set "
+                f"{switch_names or 'the Loop sharing switches'} back to True (shared "
+                "across passes) or use one Repeat node as the body.",
             )
         )
         hybrid = False
@@ -412,7 +530,7 @@ def analyze_loops(blueprint: ArchBlueprint) -> LoopAnalysis:
             body_ids=tuple(sorted(body_ids)),
             body_order=tuple(body_order),
         )
-        region = _assign_sharing(blueprint, region, analysis.diagnostics)
+        region = _assign_sharing(blueprint, region, loop.params, analysis.diagnostics)
         regions[lid] = region
         feedback_ids.add(fb.id)
         entry_targets.add(fb.target)

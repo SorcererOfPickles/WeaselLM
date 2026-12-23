@@ -39,10 +39,7 @@
           "label": null,
           "params": {
             "dim": "$d_model",
-            "eps": 1e-6,
-            "weight_binding": {
-              "mode": "repeat_shared"
-            }
+            "eps": 1e-6
           },
           "position": [
             115.0,
@@ -60,10 +57,7 @@
             "attn_mode": "self",
             "rope_mode": "self",
             "mask_type": "causal",
-            "window_size": 512,
-            "weight_binding": {
-              "mode": "repeat_shared"
-            }
+            "window_size": 512
           },
           "position": [
             275.0,
@@ -88,10 +82,7 @@
           "label": null,
           "params": {
             "dim": "$d_model",
-            "eps": 1e-6,
-            "weight_binding": {
-              "mode": "repeat_shared"
-            }
+            "eps": 1e-6
           },
           "position": [
             445.0,
@@ -104,10 +95,7 @@
           "label": null,
           "params": {
             "dim": "$d_model",
-            "mult": 2.6667,
-            "weight_binding": {
-              "mode": "repeat_shared"
-            }
+            "mult": 2.6667
           },
           "position": [
             605.0,
@@ -264,7 +252,10 @@
         "label": null,
         "params": {
           "times": 2,
-          "loop_norm": false
+          "loop_norm": false,
+          "share_attention": true,
+          "share_ffn": true,
+          "share_norm": true
         },
         "position": [
           360.0,

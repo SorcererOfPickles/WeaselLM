@@ -717,8 +717,10 @@ _TABLE: tuple[Capability, ...] = (
         SUPPORTED,
         "Legacy Repeat-as-loop semantics (body_layers blocks executed times passes, "
         "per-component repeat_shared/unique across passes). Migration rewrites a loop-mode "
-        "Repeat into Repeat(body) + Loop(controller) with feedback wiring; direct legacy "
-        "Repeat loop semantics remain readable for un-migrated projects.",
+        "Repeat into Repeat(body) + Loop(controller) with feedback wiring and moves "
+        "across-pass sharing to the Loop's share_attention/share_ffn/share_norm switches "
+        "(body weight_binding removed; Repeat layers independent). Direct legacy Repeat "
+        "loop semantics remain readable for un-migrated projects.",
     ),
     _row(
         "Repeat",
@@ -740,9 +742,11 @@ _TABLE: tuple[Capability, ...] = (
         "param_scope",
         ANY_OTHER,
         INEFFECTIVE,
-        "Codegen never reads param_scope: parameter sharing is controlled by "
-        "the node-level weight_binding block (inside a Loop: repeat_shared = shared "
-        "across passes, unique = separate per pass).",
+        "Codegen never reads param_scope: on a non-loop Repeat, cross-layer sharing is "
+        "controlled by the subgraph nodes' weight_binding (repeat_shared/group_shared/"
+        "explicit). Inside a Loop body, across-pass sharing is Loop-owned via "
+        "share_attention/share_ffn/share_norm and body weight_binding is rejected "
+        "(legacy b9e9eef bindings migrate to those switches).",
     ),
     _row(
         "SwiGLU",
@@ -1473,12 +1477,16 @@ OPEN_PARAMETER_NOTES: dict[str, str] = {
     "numeric or boolean; mode ('loop' | 'stack') is a legacy field kept for reading; "
     "mod_scope/routing_mode/param_scope are closed sets above. Repeat is the static "
     "expanded stack; legacy loop fields migrate to Repeat(body) + Loop(controller) with "
-    "feedback wiring (or a static Repeat).",
+    "feedback wiring and Loop-owned share_* switches (or a static Repeat). Repeat "
+    "weight_binding is the non-loop cross-layer mechanism, not across-pass sharing.",
     "Loop": "Pure loop controller: times/loop_norm/dynamic_t/bptt_steps/t_mean/t_min/"
-    "t_max are numeric or boolean. The looped region is graph wiring (Loop:state feedback "
+    "t_max are numeric or boolean; share_attention/share_ffn/share_norm are booleans "
+    "(default True = reuse the component across passes; False = per-pass copies, "
+    "single-Repeat body only). The looped region is graph wiring (Loop:state feedback "
     "edge + external initial edge + body nodes feeding Loop:x); the Loop node owns no "
-    "subgraph/body_layers and no MoD params. Per-component pass sharing is the body nodes' "
-    "weight_binding (repeat_shared = across passes, unique = per pass).",
+    "subgraph/body_layers and no MoD params. Across-pass sharing is Loop-owned; body "
+    "Repeat layers stay independent and explicit body weight_binding inside a Loop is "
+    "rejected (legacy bindings migrate to the Loop switches).",
     "Chunk": "chunk_size/in_dim/out_dim are numeric; method/pad_to_multiple are above.",
     "Unchunk": "chunk_size/in_dim/out_dim/intra_chunk_ar are numeric/boolean; "
     "method/source_chunk are above.",
@@ -1700,17 +1708,22 @@ def render_audit_markdown() -> str:
             "",
             "### `Repeat` / `Loop` `param_scope`",
             "",
-            "Codegen never reads `param_scope`: parameter sharing is controlled by",
-            "the node-level `weight_binding` block (`repeat_shared` = shared across loop",
-            "passes inside a Loop body, or across expanded stack layers inside a non-loop",
-            "Repeat; `unique` = separate). The Loop node is a pure controller (`x` ->",
-            "`out`, `state`; loop-control params only) and the looped region is graph",
-            "wiring: a `Loop:state` feedback edge into the body entry, an external",
-            "initial edge into that same entry, body nodes feeding `Loop:x`, and",
-            "`Loop:out` downstream. Repeat is the static expanded stack. Legacy",
-            "body-owning Loop nodes and legacy Repeat `share_weights` / `inner_layers` /",
-            "`mode` migrate to Repeat(body) + Loop(controller) (or a static Repeat) with",
-            "warnings.",
+            "Codegen never reads `param_scope`. On a non-loop Repeat, cross-layer sharing",
+            "is controlled by the subgraph nodes' `weight_binding` block (`repeat_shared`",
+            "= shared across expanded stack layers; `unique` = separate). Inside a Loop",
+            "body the Repeat layers are independent and across-pass sharing is owned by",
+            "the Loop node's `share_attention` / `share_ffn` / `share_norm` booleans",
+            "(default ON; OFF = per-pass copies, single-Repeat body only). Explicit body",
+            "`weight_binding` inside a Loop is rejected with a named diagnostic; old",
+            "b9e9eef/legacy blueprints that encoded across-pass sharing in body",
+            "`weight_binding` migrate to the Loop switches (warn) and lose the body",
+            "bindings. The Loop node is a pure controller (`x` -> `out`, `state`;",
+            "loop-control/sharing params only) and the looped region is graph wiring: a",
+            "`Loop:state` feedback edge into the body entry, an external initial edge",
+            "into that same entry, body nodes feeding `Loop:x`, and `Loop:out` downstream.",
+            "Repeat is the static expanded stack. Legacy body-owning Loop nodes and legacy",
+            "Repeat `share_weights` / `inner_layers` / `mode` migrate to Repeat(body) +",
+            "Loop(controller) (or a static Repeat) with warnings.",
             "",
             "## Cross-parameter refusals",
             "",

@@ -164,34 +164,44 @@ v_loop_out = v_loop_state             # Loop:out = final result
   (Poisson, clamped to `t_min..t_max`), `bptt_steps` runs the first passes under
   `torch.no_grad()`; eval uses `times`, and runtime `num_loops` overrides the count.
 
-### 3.3 Weight sharing across passes (independent mechanism)
+### 3.3 Weight sharing across passes (Loop-owned, independent mechanism)
 
-Weight sharing is still per component via each body node's `weight_binding`; the Loop
-controller itself is not bindable. **Inside a loop region** the meaning is:
+Across-pass weight sharing is **owned by the Loop node**: `share_attention`,
+`share_ffn`, `share_norm` are booleans on the Loop controller, all **default ON**. The
+Loop's Repeat body is a normal static stack of independent layers; its components carry
+**no** `weight_binding` in the Looped preset.
 
-| binding on a body component | meaning inside a Loop body |
-|---|---|
-| `repeat_shared` | reuse the same parameters across loop passes |
-| `unique` | per-pass independent parameters |
+| Loop switch | default | meaning inside a Loop body |
+|---|---|---|
+| `share_attention` | `True` | reuse the Attention (Attention / MLA / SDPA_Core) parameters across passes; `False` = per-pass copies |
+| `share_ffn` | `True` | reuse the FFN (SwiGLU / MoE) parameters across passes; `False` = per-pass copies |
+| `share_norm` | `True` | reuse the Norm (RMSNorm / Norm) parameters across passes; `False` = per-pass copies |
 
-For a **single-Repeat body** (the Looped preset) both are supported: all-shared reuses
-the same `K` block modules for every pass; if any component is `unique`, the body Repeat
-emits `K × T` pass-major block copies and ties only the `repeat_shared` components across
-the pass copies at each layer position, so `unique` components own one copy per pass.
-The ledger counts shared components `K` times and unique components `K × T` times. A
-runtime `num_loops > times` is refused for such a hybrid loop (only `times` copies exist).
-For a **multi-node body** only all-shared is implemented; mixed/unique sharing is refused
-with a named diagnostic (`only supported when the loop body is a single Repeat node`)
-rather than silently sharing. The Inspector's Weight Sharing section on the Loop node
-targets the body components (Repeat subgraph components or direct region nodes) and
-writes these bindings; it shows an explicit "no loop region" message when the feedback
-wiring is missing.
+All other trainable body components (`Linear`, `Chunk`, ...) are always shared across
+passes; the three switches cover the named groups. For a **single-Repeat body** (the
+Looped preset) every ON/OFF combination is supported: all ON reuses the same `K` layer
+modules for every pass; any OFF emits `K × T` pass-major block copies and ties only the
+components whose switch is ON across pass copies at each layer position, so switched-OFF
+groups own one copy per pass. The ledger counts shared groups `K` times and unshared
+groups `K × T` times. Runtime `num_loops > times` is refused for such a hybrid loop (only
+`times` copies exist); all-ON reuses the modules for any pass count. For a **multi-node
+body** only all-shared is implemented: turning OFF a group that is present in the body is
+refused with a named diagnostic (`only supported when the loop body is a single Repeat
+node`), while switches for absent groups are harmless.
 
-Non-loop `Repeat` stacks keep their existing cross-layer sharing semantics:
-`repeat_shared` shares a component across the expanded layers, and `group_shared` /
-`explicit` are unchanged. The Looped preset's Repeat subgraph marks Attention / SwiGLU /
-RMSNorm `repeat_shared`, which inside the Loop region means shared across the two passes;
-the 16 layers stay independently weighted.
+The Inspector's Weight Sharing section on the Loop node reads/writes the Loop node's own
+`share_attention` / `share_ffn` / `share_norm` params (default checked); it never touches
+the body nodes' `weight_binding`. It shows an explicit "no loop region" message when the
+feedback wiring is missing.
+
+**Repeat inside a Loop vs non-loop Repeat.** Inside a Loop body the Repeat layers are
+independent; an explicit `weight_binding` on a body component (or on the body Repeat
+node) is **rejected** with a named diagnostic instead of being silently reinterpreted
+(legacy blueprints are migrated first). **Non-loop** `Repeat` stacks keep their existing
+cross-layer sharing semantics: `repeat_shared` shares a component across the expanded
+layers, and `group_shared` / `explicit` are unchanged. The Looped preset therefore has
+16 independently weighted layers whose Attention / FFN / Norm parameters are reused
+across the two passes through the Loop switches (unique params = 208,978,944).
 
 ### 3.4 Four depth quantities
 
@@ -208,32 +218,49 @@ The Inspector exposes these without renaming stored keys:
 |---|---|---|
 | `Loop.times` | 执行遍数 / Execution passes | passes over the whole body; runtime `num_loops` overrides it |
 | `Loop.loop_norm`, `dynamic_t`, `bptt_steps`, `t_mean`, `t_min`, `t_max` | 循环归一化 / 动态遍数 / 截断反传遍数 / … | loop-normalisation, dynamic pass count and truncated-BPTT knobs |
-| `weight_binding` on each body component | Weight Sharing (reuse across passes) | inside a Loop: `repeat_shared` = across passes, `unique` = per pass |
+| `Loop.share_attention`, `share_ffn`, `share_norm` | Weight Sharing (reuse across passes) checkboxes | `True` (default) = reuse that component group across passes; `False` = per-pass copies (single-Repeat body). These are Loop-owned params; they never write body `weight_binding` |
 
 These labels are display-only: `.loom` files, exported code, `config.json` and the
-runtime `num_loops` argument keep raw keys (`times`, `loop_norm`, …). The Loop Inspector
-has no `subgraph` / `body_layers` / `mode` selector; its `times` hint states that it is
-not the physical layer count.
+runtime `num_loops` argument keep raw keys (`times`, `loop_norm`, `share_*`, …). The Loop
+Inspector has no `subgraph` / `body_layers` / `mode` selector; its `times` hint states
+that it is not the physical layer count. The Repeat body's layers stay independent and
+have no `weight_binding`; the repeat's own cross-layer sharing is only used outside a
+Loop.
 
 ### 3.5 Migration
 
 Legacy blueprints are migrated on load/export with `warn` diagnostics:
 
-* Old body-owning `Loop` (`subgraph`, `body_layers`, `times`) becomes a **Repeat body**
-  (`<id>_body`, `subgraph`, `times=body_layers`) plus the **pure Loop controller**
-  (old id, `times=old times`, loop_norm/dynamic/BPTT preserved; component weight_binding
-  preserved). Wiring is rebuilt: old inputs redirect to the body Repeat entry (pass-0
-  initial edge), body output feeds `Loop:x`, `Loop:state` feeds back to the entry, and
-  `Loop:out` keeps the old downstream edges. Mod/param_scope/scalable keys move to the
-  Repeat body.
-* Legacy `Repeat` loop fields: `mode="loop"` / `share_weights=True` become the same
-  Repeat(body) + Loop(controller) pair; `share_weights=True` marks every bindable body
-  component `repeat_shared` across passes. `inner_layers=K` / `body_layers=K` becomes
-  the body Repeat's `times=K`; the old `times` becomes the Loop controller's `times`.
-  `share_weights=False` / static stack becomes a plain Repeat stack (legacy fields
-  dropped).
+* **Old body-owning Loop** (`subgraph`, `body_layers`, `times`) becomes a **Repeat
+  body** (`<id>_body`, `subgraph`, `times=body_layers`) plus the **pure Loop controller**
+  (old id, `times=old times`, loop_norm/dynamic/BPTT preserved) with rebuilt wiring: old
+  inputs redirect to the body Repeat entry (pass-0 initial edge), body output feeds
+  `Loop:x`, `Loop:state` feeds back to the entry, and `Loop:out` keeps the old downstream
+  edges. Old downstream consumers of the old `state` alias are rerouted to `Loop:out`.
+  Mod/param_scope/scalable keys move to the Repeat body.
+* **Old body component `weight_binding`** (b9e9eef/legacy Loop or loop-mode Repeat)
+  encoded across-pass sharing. It migrates to the Loop-owned switches and is removed from
+  the body, leaving the Repeat layers independent: a group is shared (`share_*=True`) only
+  when all its components were non-unique (`repeat_shared` / group / explicit); any
+  `unique` or absent binding makes that group per-pass (`share_*=False`); Mixed modes
+  inside one group cannot be represented per node, so the whole group becomes per-pass
+  (`False`) with an explicit warning naming the nodes/modes. Non-Attention/FFN/Norm
+  components are always shared in the new model; explicit `unique` there is reported as
+  a semantics change (parameter count decreases). If the Loop controller already has
+  `share_*` params, explicit body bindings are not migrated — the loop-region analysis
+  rejects them instead.
+* **Legacy Repeat loop fields**: `mode="loop"` / `share_weights=True` become Repeat(body)
+  + Loop(controller); `share_weights=True` sets every switch ON (every body component
+  shared across passes; conflicting explicit `unique` bindings are reported as ignored);
+  `inner_layers=K` / `body_layers=K` becomes the body Repeat's `times=K`; the old `times`
+  becomes the Loop controller's `times`. `share_weights=False` / static stack becomes a
+  plain Repeat stack (legacy fields dropped; its cross-layer `weight_binding` entries are
+  preserved untouched).
 * If another Repeat stack still uses the same body subgraph, the migrated loop body gets
   a private subgraph clone (`<subgraph>_loop`) so sharing policies do not collide.
+* A binding-free old Loop with no `share_*` params has no encoded across-pass decision to
+  migrate; it keeps the new defaults (all switches ON). New presets/Inspector always
+  materialise the `share_*` params.
 
 ### 3.6 `num_loops` validation (执行遍数 override)
 
@@ -270,7 +297,9 @@ the empirical parameter std ratio.
 ### 3.8 Looped preset (16 layers × 2 passes) and measurements
 
 The preset is `embed -> Repeat(16 distinct layers) -> Loop(times=2) -> final_norm -> head`
-with feedback `loop:state -> layers:x`. Full-size ledger:
+with feedback `loop:state -> layers:x`. The Loop node carries `times=2, loop_norm=False,
+share_attention=True, share_ffn=True, share_norm=True`; the Repeat body has **no**
+`weight_binding`. Full-size ledger:
 
 | Quantity | Looped preset | 16-layer Llama |
 |---|---|---|
@@ -290,8 +319,17 @@ Residual init uses execution depth 32 (`sqrt(2 * 32)`). The Wind-Tunnel `bench.p
 computes the same structure via `_loop_regions` (physical 16, execution 32 for the
 default preset; proxy scales the Repeat body layers, not the Loop pass count). The
 preset is defined in `weasellm/presets/looped.py`; `tests/test_looped_preset_semantics.py`
-pins the contract, wiring, runtime state/out semantics, multi-node regions, hybrid
-sharing, migration and validation.
+pins the contract, wiring, runtime state/out semantics, multi-node regions, the
+Attention/FFN/Norm switch matrix, migration and validation.
+
+**Overview representation.** The L0 topological view draws the Loop as a compact diamond
+labelled just `LOOP ×N` (no long passes/blocks/sharing/out-state header). A clean
+orthogonal loop-back arrow runs from the diamond to the loop-start node (the Repeat
+body), with the arrowhead at the Repeat; it stays inside the layout width so the drawlist
+does not clip it. The Repeat stack is drawn/captured as an ordinary independent `STACK xN`
+(no shared/selective-tie styling for the Looped preset). The diamond is clickable: first
+click selects (`L0:loop:<id>`), second click dives into the body Repeat's subgraph; the
+hit rect and design-space rect use the same dimensions.
 
 ### 3.9 Config field semantics (design-time vs physical)
 

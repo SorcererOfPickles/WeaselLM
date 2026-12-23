@@ -919,45 +919,63 @@ def _container_spec(node: NodeDef, blueprint):
     return node_loop_spec(node.type, node.params, blueprint)
 
 
-def _loop_body_blocks(region, blueprint) -> int:
-    """Physical residual stage count of a Loop controller's body region."""
-    if region is None:
-        return 1
-    node_map = {n.id: n for n in blueprint.graph.nodes}
-    total = 0
-    for nid in region.body_ids:
-        n = node_map.get(nid)
-        if n is None:
-            continue
-        if n.type == "Repeat":
-            total += max(1, repeat_spec(n.params, blueprint).physical_count)
-        elif n.type in ("Add", "Chunk", "Unchunk", "Split", "Concat", "Reshape", "Permute", "MathOp", "Activation", "RoPE", "Loop"):
-            continue
-        else:
-            total += 1
-    return max(1, total)
+def _loop_diamond_label(node: NodeDef, blueprint) -> str:
+    """Compact Loop-controller label: just ``LOOP ×N`` (no body/passes/sharing text)."""
+    times = max(1, int(node_loop_spec("Loop", node.params, blueprint).times))
+    return f"LOOP ×{times}"
 
 
-def _loop_body_components(region, blueprint, wb_plan):
-    """(weight-binding scope, component node) pairs for a Loop body region."""
-    if region is None:
-        return []
-    node_map = {n.id: n for n in blueprint.graph.nodes}
-    out: list[tuple[str | None, NodeDef]] = []
-    for nid in region.body_order:
-        n = node_map.get(nid)
-        if n is None:
-            continue
-        if n.type == "Repeat":
-            sg_id = str(n.params.get("subgraph", ""))
-            sg = blueprint.subgraphs.get(sg_id)
-            if sg is not None:
-                for sn in sg.nodes:
-                    if sn.type in ("Attention", "MLA", "SDPA_Core", "SwiGLU", "MoE", "RMSNorm", "Norm"):
-                        out.append((sg_id, sn))
-        elif n.type in ("Attention", "MLA", "SDPA_Core", "SwiGLU", "MoE", "RMSNorm", "Norm"):
-            out.append((None, n))
-    return out
+def _loop_diamond_size(node: NodeDef, blueprint, zoom: float) -> tuple[int, int, str]:
+    """(width, height, label) of the compact Loop diamond at ``zoom``.
+
+    Shared by the renderer, the design-space rects and the layout-height model so
+    hit-testing, camera bounds and drawing all agree.
+    """
+    label = _loop_diamond_label(node, blueprint)
+    font = max(10, int(13 * zoom))
+    w = max(int(150 * zoom), int(len(label) * font * 0.62 + 30 * zoom))
+    h = int(58 * zoom)
+    return w, h, label
+
+
+def _loop_feedback_arrow_geometry(
+    loop_rect: tuple[float, float, float, float],
+    start_rect: tuple[float, float, float, float],
+    layout_w: float,
+    zoom: float,
+) -> dict[str, object]:
+    """Orthogonal loop-back geometry from the Loop diamond to the region start node.
+
+    Returns ``segments`` (two orthogonal line segments), ``arrow`` (the final
+    left-pointing arrowhead segment into the start box's right edge), and the channel
+    x coordinate.  The channel stays inside the layout width so the arrow is not
+    clipped by the drawlist.
+    """
+    lx, ly, lw, lh = loop_rect
+    sx, sy, sw, sh = start_rect
+    loop_cy = ly + lh / 2.0
+    start_cy = sy + sh / 2.0
+    loop_right = lx + lw
+    start_right = sx + sw
+    margin = 24.0 * zoom
+    wanted = max(loop_right, start_right) + margin
+    limit = float(layout_w) - 12.0 * zoom
+    if limit > max(loop_right, start_right) + 6.0 * zoom:
+        channel = min(wanted, limit)
+    else:
+        channel = wanted
+    segments = [
+        ((loop_right, loop_cy), (channel, loop_cy)),
+        ((channel, loop_cy), (channel, start_cy)),
+    ]
+    arrow = ((channel, start_cy), (start_right + 2.0 * zoom, start_cy))
+    return {
+        "segments": segments,
+        "arrow": arrow,
+        "channel_x": channel,
+        "loop_point": (loop_right, loop_cy),
+        "start_point": (start_right, start_cy),
+    }
 
 
 def _measured_rate_text(state: AppState) -> str:
@@ -973,7 +991,11 @@ def _expanded_pass_list(times: int) -> list[int | None]:
 
 
 def _repeat_container_height(node: NodeDef, blueprint, expand_loops: bool, zoom: float) -> int:
-    """Height of a Repeat container at ``zoom`` (shared by renderer *and* camera)."""
+    """Height of a Repeat container (or compact Loop diamond) at ``zoom``."""
+    if node.type == "Loop":
+        # The Loop controller is always drawn as a compact diamond "LOOP ×N"; the
+        # body Repeat owns any expanded pass rows.
+        return int(_loop_diamond_size(node, blueprint, zoom)[1])
     if expand_loops:
         spec = _container_spec(node, blueprint)
         times = spec.times
@@ -1160,7 +1182,11 @@ def _topology_design_rects(state: AppState, layout_w: float) -> dict[str, Rect]:
         elif node.type == "Unchunk":
             seq_div = max(1, seq_div // max(1, int(node.params.get("chunk_size", 4))))
             y += trap_h
-        elif node.type in ("Repeat", "Loop"):
+        elif node.type == "Loop":
+            width, height, _label = _loop_diamond_size(node, bp, 1.0)
+            rects[f"L0:loop:{node.id}"] = Rect(cx - width / 2.0, y, float(width), float(height))
+            y += float(height)
+        elif node.type == "Repeat":
             height = float(_repeat_container_height(node, bp, expand_loops, 1.0))
             mod_cap = float(node.params.get("mod_capacity", 1.0))
             if expand_loops:
@@ -1326,6 +1352,12 @@ def _render_topological_flow(
         # always opened the first block.
         layer_cursor = 0
         node_anchors: dict[str, tuple[int, int]] = {}
+        #: Drawn design-space boxes by node id; the Loop feedback arrow reads the
+        #: body-start box (Repeat container or direct node) from here.
+        node_boxes: dict[str, tuple[int, int, int, int]] = {}
+        #: First visual layer index owned by each Repeat container (Loop double-click
+        #: dives into its body's subgraph via this layer mapping).
+        node_layer_start: dict[str, int] = {}
         node_index: dict[str, int] = {n.id: i for i, n in enumerate(flow_nodes)}
         for idx, n in enumerate(flow_nodes):
             scale = _seq_width_scale(seq_div)
@@ -1351,6 +1383,7 @@ def _render_topological_flow(
                     bot_w=bot_w,
                 )
                 node_anchors[n.id] = (cx + max(top_w, bot_w) // 2, y + trap_h // 2)
+                node_boxes[n.id] = (cx - max(top_w, bot_w) // 2, y, max(top_w, bot_w), trap_h)
                 seq_div = next_div
                 y += trap_h
             elif n.type == "Unchunk":
@@ -1375,52 +1408,67 @@ def _render_topological_flow(
                     bot_w=bot_w,
                 )
                 node_anchors[n.id] = (cx + max(top_w, bot_w) // 2, y + trap_h // 2)
+                node_boxes[n.id] = (cx - max(top_w, bot_w) // 2, y, max(top_w, bot_w), trap_h)
                 seq_div = next_div
                 y += trap_h
-            elif n.type in ("Repeat", "Loop"):
+            elif n.type == "Loop":
+                # Compact controller: a small diamond labelled "LOOP ×N" with a clean
+                # orthogonal loop-back arrow from the diamond to the region start node.
+                lw, lh, loop_label = _loop_diamond_size(n, bp, zoom)
+                rx = cx - lw // 2
+                loop_key = f"L0:loop:{n.id}"
+                loop_selected = state.diagram_selected == loop_key
+                loop_fill = (52, 42, 24, 235) if is_amber else (36, 46, 68, 235)
+                loop_border = _selected_border(tok) if loop_selected else accent_color
+                if loop_selected:
+                    loop_fill = _brighten(loop_fill)
+                _draw_diamond(cx, y + lh // 2, lw // 2, lh // 2, loop_fill, loop_border, loop_label, fs)
+                node_anchors[n.id] = (rx + lw, y + lh // 2)
+                node_boxes[n.id] = (rx, y, lw, lh)
+                region = loop_regions.get(n.id)
+                loop_payload = 1
+                if region is not None:
+                    loop_payload = node_layer_start.get(region.start_id, 1)
+                clickable_rects.append((rx, y, rx + lw, y + lh, loop_key, loop_payload))
+                if region is not None and region.start_id in node_boxes:
+                    geom = _loop_feedback_arrow_geometry(
+                        (rx, y, lw, lh), node_boxes[region.start_id], layout_w, zoom
+                    )
+                    loop_col = sage_color if any(
+                        bool(n.params.get(key, True))
+                        for key in ("share_attention", "share_ffn", "share_norm")
+                    ) else accent_color
+                    for p1, p2 in geom["segments"]:
+                        _draw_line(p1, p2, color=loop_col, thickness=2)
+                    arrow_p1, arrow_p2 = geom["arrow"]
+                    _draw_arrow(arrow_p1, arrow_p2, color=loop_col, thickness=2, size=6)
+                y += lh
+            elif n.type == "Repeat":
                 rh = _repeat_height(n)
                 spec = node_loop_spec(n.type, n.params, bp)
-                region = loop_regions.get(n.id) if n.type == "Loop" else None
-                times = region.times if region is not None else spec.times
-                body_blocks = (
-                    _loop_body_blocks(region, bp)
-                    if n.type == "Loop"
-                    else (spec.body_layers if spec.is_loop else 1)
-                )
+                times = spec.times
+                body_blocks = spec.body_layers if spec.is_loop else 1
+                # Legacy Repeat-as-loop container; a non-loop Repeat with selective
+                # cross-layer sharing draws the pass-group connector only when
+                # ``ffn_shared`` (share_w False for the static stack).
+                share_w = spec.is_loop
                 repeat_first_layer = layer_cursor + 1
-                if n.type == "Loop":
-                    # The body nodes (e.g. its Repeat) were already rendered/advanced in
-                    # flow order; the controller owns no layers of its own.
-                    pass
-                else:
-                    layer_cursor += max(1, int(body_blocks if spec.is_loop else times))
-                share_w = spec.is_loop or region is not None
+                layer_cursor += max(1, int(body_blocks if spec.is_loop else times))
+                node_layer_start[n.id] = repeat_first_layer
                 mod_cap = float(n.params.get("mod_capacity", 1.0))
                 sg_id = str(n.params.get("subgraph", ""))
                 sg = bp.subgraphs.get(sg_id)
-                if region is not None:
-                    components = _loop_body_components(region, bp, wb_plan)
-                else:
-                    components = (
-                        [(sg_id, sn) for sn in sg.nodes] if sg is not None else []
-                    )
+                components = [(sg_id, sn) for sn in sg.nodes] if sg is not None else []
 
                 def _is_component_shared(scope_id, sn) -> bool:
                     bt = wb_plan.get(scope_id, sn.id)
                     return bt is not None and bt.mode != "unique"
 
-                # The Loop controller's body nodes are rendered as their own flow
-                # containers; do not draw a second copy of the block internals inside
-                # the controller box.
-                attn_node = (
-                    next((sn for _sc, sn in components if sn.type in ("Attention", "MLA", "SDPA_Core")), None)
-                    if n.type != "Loop"
-                    else None
+                attn_node = next(
+                    (sn for _sc, sn in components if sn.type in ("Attention", "MLA", "SDPA_Core")), None
                 )
-                ffn_node = (
-                    next((sn for _sc, sn in components if sn.type in ("SwiGLU", "MoE")), None)
-                    if n.type != "Loop"
-                    else None
+                ffn_node = next(
+                    (sn for _sc, sn in components if sn.type in ("SwiGLU", "MoE")), None
                 )
                 attn_shared = any(
                     sn.type in ("Attention", "MLA", "SDPA_Core") and _is_component_shared(sc, sn)
@@ -1469,7 +1517,9 @@ def _render_topological_flow(
                     cont_border,
                     thickness=2.0 if rep_selected else 1.5,
                 )
-                if n.type == "Loop" or spec.is_loop:
+                if spec.is_loop:
+                    # Legacy Repeat-as-loop container (old blueprints only; the new
+                    # Loop node is drawn as a compact diamond, never as this box).
                     shared_parts = []
                     if attn_shared:
                         shared_parts.append("ATTN")
@@ -1491,14 +1541,6 @@ def _render_topological_flow(
                     else:
                         tie_suffix = ""
                     hdr = f"STACK x{times}  [{n.id}]{tie_suffix}"
-                if n.type == "Loop":
-                    hdr += "  ·  OUT | STATE"
-                    if region is not None:
-                        hdr += (
-                            f"  ·  FEEDBACK -> {region.start_id}:{region.start_port}"
-                            if en
-                            else f"  ·  反馈 -> {region.start_id}:{region.start_port}"
-                        )
                 _draw_text((rx + int(10 * zoom), y + int(6 * zoom)), hdr, size=fs_sm, color=cont_border)
 
                 if expand_loops:
@@ -1692,13 +1734,6 @@ def _render_topological_flow(
                     inner_x = cx - inner_w // 2
                     inner_h = int(24 * zoom)
 
-                    if n.type == "Loop" and region is not None:
-                        note = (
-                            f"state → {region.start_id}:{region.start_port}   ·   out = final result"
-                            if en
-                            else f"state → {region.start_id}:{region.start_port}   ·   out = 最终结果"
-                        )
-                        _draw_text((rx + int(10 * zoom), y + int(30 * zoom)), note, size=fs_sm, color=cont_border)
                     if attn_node is not None:
                         a_col = sage_color if attn_shared else accent_color
                         a_fill = _SAGE_FILL if attn_shared else _AMBER_FILL
@@ -1766,6 +1801,7 @@ def _render_topological_flow(
                         _draw_text((lx + int(8 * zoom), (y_top + y_bot) // 2 - int(8 * zoom)), loop_lbl, size=fs_sm, color=sage_color)
 
                 node_anchors[n.id] = (rx + cur_rep_w, y + rh // 2)
+                node_boxes[n.id] = (rx, y, cur_rep_w, rh)
                 clickable_rects.append((rx, y, rx + cur_rep_w, y + rh, rep_key, repeat_first_layer))
                 y += rh
             elif n.type == "Add":
@@ -1782,6 +1818,7 @@ def _render_topological_flow(
                     fs_sm,
                 )
                 node_anchors[n.id] = (cx + aw // 2, y + ah // 2)
+                node_boxes[n.id] = (cx - aw // 2, y, aw, ah)
                 y += ah
             else:
                 cur_bw = max(int(168 * zoom), int(box_w * scale))
@@ -1790,6 +1827,7 @@ def _render_topological_flow(
                 bord_c = accent_color if n.type == "Linear" and idx == len(flow_nodes) - 1 else border_subtle
                 _draw_centered_box(cx - cur_bw // 2, y, cur_bw, box_h, lbl, fill_c, bord_c, fs)
                 node_anchors[n.id] = (cx + cur_bw // 2, y + box_h // 2)
+                node_boxes[n.id] = (cx - cur_bw // 2, y, cur_bw, box_h)
                 y += box_h
 
             # Outgoing wire + tensor shape pill

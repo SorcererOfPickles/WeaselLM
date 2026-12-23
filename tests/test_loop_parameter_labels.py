@@ -1,9 +1,10 @@
-"""Pure Loop-controller labels and the per-component Weight Sharing controls.
+"""Pure Loop-controller labels and Loop-owned Weight Sharing switches.
 
 The Loop Inspector shows loop-control params only (``times`` = **执行遍数 / Execution
-passes**, no subgraph/body_layers selector).  Weight Sharing is a separate section
-targeting the loop body region's components (Repeat subgraph components or direct body
-nodes) and writes their ``weight_binding``.  The ledger depth line spells out
+passes**, no subgraph/body_layers selector).  Weight Sharing is a separate section whose
+checkboxes read/write the Loop node's own ``share_attention`` / ``share_ffn`` /
+``share_norm`` params (default ON); they never touch the body nodes' ``weight_binding``
+(the Repeat layers stay independent).  The ledger depth line spells out
 ``execution=N passes`` for a Loop model.
 """
 
@@ -159,24 +160,39 @@ def test_real_inspector_labels_loop_body_and_sharing_controls_bilingual(dpg_cont
     assert "循环体" in texts
     assert "独立" in texts
     assert "权重共享（跨循环遍复用）" in texts
-    assert "repeat_shared" in texts
+    assert "share_attention" in texts and "share_ffn" in texts and "share_norm" in texts
+    assert "weight_binding" in texts
+    # The body Repeat is binding-free: layers are independent.
+    sg0 = state.blueprint.subgraphs["llama_block"]
+    for sn in sg0.nodes:
+        assert "weight_binding" not in sn.params, sn.id
 
-    # Toggling Attention off writes weight_binding=unique on the body Attention only;
-    # FFN / Norm stay repeat_shared, and nothing is hidden state.
+    # Toggling Attention off writes the Loop node's own share_attention=False; the
+    # body nodes' weight_binding is never touched, and FFN / Norm stay True.
+    assert "share_attention" not in widgets  # rendered only by the Weight Sharing section
     attention_widget, attention_cfg = widgets["loop_share_attention"]
     callback = attention_cfg.get("callback")
     assert callback is not None
     callback(attention_widget, False, "loop_share_attention")
+    assert repeat.params["share_attention"] is False
+    assert repeat.params["share_ffn"] is True
+    assert repeat.params["share_norm"] is True
     sg = state.blueprint.subgraphs["llama_block"]
     for sn in sg.nodes:
-        if sn.type == "Attention":
-            assert sn.params["weight_binding"] == {"mode": "unique"}
-        elif sn.type in ("SwiGLU", "RMSNorm"):
-            assert sn.params["weight_binding"] == {"mode": "repeat_shared"}
-    # The Inspector is rebuilt/kept in sync: FFN and Norm checkboxes remain checked.
+        assert "weight_binding" not in sn.params, sn.id
+    # Re-render the Inspector (the app does this on state change): the toggled
+    # Attention checkbox is now unchecked while FFN / Norm remain checked.
+    _render_inspector(state, repeat.id)
     widgets = _widgets()
+    assert dpg.get_value(widgets["loop_share_attention"][0]) is False
     assert dpg.get_value(widgets["loop_share_ffn"][0]) is True
     assert dpg.get_value(widgets["loop_share_norm"][0]) is True
+    # The analysis sees the hybrid switch and the model takes per-pass Attention copies.
+    region = state.dag_full.loop_regions["loop"]
+    assert region.share_attention is False
+    assert region.share_ffn is True
+    assert region.share_norm is True
+    assert region.hybrid is True
 
 
 def test_inspector_callbacks_stay_within_dearpygui_three_arg_limit(dpg_context) -> None:

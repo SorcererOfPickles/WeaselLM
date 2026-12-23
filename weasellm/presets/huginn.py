@@ -61,11 +61,9 @@ def build_huginn_preset() -> ArchBlueprint:
         description="Prelude (4) -> Loop controller around R(h, e) with dynamic T & truncated BPTT -> Coda (4).",
     )
     bp.subgraphs["huginn_recurrent"] = _build_recurrent_block()
-    # The recurrent Loop shares every component across its passes (the historical
-    # all-weight-shared loop).  Per-component sharing is explicit on the body.
-    for sn in bp.subgraphs["huginn_recurrent"].nodes:
-        if sn.type in ("Attention", "SwiGLU", "RMSNorm"):
-            sn.params["weight_binding"] = {"mode": "repeat_shared"}
+    # The recurrent Loop shares every component across its passes via the Loop-owned
+    # switches (default ON).  The body Repeat's layer(s) stay independently weighted;
+    # no body weight_binding is needed.
     bp.graph.nodes = [
         NodeDef(
             id="embed",
@@ -96,6 +94,9 @@ def build_huginn_preset() -> ArchBlueprint:
                 "t_min": 2,
                 "t_max": 8,
                 "bptt_steps": 2,
+                "share_attention": True,
+                "share_ffn": True,
+                "share_norm": True,
             },
             position=(420.0, 280.0),
         ),

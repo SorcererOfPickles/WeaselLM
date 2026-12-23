@@ -15,11 +15,11 @@ def build_looped_preset() -> ArchBlueprint:
                                              external initial edge into Repeat:x)
 
     The Loop node is a pure controller (``x`` input, ``out`` + ``state`` outputs).
-    Weight sharing is the separate per-component mechanism: every body component
-    (Attention / FFN / Norm inside the Repeat body) carries
-    ``weight_binding={"mode": "repeat_shared"}``, which inside a Loop region means
-    "reuse the same parameters across passes"; the 16 Repeat layers keep their own
-    weights (Repeat is the static stack).
+    Across-pass weight sharing is owned by the Loop node itself: ``share_attention``,
+    ``share_ffn`` and ``share_norm`` (all default ON) reuse the body components across
+    passes.  The Repeat body is a normal static stack of 16 independent layers with
+    **no** ``weight_binding`` on its components; Repeat's cross-layer sharing mechanism
+    is not used here.
     """
     bp = build_llama_preset()
     bp.meta = ArchMeta(
@@ -31,18 +31,20 @@ def build_looped_preset() -> ArchBlueprint:
             "across the two passes."
         ),
     )
-    # The Loop body is the Repeat stack.  Its 16 layers stay independently weighted;
-    # repeat_shared on the subgraph components means "shared across loop passes".
-    if "llama_block" in bp.subgraphs:
-        for sn in bp.subgraphs["llama_block"].nodes:
-            if sn.type in ("Attention", "SwiGLU", "RMSNorm"):
-                sn.params["weight_binding"] = {"mode": "repeat_shared"}
-
+    # The Loop body is the Repeat stack: 16 independent layers.  Across-pass weight
+    # sharing is Loop-owned (all ON by default) and does not touch the body's
+    # weight_binding (the non-loop Repeat cross-layer mechanism).
     loop_id = "loop"
     loop = NodeDef(
         id=loop_id,
         type="Loop",
-        params={"times": 2, "loop_norm": False},
+        params={
+            "times": 2,
+            "loop_norm": False,
+            "share_attention": True,
+            "share_ffn": True,
+            "share_norm": True,
+        },
         position=(240.0, 320.0),
     )
     repeat = next(n for n in bp.graph.nodes if n.type == "Repeat")

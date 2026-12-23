@@ -188,7 +188,7 @@ selectively_tied / photon_mod_loop；`photon` 可通过 CLI（`weasellm build ph
 | 预设 | 思路 | 参数量 |
 |---|---|---|
 | `llama` | Llama 风格基线（GQA / RoPE / SwiGLU） | 208,978,944（209.0 M） |
-| `looped` | 纯 Loop 控制器（1 输入 `x`，2 输出 `out`/`state`）围绕 16 层 Repeat 循环体接线：`embed -> Repeat(16) -> Loop(times=2) -> final_norm`，`Loop.state -> Repeat.x` 反馈；Attention/FFN/Norm 逐组件选择跨遍共享（每层权重独立）；16 层体执行 FLOPs 2×，总额 1.76× llama | 208,978,944（209.0 M） |
+| `looped` | 纯 Loop 控制器（1 输入 `x`，2 输出 `out`/`state`）围绕 16 层 Repeat 循环体接线：`embed -> Repeat(16 个独立层) -> Loop(times=2) -> final_norm`，`Loop.state -> Repeat.x` 反馈；Repeat 各层独立（循环体无 weight_binding）；Loop 自己的 `share_attention`/`share_ffn`/`share_norm` 默认开启，跨 2 遍复用同一组参数；16 层体执行 FLOPs 2×，总额 1.76× llama | 208,978,944（209.0 M） |
 | `selectively_tied` | FFN 共享、Attention 逐轮独立（非循环） | 51,652,608（51.7 M） |
 | `photon` | 两级分块压缩 + 局部解码器 | 432,388,096（432.4 M） |
 | `photon_mod_loop` | PHOTON + FFN-only MoD + FFN 选择性权重共享（非循环） | 180,731,904（180.7 M） |
@@ -199,7 +199,7 @@ selectively_tied / photon_mod_loop；`photon` 可通过 CLI（`weasellm build ph
 
 | 验证 | 结果 | 证据 |
 |---|---|---|
-| 测试套件 | `pytest -q` → **893 passed, 2 skipped** | 本仓库 `main`；见 [TESTING.md](TESTING.md) |
+| 测试套件 | `pytest -q` → **911 passed, 2 skipped** | 本仓库 `main`；见 [TESTING.md](TESTING.md) |
 | GUI 狗食 | `python scripts/gui_dogfood.py` → **exit 0（8/8 工作流）** | [docs/GUI_DOGFOOD.md](docs/GUI_DOGFOOD.md) |
 | RC2 从空白工程手搭五个架构 | 五个工程共 **209/209** 项检查通过：保存/重建/重开、full+proxy 导出、独立环境 forward/backward、真实语料训练与断点续训、节点重命名不变性、非法架构拒绝 | [docs/RC2_ACCEPTANCE.md](docs/RC2_ACCEPTANCE.md) |
 | 导出模型 GPU 验证 | 9 个导出模型 × RTX 4070 / V100：**45/45** 个设备×精度矩阵组合 PASS（RTX 4070：FP32/FP16/BF16；V100：FP32/FP16，BF16 明确拒绝）。每个组合 20/20 有效更新、0 跳过、0 非有限梯度。另有线性注意力溢出输入与断点续训检查全部 PASS | [docs/GPU_EXPORT_VALIDATION.md](docs/GPU_EXPORT_VALIDATION.md) |
@@ -228,7 +228,7 @@ weasellm/
   ui/                  # DearPyGui 工作室（Amber Laboratory 主题）
   presets/             # 参考架构
   templates/           # project_train.py / bench.py 等导出模板
-tests/                 # CPU 测试；当前 850 passed, 2 skipped
+tests/                 # CPU 测试；当前 911 passed, 2 skipped
 scripts/               # 验收脚本（GPU、GUI dogfood、布局、最小训练管线、README 截图）
 docs/                  # 验收记录、审计与语义规范
   screenshots/zh/      # 本 README 使用的中文截图

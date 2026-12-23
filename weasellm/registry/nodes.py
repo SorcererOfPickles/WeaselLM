@@ -1129,6 +1129,21 @@ def _loop_validate_config(
         issues = _validate_loop_depth(node_id, "times", p["times"], subgraph_id)
         if issues:
             return issues
+    # Loop-owned across-pass weight-sharing switches: booleans only.  Anything
+    # else would be silently coerced by codegen, so report it instead.
+    for flag in ("share_attention", "share_ffn", "share_norm"):
+        if flag in p and not isinstance(p[flag], bool):
+            return [
+                {
+                    "node_id": node_id,
+                    "subgraph_id": subgraph_id,
+                    "level": "error",
+                    "message": (
+                        f"Loop {flag} must be a boolean (True = reuse the component "
+                        f"across loop passes, False = per-pass copies); got {p[flag]!r}."
+                    ),
+                }
+            ]
     return []
 
 
@@ -1886,6 +1901,12 @@ _RAW_NODE_REGISTRY: dict[NodeType, NodeSpec] = {
             "t_mean": 4.0,
             "t_min": 1,
             "t_max": 8,
+            # Loop-owned across-pass weight sharing (default ON = reuse the same
+            # Attention/FFN/Norm parameters across passes).  The Repeat body's layers
+            # stay independent; non-loop Repeat cross-layer weight_binding is separate.
+            "share_attention": True,
+            "share_ffn": True,
+            "share_norm": True,
         },
         milestone="M0",
         infer_shape=_loop_infer_shape,

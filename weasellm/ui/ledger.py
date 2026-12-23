@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import dearpygui.dearpygui as dpg
 
-from weasellm.compiler.loop_regions import analyze_loops
+from weasellm.compiler.loop_regions import (
+    analyze_loops,
+    component_shared_for_loop,
+    region_components,
+)
 from weasellm.compiler.loop_semantics import node_loop_spec
 from weasellm.compiler.weight_binding import BINDABLE_NODE_TYPES, resolve_weight_bindings
 from weasellm.formatting import format_params
@@ -102,33 +106,19 @@ def _loop_components_shared(blueprint: object, node: object) -> tuple[bool, bool
     params = getattr(node, "params", {})
     plan = resolve_weight_bindings(blueprint)
     if getattr(node, "type", "Repeat") == "Loop":
-        # The Loop node is a controller: inspect the components of its body region
-        # (Repeat subgraph components or direct region nodes).
+        # The Loop node is a controller: across-pass sharing comes from its own
+        # share_attention / share_ffn / share_norm switches, evaluated over the
+        # components of its body region (Repeat subgraph components or direct nodes).
         analysis = analyze_loops(blueprint)
         region = analysis.regions.get(getattr(node, "id", ""))
         if region is None:
             return False, False
-        node_map = {n.id: n for n in getattr(blueprint, "graph").nodes}
         shared = unique = False
-        for bid in region.body_order:
-            bn = node_map.get(bid)
-            if bn is None:
-                continue
-            if bn.type == "Repeat":
-                sg_id = str(bn.params.get("subgraph", ""))
-                sg = getattr(blueprint, "subgraphs", {}).get(sg_id)
-                members = [sn for sn in (sg.nodes if sg is not None else []) if sn.type in BINDABLE_NODE_TYPES]
-                pairs = [(sg_id, sn) for sn in members]
-            elif bn.type in BINDABLE_NODE_TYPES:
-                pairs = [(None, bn)]
+        for _owner, sn in region_components(blueprint, region):
+            if component_shared_for_loop(region, sn.type):
+                shared = True
             else:
-                pairs = []
-            for scope_id, sn in pairs:
-                bt = plan.get(scope_id, sn.id)
-                if bt is not None and bt.mode != "unique":
-                    shared = True
-                else:
-                    unique = True
+                unique = True
         return shared, unique
     spec = node_loop_spec(getattr(node, "type", "Repeat"), params, blueprint)
     if spec.is_loop and spec.legacy_all_shared:

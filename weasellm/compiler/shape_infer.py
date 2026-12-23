@@ -6,7 +6,11 @@ import re
 from dataclasses import dataclass, field
 
 from weasellm.compiler.dag import CompiledDAG
-from weasellm.compiler.loop_regions import LoopRegion, loop_controller_times
+from weasellm.compiler.loop_regions import (
+    LoopRegion,
+    component_shared_for_loop,
+    loop_controller_times,
+)
 from weasellm.compiler.loop_semantics import node_loop_spec, repeat_spec
 from weasellm.compiler.weight_binding import WeightBindingPlan, resolve_weight_bindings
 from weasellm.registry.capabilities import (
@@ -446,6 +450,7 @@ def _infer_graph(
     loop_body: bool = False,
     loop_pass_mult: int = 1,
     loop_regions: dict[str, LoopRegion] | None = None,
+    loop_region: LoopRegion | None = None,
 ) -> dict[str, TensorShape]:
     if param_registry is None:
         param_registry = {}
@@ -502,6 +507,14 @@ def _infer_graph(
         if edge is not None and len(edge[1]) >= 2 and isinstance(edge[1][1], SymbolicDim):
             return edge[1][1].num / max(1, edge[1][1].den)
         return 1.0
+
+    def _component_param_mult(node_type: str, base: int) -> int:
+        """Effective parameter multiplier for a component inside a Loop region."""
+        if loop_region is None:
+            return base
+        if component_shared_for_loop(loop_region, node_type):
+            return base
+        return base * max(1, int(loop_pass_mult))
 
     out_port_shapes: dict[str, TensorShape] = {}
 
@@ -646,11 +659,25 @@ def _infer_graph(
                 bt = binding_plan.get(subgraph_id, nid) if binding_plan is not None else None
                 bindable_shared = bt is not None and bt.mode != "unique"
                 base_param_mult = ctx.param_mult
-                if loop_body:
-                    # Inside a Loop: a component with a non-unique binding is shared
-                    # across passes but still owns one block per body layer (multiplier
-                    # K); unique components (and non-bindable nodes) get a separate
-                    # instance per pass (K * T).
+                if loop_region is not None:
+                    # New Loop controller region: the Loop-owned share_attention /
+                    # share_ffn / share_norm switches decide across-pass sharing, NOT
+                    # the body nodes' weight_binding (explicit body bindings inside a
+                    # Loop are rejected by analysis; Repeat layers stay independent).
+                    # Shared groups count one set per body layer (base K); a group
+                    # switched OFF gets per-pass copies (base K * T).  Non-group
+                    # components ("other") are always shared across passes.
+                    shared = component_shared_for_loop(loop_region, node.type)
+                    effective_mult = (
+                        base_param_mult
+                        if shared
+                        else base_param_mult * max(1, int(loop_pass_mult))
+                    )
+                    bindable_shared = False
+                elif loop_body:
+                    # Legacy Repeat-as-loop semantics (migrated to Loop + Repeat):
+                    # non-unique binding is shared across passes at one block set per
+                    # body layer (K); unique components get K * T.
                     effective_mult = (
                         base_param_mult
                         if bindable_shared
@@ -884,8 +911,9 @@ def _infer_graph(
                 + dim * kv_rank + kv_rank + kv_rank * n_heads * (d_nope + d_v)
                 + dim * d_rope + (n_heads * d_v) * dim
             )
-            ledger.body_params += mla_params * param_mult
-            ledger.active_body_params += int(round(mla_params * param_mult * active_scale))
+            mla_mult = _component_param_mult("MLA", param_mult)
+            ledger.body_params += mla_params * mla_mult
+            ledger.active_body_params += int(round(mla_params * mla_mult * active_scale))
             mla_flops = int(
                 round(
                     (2 * mla_params + 4 * n_heads * (d_nope + d_rope) * seq_len * s_scale)
@@ -937,9 +965,10 @@ def _infer_graph(
             expert_params = 3 * dim * d_ff
             shared_on = bool(p.get("shared_expert", False))
             shared_params = expert_params + (dim if bool(p.get("shared_expert_gate", True)) else 0) if shared_on else 0
-            ledger.body_params += (router_params + num_experts * expert_params + shared_params) * param_mult
+            moe_mult = _component_param_mult("MoE", param_mult)
+            ledger.body_params += (router_params + num_experts * expert_params + shared_params) * moe_mult
             active_p = router_params + top_k * expert_params + shared_params
-            ledger.active_body_params += int(round(active_p * param_mult * active_scale))
+            ledger.active_body_params += int(round(active_p * moe_mult * active_scale))
             ledger.flops_per_token += int(round(2 * active_p * eff_flops_mult * s_scale * active_scale))
             # Total params are exact, but *expert-level* usage is chosen at runtime.
             ledger.mark(
@@ -1136,6 +1165,11 @@ def _infer_graph(
                     semantics=semantics,
                     loop_body=loop_body_flag,
                     loop_pass_mult=loop_pass_mult,
+                    loop_region=(
+                        region_here
+                        if (region_here is not None and not is_loop)
+                        else None
+                    ),
                 )
                 out_shapes.update(sg_out)
                 if mod_cap < 1.0 and mod_scope == "block":

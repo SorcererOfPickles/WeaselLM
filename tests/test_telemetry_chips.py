@@ -1,7 +1,8 @@
 """Resource-telemetry LOOP and TIE are separate indicators.
 
-* LOOP reports only genuine repeated execution (a fully-tied Repeat with >1 pass).
-* TIE reports weight sharing/tying derived from the real blueprint bindings.
+* LOOP reports only genuine repeated execution (a Loop controller with >1 pass).
+* TIE reports weight sharing/tying: for a Loop, the Loop-owned share_attention /
+  share_ffn / share_norm switches; for non-loop Repeats, the real body bindings.
 """
 
 from __future__ import annotations
@@ -42,6 +43,23 @@ def test_tied_repeat_with_one_pass_is_not_a_loop() -> None:
             node.params["times"] = 1
     assert ledger.loop_chip_status(bp) == ("LOOP: N/A", False)
     assert ledger.tie_chip_status(bp) == ("TIE: FULL-TIED", True)
+
+
+def test_looped_tie_chip_follows_loop_sharing_switches() -> None:
+    bp = build_looped_preset()
+    loop = next(n for n in bp.graph.nodes if n.type == "Loop")
+    # Default: all three Loop-owned switches ON -> fully tied across passes.
+    assert ledger.tie_chip_status(bp) == ("TIE: FULL-TIED", True)
+    # Turning FFN off -> selective sharing (Attention/Norm still shared).
+    loop.params["share_ffn"] = False
+    assert ledger.tie_chip_status(bp) == ("TIE: SELECTIVE", True)
+    # All groups off and no non-group sharing -> nothing tied.
+    loop.params["share_attention"] = False
+    loop.params["share_norm"] = False
+    assert ledger.tie_chip_status(bp) == ("TIE: N/A", False)
+    # The Repeat body stays independent and carries no weight_binding.
+    for sn in bp.subgraphs["llama_block"].nodes:
+        assert "weight_binding" not in sn.params, sn.id
 
 
 def test_llama_reports_both_indicators_na() -> None:

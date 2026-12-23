@@ -7,7 +7,12 @@ from typing import Callable
 
 import dearpygui.dearpygui as dpg
 
-from weasellm.compiler.loop_regions import analyze_loops, loop_controller_times
+from weasellm.compiler.loop_regions import (
+    LOOP_SHARE_KEYS,
+    LOOP_SHARE_KEY_ORDER,
+    analyze_loops,
+    loop_controller_times,
+)
 from weasellm.compiler.loop_semantics import node_loop_spec, repeat_spec
 from weasellm.hardware import PROFILE_SPECS, detect_hardware_profile, resolve_profile
 from weasellm.registry.capabilities import (
@@ -383,6 +388,10 @@ def render_inspector_panel(
         for k, v in editor_params:
             if isinstance(v, (list, dict)) or k in ("init_code", "forward_code", "label"):
                 continue
+            if sel_node.type == "Loop" and k in LOOP_SHARE_KEY_ORDER:
+                # Rendered by the dedicated Weight Sharing section below with
+                # bilingual labels; do not duplicate as raw boolean widgets.
+                continue
             # Display-only label: the stored key stays ``k`` (``times`` etc.) and every
             # callback writes that same key.  Handles the `$n_layers` string form too.
             display_label = param_display_label(sel_node.type, k)
@@ -546,10 +555,11 @@ def render_inspector_panel(
                 color=(210, 150, 120),
             )
 
-        # Loop controller: per-component weight sharing across passes.  The Loop node is
-        # a pure controller, so the controls target the components of the body region
-        # (a Repeat's subgraph components or direct body modules) and write their
-        # node-level weight_binding (explicit + serializable).
+        # Loop controller: across-pass weight sharing is Loop-owned.  The checkboxes
+        # read/write the Loop node's own share_attention / share_ffn / share_norm
+        # params (default ON).  They never touch the body nodes' weight_binding; the
+        # Repeat layers stay independent, and non-loop Repeat cross-layer sharing is a
+        # separate mechanism.
         if sel_node.type == "Loop":
             dpg.add_separator(parent=parent_tag)
             dpg.add_text(t("loop.sharing.title"), parent=parent_tag, color=(130, 200, 255))
@@ -569,7 +579,7 @@ def render_inspector_panel(
                     "norm": ("RMSNorm", "Norm"),
                 }
                 node_map = {n.id: n for n in state.blueprint.graph.nodes}
-                members_by_group: dict[str, list] = {key: [] for key in groups}
+                groups_present: set[str] = set()
                 blocks = 0
                 for bid in region.body_order:
                     bn = node_map.get(bid)
@@ -590,35 +600,24 @@ def render_inspector_panel(
                     for sn in comps:
                         for gkey, types in groups.items():
                             if sn.type in types:
-                                members_by_group[gkey].append(sn)
+                                groups_present.add(gkey)
                 blocks = max(1, blocks)
                 passes = loop_controller_times(sel_node.params, state.blueprint)
                 shared_labels: list[str] = []
-                for group_key, members in members_by_group.items():
-                    if not members:
+                for group_key in ("attention", "ffn", "norm"):
+                    if group_key not in groups_present:
                         continue
                     label = t(f"loop.sharing.{group_key}")
+                    switch_key = LOOP_SHARE_KEYS[group_key]
+                    all_shared = bool(sel_node.params.get(switch_key, True))
 
-                    def _is_shared(sn) -> bool:
-                        wb = sn.params.get("weight_binding")
-                        return (
-                            isinstance(wb, dict)
-                            and str(wb.get("mode", "unique"))
-                            in ("repeat_shared", "group_shared", "explicit")
-                        )
-
-                    all_shared = all(_is_shared(sn) for sn in members)
-
-                    def _make_group_callback(_members):
-                        # Keep the DPG callback signature at exactly 3 parameters: capture
-                        # the member list by closure, never as a 4th default parameter.
+                    def _make_group_callback(_switch_key, _node):
+                        # Keep the DPG callback signature at exactly 3 parameters:
+                        # capture the Loop param key/node by closure, never as a 4th
+                        # default parameter (DearPyGui would pass None there).
                         def _on_group(_sender, _app_data, _user_data):
-                            shared = bool(_app_data)
                             state.history.push(state.blueprint)
-                            for sn in _members:
-                                sn.params["weight_binding"] = {
-                                    "mode": "repeat_shared" if shared else "unique"
-                                }
+                            _node.params[_switch_key] = bool(_app_data)
                             state.recompute()
                             on_change()
 
@@ -629,7 +628,7 @@ def render_inspector_panel(
                         default_value=all_shared,
                         user_data=f"loop_share_{group_key}",
                         parent=parent_tag,
-                        callback=_make_group_callback(members),
+                        callback=_make_group_callback(switch_key, sel_node),
                     )
                     param_widgets[f"loop_share_{group_key}"] = widget
                     if all_shared:
