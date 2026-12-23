@@ -463,14 +463,14 @@ def _clamp_popup_position(
 
 
 def _viewport_client_rect() -> tuple[float, float, float, float]:
-    """``(x, y, width, height)`` of the OS client area (fallback 1680x1000 headless)."""
-    vx, vy = 0.0, 0.0
-    try:
-        pos = dpg.get_viewport_pos()
-        if pos is not None:
-            vx, vy = float(pos[0]), float(pos[1])
-    except Exception:  # noqa: BLE001 - viewport not created yet / mocked context
-        pass
+    """``(x, y, width, height)`` of the viewport client area in DPG coordinates.
+
+    DearPyGui's mouse and window/item positions are both **client-relative** on
+    Windows (``get_mouse_pos(local=False)`` returns the OS cursor minus the client
+    origin; a window placed at ``[x, y]`` lands at that client point).  The client
+    rect therefore starts at ``(0, 0)``; ``get_viewport_pos()`` is the OS window's
+    outer rectangle and must NOT be added to either coordinate.
+    """
     width = height = 0.0
     try:
         width = float(dpg.get_viewport_client_width() or 0.0)
@@ -487,7 +487,7 @@ def _viewport_client_rect() -> tuple[float, float, float, float]:
         width = 1680.0
     if height <= 0.0:
         height = 1000.0
-    return vx, vy, width, height
+    return 0.0, 0.0, width, height
 
 
 def build_ui(state: AppState) -> dict[str, int | str]:
@@ -1301,12 +1301,247 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         except Exception:  # noqa: BLE001
             return True
 
-    def _close_tab_search() -> bool:
-        """Close the floating Tab node palette (view switched away from graph/edit)."""
-        return _remove_ui_tag("tab_search_popup")
+    # ---- floating Tab node palette (created once, show/hide; never deleted while
+    # the studio is running unless the caller explicitly removes the tag) --------
+    _TAB_SEARCH_WINDOW = "tab_search_window"
+    _TAB_SEARCH_STATE: dict[str, object] = {
+        "mouse": None,
+        "anchor": None,
+        "options": [],
+        "top_lvl": "",
+    }
+
+    def _tab_search_is_open() -> bool:
+        """True when the persistent palette window is shown and its alias is live."""
+        try:
+            if not dpg.does_item_exist(_TAB_SEARCH_WINDOW):
+                return False
+            if not bool(dpg.get_item_configuration(_TAB_SEARCH_WINDOW).get("show")):
+                return False
+            return bool(dpg.does_item_exist("tab_search_popup"))
+        except Exception:  # noqa: BLE001 - context torn down / mid-rebuild
+            return False
+
+    def _tab_search_rect() -> tuple[float, float, float, float] | None:
+        try:
+            if not dpg.does_item_exist(_TAB_SEARCH_WINDOW):
+                return None
+            if not bool(dpg.get_item_configuration(_TAB_SEARCH_WINDOW).get("show")):
+                return None
+            pos = dpg.get_item_pos(_TAB_SEARCH_WINDOW)
+            if not pos:
+                return None
+            x, y = float(pos[0]), float(pos[1])
+            return x, y, x + float(TAB_SEARCH_WIDTH), y + float(TAB_SEARCH_HEIGHT)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _point_in_tab_search(pos) -> bool:
+        rect = _tab_search_rect()
+        if rect is None or not pos:
+            return False
+        try:
+            x, y = float(pos[0]), float(pos[1])
+        except (TypeError, ValueError, IndexError):
+            return False
+        return rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]
+
+    def _cursor_over_tab_search() -> bool:
+        try:
+            return _point_in_tab_search(dpg.get_mouse_pos(local=False))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _ensure_tab_search_alias() -> bool:
+        """Add the public ``tab_search_popup`` alias while the palette is shown.
+
+        The item itself lives under the internal ``tab_search_window`` tag and is
+        created once; the public alias is removed on close so existing callers/tests
+        that treat ``does_item_exist("tab_search_popup")`` as "palette visible" keep
+        working, without deleting/recreating widgets during callbacks.
+        """
+        try:
+            win_id = dpg.get_alias_id(_TAB_SEARCH_WINDOW)
+            if dpg.does_alias_exist("tab_search_popup"):
+                same = False
+                try:
+                    same = dpg.get_alias_id("tab_search_popup") == win_id
+                except Exception:  # noqa: BLE001 - dangling alias
+                    same = False
+                if not same:
+                    try:
+                        dpg.remove_alias("tab_search_popup")
+                    except Exception:  # noqa: BLE001
+                        pass
+            if not dpg.does_alias_exist("tab_search_popup"):
+                dpg.add_alias("tab_search_popup", win_id)
+            return bool(dpg.does_item_exist("tab_search_popup"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _ensure_tab_search_window() -> str | None:
+        """Create the palette window once (explicit ``parent=`` adds, no ``with``)."""
+        win = _TAB_SEARCH_WINDOW
+        want = ("tab_search_header", "tab_search_hint", "tab_search_input", "tab_search_list")
+        try:
+            exists = bool(dpg.does_item_exist(win))
+        except Exception:  # noqa: BLE001
+            exists = False
+        if exists:
+            try:
+                complete = all(dpg.does_item_exist(tag) for tag in want)
+            except Exception:  # noqa: BLE001
+                complete = False
+            if complete:
+                return win
+            # Partially built window: drop it and rebuild once.
+            try:
+                dpg.delete_item(win)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                free_dangling_ui_tag(win)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            dpg.add_window(
+                tag=win,
+                show=False,
+                no_title_bar=True,
+                no_resize=True,
+                no_collapse=True,
+                autosize=False,
+                width=TAB_SEARCH_WIDTH,
+                height=TAB_SEARCH_HEIGHT,
+                pos=[0, 0],
+            )
+            tokens = get_tokens()
+            dpg.add_text("", tag="tab_search_header", parent=win, color=tokens["accent"])
+            dpg.add_text(
+                "",
+                tag="tab_search_hint",
+                parent=win,
+                color=tokens.get("text_secondary", (170, 170, 170, 255)),
+                wrap=int(TAB_SEARCH_WIDTH) - 20,
+            )
+            dpg.add_input_text(
+                tag="tab_search_input",
+                parent=win,
+                hint="搜索节点 / Search…",
+                width=-1,
+                callback=lambda: _refresh_tab_search_matches(),
+            )
+            dpg.add_separator(parent=win)
+            dpg.add_child_window(tag="tab_search_list", parent=win, height=-1, border=False)
+            try:
+                dpg.bind_item_theme(win, get_compact_panel_theme())
+            except Exception:  # noqa: BLE001 - theme is cosmetic
+                pass
+            return win
+        except Exception as exc:  # noqa: BLE001 - palette degrades, studio lives
+            logging.getLogger("weasellm").error("Tab palette creation failed: %s", exc)
+            try:
+                free_dangling_ui_tag(win)
+            except Exception:  # noqa: BLE001
+                pass
+            return None
+
+    def _refresh_tab_search_matches() -> None:
+        raw = str(dpg.get_value("tab_search_input") or "")
+        cleaned = raw.replace("\t", "")
+        if cleaned != raw:
+            try:
+                dpg.set_value("tab_search_input", cleaned)
+            except Exception:  # noqa: BLE001 - input vanished mid-callback
+                pass
+        query = cleaned.strip().lower()
+        try:
+            dpg.delete_item("tab_search_list", children_only=True)
+        except Exception:  # noqa: BLE001
+            return
+        options = list(_TAB_SEARCH_STATE.get("options") or [])
+        matches = [nt for nt in options if query in nt.lower()] or options
+        tokens = get_tokens()
+        for nt in matches:
+            row = dpg.add_button(
+                label=nt,
+                parent="tab_search_list",
+                width=-1,
+                user_data=nt,
+                callback=lambda s, a, u: _choose_tab_search_node(u),
+            )
+            if nt == matches[0]:
+                try:
+                    dpg.bind_item_theme(row, get_accent_button_theme())
+                except Exception:  # noqa: BLE001
+                    pass
+        if not matches:
+            dpg.add_text(
+                "无匹配节点" if not is_en() else "no matching node",
+                parent="tab_search_list",
+                color=tokens.get("text_muted", tokens.get("border_l1_ctrl", (170, 170, 170, 255))),
+            )
+
+    def _choose_tab_search_node(node_type: NodeType) -> None:
+        anchor = _TAB_SEARCH_STATE.get("anchor")
+        _close_tab_search()
+        _add_node(node_type, anchor)
+
+    def _show_tab_search(popup_pos: tuple[int, int]) -> bool:
+        win = _ensure_tab_search_window()
+        if win is None:
+            return False
+        try:
+            dpg.configure_item(win, show=True, pos=[int(popup_pos[0]), int(popup_pos[1])])
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger("weasellm").error("Tab palette show failed: %s", exc)
+            _close_tab_search()
+            return False
+        if not _ensure_tab_search_alias():
+            _close_tab_search()
+            return False
+        return True
+
+    def _close_tab_search(*, restore_focus: bool = True) -> bool:
+        """Hide the palette, drop its public alias and return focus to the studio.
+
+        ``restore_focus=False`` is used for mouse-outside closes: focusing a toolbar
+        button during the mouse-down would steal the click from the menu / widget the
+        user just clicked (e.g. the Preset menu).  The hidden search field is ignored by
+        ``_text_editing()`` in that case, and the clicked widget takes focus naturally.
+        """
+        was_open = _tab_search_is_open()
+        try:
+            if dpg.does_item_exist(_TAB_SEARCH_WINDOW):
+                dpg.configure_item(_TAB_SEARCH_WINDOW, show=False)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if dpg.does_alias_exist("tab_search_popup"):
+                dpg.remove_alias("tab_search_popup")
+        except Exception:  # noqa: BLE001
+            pass
+        _TAB_SEARCH_STATE["mouse"] = None
+        _TAB_SEARCH_STATE["anchor"] = None
+        _TAB_SEARCH_STATE["options"] = []
+        if was_open and restore_focus:
+            # Hiding the window alone can leave DPG's focused item on the hidden search
+            # input (a child window is not a valid focus target).  Move focus to a
+            # visible toolbar button so the keyboard immediately returns to the studio;
+            # `_text_editing()` additionally ignores any lingering hidden-palette focus.
+            for focus_tag in ("btn_log", "btn_dry_run", "btn_wind_tunnel", "canvas_container"):
+                try:
+                    if dpg.does_item_exist(focus_tag):
+                        dpg.focus_item(focus_tag)
+                        break
+                except Exception:  # noqa: BLE001 - try the next visible item
+                    continue
+        return was_open
 
     def _tab_search_focused() -> bool:
         """True when the open palette's own search input owns the keyboard focus."""
+        if not _tab_search_is_open():
+            return False
         try:
             if not dpg.does_item_exist("tab_search_input"):
                 return False
@@ -1329,6 +1564,110 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             return bool(dpg.is_item_focused("tab_search_input"))
         except Exception:  # noqa: BLE001
             return False
+
+    def _tab_search_mouse_unchanged(mouse) -> bool:
+        """True when the cursor is still at (within a 2px jitter of) the open spot."""
+        previous = _TAB_SEARCH_STATE.get("mouse")
+        if previous is None or mouse is None:
+            return False
+        try:
+            return (
+                abs(float(previous[0]) - float(mouse[0])) <= 2.0
+                and abs(float(previous[1]) - float(mouse[1])) <= 2.0
+            )
+        except (TypeError, ValueError, IndexError):
+            return False
+
+    def _close_tab_search_if_outside(mouse=None) -> bool:
+        """Close the palette when a click lands outside it (inside clicks keep it)."""
+        if not _tab_search_is_open():
+            return False
+        pos = mouse
+        if pos is None:
+            try:
+                pos = dpg.get_mouse_pos(local=False)
+            except Exception:  # noqa: BLE001
+                pos = None
+        if pos and _point_in_tab_search(pos):
+            return False
+        # A click outside closes the palette but must keep its click: do not move
+        # keyboard focus to a toolbar button during this mouse-down.
+        return _close_tab_search(restore_focus=False)
+
+    def _dismiss_tab_search() -> bool:
+        """Esc: close the palette if open; otherwise leave the studio untouched."""
+        if _tab_search_is_open():
+            return _close_tab_search()
+        return False
+
+    def _on_global_right_click(sender=None, app_data=None) -> None:
+        """Right-click anywhere outside the palette closes it (normal menu still runs)."""
+        _close_tab_search_if_outside()
+
+    def _open_tab_search() -> None:
+        """Tab: searchable node palette for the current level (Houdini/Maya style).
+
+        The palette is a create-once/show-hide window, so no alias/container churn
+        happens during callbacks.  It is viewport-clamped (flip above/left, then
+        clamp inside the client rect).  Pressing Tab again:
+          * cursor still over the palette / at the opening spot -> toggles it closed;
+          * cursor moved outside -> repositions/reopens at the new cursor spot.
+        Esc and any click outside the palette close it; other text inputs keep Tab.
+        """
+        if _file_dialog_open():
+            return
+        top_lvl = state.nav_stack[-1][0]
+        if _current_view_kind() != "graph" or top_lvl not in ("L0", "L1", "L3"):
+            _close_tab_search()
+            return
+        palette_open = _tab_search_is_open()
+        palette_focused = _tab_search_focused()
+        if _text_editing() and not palette_focused:
+            return
+        try:
+            pos = dpg.get_mouse_pos(local=False) or [300, 300]
+        except Exception:  # noqa: BLE001
+            pos = [300, 300]
+        mouse = (float(pos[0]), float(pos[1]))
+        if palette_open and (_point_in_tab_search(mouse) or _tab_search_mouse_unchanged(mouse)):
+            _close_tab_search()
+            return
+        _ensure_tab_search_window()
+        vp_x, vp_y, vp_w, vp_h = _viewport_client_rect()
+        popup_pos = _clamp_popup_position(
+            mouse,
+            (vp_x, vp_y),
+            (vp_w, vp_h),
+            (float(TAB_SEARCH_WIDTH), float(TAB_SEARCH_HEIGHT)),
+        )
+        options = _node_types_for_level(top_lvl)
+        _TAB_SEARCH_STATE["options"] = options
+        _TAB_SEARCH_STATE["anchor"] = cursor_graph_position()
+        _TAB_SEARCH_STATE["mouse"] = mouse
+        _TAB_SEARCH_STATE["top_lvl"] = top_lvl
+        header = (
+            ("新建节点 / NEW NODE  ·  " + top_lvl)
+            if not is_en()
+            else ("NEW NODE  ·  " + top_lvl)
+        )
+        hint = (
+            "Esc 关闭 · 点击外部关闭 · Tab 收起（移动鼠标后再按 Tab 换位置）"
+            if not is_en()
+            else "Esc closes · click outside closes · Tab toggles (move mouse + Tab to reposition)"
+        )
+        try:
+            dpg.set_value("tab_search_header", header)
+            dpg.set_value("tab_search_hint", hint)
+            dpg.set_value("tab_search_input", "")
+        except Exception:  # noqa: BLE001 - window vanished mid-open
+            pass
+        if not _show_tab_search(popup_pos):
+            return
+        _refresh_tab_search_matches()
+        try:
+            dpg.focus_item("tab_search_input")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _canvas_scroll() -> tuple[float, float]:
         """Current scroll offset of the canvas container (the camera for drawlist views)."""
@@ -2215,30 +2554,45 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if not free_dangling_ui_tag(tag):
             return
         tokens = get_tokens()
-        with dpg.window(tag=tag, popup=True, show=False, no_title_bar=True,
-                        no_resize=True, autosize=False, width=260):
-            dpg.add_menu_item(label="适配全图 (Fit All)", callback=lambda: _viewport_command("fit"))
-            dpg.add_menu_item(label="聚焦选中 (Frame Selected)", callback=lambda: _viewport_command("frame"))
-            dpg.add_menu_item(label="重置视图 (Reset View)", callback=lambda: _viewport_command("reset"))
-            dpg.add_separator()
-            dpg.add_menu_item(label="撤销 Undo", callback=lambda: _undo())
-            dpg.add_menu_item(label="重做 Redo", callback=lambda: _redo())
+        # Explicit parent= adds (never ``with dpg.window``): a failed add cannot pop
+        # an enclosing container off DPG's container stack.
+        try:
+            dpg.add_window(
+                tag=tag, popup=True, show=False, no_title_bar=True,
+                no_resize=True, autosize=False, width=260,
+            )
+            dpg.add_menu_item(label="适配全图 (Fit All)", parent=tag, callback=lambda: _viewport_command("fit"))
+            dpg.add_menu_item(label="聚焦选中 (Frame Selected)", parent=tag, callback=lambda: _viewport_command("frame"))
+            dpg.add_menu_item(label="重置视图 (Reset View)", parent=tag, callback=lambda: _viewport_command("reset"))
+            dpg.add_separator(parent=tag)
+            dpg.add_menu_item(label="撤销 Undo", parent=tag, callback=lambda: _undo())
+            dpg.add_menu_item(label="重做 Redo", parent=tag, callback=lambda: _redo())
             dpg.add_text(
                 "当前为只读视图（总览 / 模块）：编辑请先进入编图模式" if not is_en()
                 else "read-only view (overview / module): switch to Graph Edit to modify nodes",
+                parent=tag,
                 color=tokens["border_l1_ctrl"],
             )
-        try:
-            from weasellm.ui.theme import get_compact_panel_theme
+            try:
+                from weasellm.ui.theme import get_compact_panel_theme
 
-            dpg.bind_item_theme(tag, get_compact_panel_theme())
-        except Exception:  # noqa: BLE001
-            pass
+                dpg.bind_item_theme(tag, get_compact_panel_theme())
+            except Exception:  # noqa: BLE001
+                pass
+        except Exception:  # noqa: BLE001 - menu failure must not break the view
+            try:
+                dpg.empty_container_stack()
+            except Exception:  # noqa: BLE001
+                pass
+            return
 
         def _open_diagram_ctx() -> None:
             # Guard against a stale registry firing after switching back to a graph
             # view: the node editor owns right-click there, never the diagram menu.
             if _current_view_kind() == "graph":
+                return
+            # Right-click inside the floating Tab palette belongs to the palette.
+            if _cursor_over_tab_search():
                 return
             pos = dpg.get_mouse_pos(local=False)
             if pos and dpg.does_item_exist(tag):
@@ -2247,10 +2601,26 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if dpg.does_item_exist("diagram_ctx_handler_reg"):
             dpg.delete_item("diagram_ctx_handler_reg")
         if free_dangling_ui_tag("diagram_ctx_handler_reg"):
-            with dpg.handler_registry(tag="diagram_ctx_handler_reg"):
-                dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Right, callback=lambda: _open_diagram_ctx())
+            try:
+                # Explicit parent: no ``with dpg.handler_registry`` stack risk.
+                dpg.add_handler_registry(tag="diagram_ctx_handler_reg")
+                dpg.add_mouse_click_handler(
+                    button=dpg.mvMouseButton_Right,
+                    callback=lambda: _open_diagram_ctx(),
+                    parent="diagram_ctx_handler_reg",
+                )
+            except Exception:  # noqa: BLE001 - menu degrades, view lives
+                try:
+                    dpg.delete_item("diagram_ctx_handler_reg")
+                except Exception:  # noqa: BLE001
+                    pass
+                free_dangling_ui_tag("diagram_ctx_handler_reg")
 
     def _render_active_view() -> None:
+        # Every canvas rebuild closes the floating Tab palette *before* tearing down
+        # widgets, so it can never survive/overlap a rebuild (and no palette window is
+        # deleted/recreated while its search input has focus).
+        _close_tab_search()
         # Persist the drags of the canvas that is being replaced *before* the view is
         # rebuilt.  Navigation may already name the new target, so resolve the blueprint
         # by the key the live widgets were drawn from (a derived L3 preview is not in
@@ -2271,6 +2641,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if view_kind == "graph":
             _remove_ui_tag("diagram_context_menu")
             _remove_ui_tag("diagram_ctx_handler_reg")
+            # The canvas rebuilds its own menu/handler; drop the old pair first so a
+            # failed render cannot leave a stale menu (or handler) behind.
+            _remove_ui_tag("canvas_context_menu")
+            _remove_ui_tag("canvas_ctx_handler_reg")
         else:
             _remove_ui_tag("canvas_context_menu")
             _remove_ui_tag("canvas_ctx_handler_reg")
@@ -2557,6 +2931,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.configure_item("log_title", color=tok["accent"])
 
     def _refresh_all() -> None:
+        # Preset/project/level switches and any full rebuild dismiss the palette first.
+        _close_tab_search()
         if dpg.does_item_exist("menu_presets"):
             dpg.configure_item("menu_presets", label=t("menu.presets"))
         if dpg.does_item_exist("menu_edit"):
@@ -2899,10 +3275,15 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         return False
 
     def _on_mouse_click(sender: int | str, app_data) -> None:
+        # Any left click outside the floating palette closes it; the click then keeps
+        # its normal job.  Clicks inside the palette belong to its widgets.
+        _close_tab_search_if_outside()
         if _file_dialog_open():
             return  # a modal dialog keeps its own clicks
-        # Second click on an already-selected node dives into its subgraph/module.
         pos = dpg.get_mouse_pos(local=False)
+        if _point_in_tab_search(pos):
+            return  # search box / rows own this click; never touch canvas selection
+        # Second click on an already-selected node dives into its subgraph/module.
         if pos and _current_graph_key() is not None and _mouse_over_canvas():
             handle_canvas_click((float(pos[0]), float(pos[1])))
         if not _over_ui_popup():
@@ -2983,6 +3364,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     with dpg.handler_registry():
         dpg.add_mouse_wheel_handler(callback=_on_mouse_wheel)
         dpg.add_mouse_click_handler(button=0, callback=_on_mouse_click)
+        dpg.add_mouse_click_handler(
+            button=dpg.mvMouseButton_Right, callback=_on_global_right_click
+        )
         dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Middle, callback=_on_middle_click)
         dpg.add_mouse_release_handler(button=0, callback=_on_mouse_release)
         dpg.add_mouse_release_handler(button=dpg.mvMouseButton_Middle, callback=_on_middle_release)
@@ -2990,6 +3374,7 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.add_mouse_drag_handler(button=dpg.mvMouseButton_Middle, threshold=0.0, callback=_on_middle_drag)
         dpg.add_key_press_handler(dpg.mvKey_U, callback=_guarded_key(lambda: _hotkey("dive_up")))
         dpg.add_key_press_handler(dpg.mvKey_Back, callback=_guarded_key(lambda: _hotkey("dive_up")))
+        dpg.add_key_press_handler(dpg.mvKey_Escape, callback=_guarded_key(_dismiss_tab_search))
         dpg.add_key_press_handler(dpg.mvKey_Return, callback=_guarded_key(_commit_focused_input))
         dpg.add_key_press_handler(dpg.mvKey_Delete, callback=_guarded_key(lambda: _hotkey("delete")))
         dpg.add_key_press_handler(dpg.mvKey_Z, callback=_guarded_key(lambda: _hotkey_undo()))
@@ -3018,6 +3403,18 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             item = dpg.get_focused_item()
             if not item or not dpg.does_item_exist(item):
                 return False
+            # DPG can leave focus on the palette's search input for a frame after the
+            # window is hidden (or after a close requested from its own callback); a
+            # hidden palette field must not keep the keyboard from the studio.
+            if not _tab_search_is_open():
+                try:
+                    if item == "tab_search_input":
+                        return False
+                    if dpg.does_alias_exist("tab_search_input"):
+                        if dpg.get_alias_id("tab_search_input") == item:
+                            return False
+                except Exception:  # noqa: BLE001
+                    pass
             kind = str(dpg.get_item_type(item) or "")
         except Exception:  # noqa: BLE001 - no focused item in a fresh context
             return False
@@ -3740,100 +4137,6 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     def _export_diag_zip() -> None:
         state.export_diagnostic_zip()
         dpg.set_value("log_text", state.last_log)
-
-    def _open_tab_search() -> None:
-        """Tab: searchable node palette for the current level (Houdini/Maya style).
-
-        The palette is viewport-clamped (flipping above the cursor near the bottom and
-        left near the right edge).  Pressing Tab again while the palette's own search
-        field is focused repositions/reopens it at the new cursor location instead of
-        being swallowed by the generic "text input has focus" guard; other text fields
-        still keep the keyboard.  The recreated input starts clean, so Tab can never
-        leave a stray tab character in the query.
-        """
-        if _file_dialog_open():
-            return
-        top_lvl = state.nav_stack[-1][0]
-        if _current_view_kind() != "graph" or top_lvl not in ("L0", "L1", "L3"):
-            _close_tab_search()
-            return
-        palette_has_focus = _tab_search_focused()
-        if _text_editing() and not palette_has_focus:
-            return
-        tag = "tab_search_popup"
-        _close_tab_search()
-        if not free_dangling_ui_tag(tag):
-            return
-        pos = dpg.get_mouse_pos(local=False) or [300, 300]
-        vp_x, vp_y, vp_w, vp_h = _viewport_client_rect()
-        popup_pos = _clamp_popup_position(
-            (float(pos[0]), float(pos[1])),
-            (vp_x, vp_y),
-            (vp_w, vp_h),
-            (float(TAB_SEARCH_WIDTH), float(TAB_SEARCH_HEIGHT)),
-        )
-        # The palette floats under the cursor: remember the graph-space spot it was
-        # opened at so the chosen node lands there, not under the row the user clicks.
-        anchor = cursor_graph_position()
-        options = _node_types_for_level(top_lvl)
-        tokens = get_tokens()
-
-        def _choose(node_type: NodeType) -> None:
-            _close_tab_search()
-            _add_node(node_type, anchor)
-
-        def _refresh_matches() -> None:
-            raw = str(dpg.get_value("tab_search_input") or "")
-            cleaned = raw.replace("\t", "")
-            if cleaned != raw:
-                try:
-                    dpg.set_value("tab_search_input", cleaned)
-                except Exception:  # noqa: BLE001 - input vanished mid-callback
-                    pass
-            query = cleaned.strip().lower()
-            dpg.delete_item("tab_search_list", children_only=True)
-            matches = [nt for nt in options if query in nt.lower()] or options
-            for nt in matches:
-                row = dpg.add_button(
-                    label=nt,
-                    parent="tab_search_list",
-                    width=-1,
-                    user_data=nt,
-                    callback=lambda s, a, u: _choose(u),
-                )
-                if nt == matches[0]:
-                    dpg.bind_item_theme(row, get_accent_button_theme())
-            if not matches:
-                dpg.add_text("无匹配节点" if not is_en() else "no matching node",
-                             parent="tab_search_list", color=tokens["text_muted"] if "text_muted" in tokens else tokens["border_l1_ctrl"])
-
-        with dpg.window(
-            tag=tag,
-            popup=False,
-            show=True,
-            no_title_bar=True,
-            no_resize=True,
-            no_collapse=True,
-            autosize=False,
-            width=TAB_SEARCH_WIDTH,
-            height=TAB_SEARCH_HEIGHT,
-            pos=[popup_pos[0], popup_pos[1]],
-        ):
-            dpg.add_text(
-                ("新建节点 / NEW NODE  ·  " + top_lvl) if not is_en() else ("NEW NODE  ·  " + top_lvl),
-                color=tokens["accent"],
-            )
-            dpg.add_input_text(
-                tag="tab_search_input",
-                hint="搜索节点 / Search…",
-                width=-1,
-                callback=lambda: _refresh_matches(),
-            )
-            dpg.add_separator()
-            with dpg.child_window(tag="tab_search_list", height=-1, border=False):
-                pass
-        _refresh_matches()
-        dpg.focus_item("tab_search_input")
 
     # ------------------------------------------------------------------
     # RC2 node editing: messages, selection, clipboard, insert-on-wire, history
@@ -4745,6 +5048,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["file_browser"] = lambda: _file_browser  # type: ignore[assignment]
     tags["tab_search"] = _open_tab_search  # type: ignore[assignment]
     tags["close_tab_search"] = _close_tab_search  # type: ignore[assignment]
+    tags["dismiss_tab_search"] = _dismiss_tab_search  # type: ignore[assignment]
+    tags["tab_search_open"] = _tab_search_is_open  # type: ignore[assignment]
+    tags["on_global_right_click"] = _on_global_right_click  # type: ignore[assignment]
     tags["toggle_l0_edit"] = _toggle_l0_edit_mode  # type: ignore[assignment]
     tags["export_to"] = _open_export_panel  # type: ignore[assignment]
     tags["export_target"] = _export_target  # type: ignore[assignment]

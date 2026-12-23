@@ -216,7 +216,7 @@ selectively_tied / photon_mod_loop; `photon` is available through the CLI
 
 | Verification | Result | Evidence |
 |---|---|---|
-| Test suite | `pytest -q` → **928 passed, 2 skipped** | This repository's `main`; see [TESTING.md](TESTING.md) |
+| Test suite | `pytest -q` → **943 passed, 2 skipped** | This repository's `main`; see [TESTING.md](TESTING.md) |
 | GUI dogfood | `python scripts/gui_dogfood.py` → **exit 0 (8/8 workflows)** | [docs/GUI_DOGFOOD.md](docs/GUI_DOGFOOD.md) |
 | RC2: five architectures hand-built from blank projects | **209/209** checks across the five projects: save/rebuild/reload, full+proxy export, independent-environment forward/backward, real-corpus training and checkpoint resume, node-id rename invariance, rejection of illegal architectures | [docs/RC2_ACCEPTANCE.md](docs/RC2_ACCEPTANCE.md) |
 | Exported-model GPU validation | 9 exported models × RTX 4070 / V100: **45/45** device×precision matrix combinations PASS (RTX 4070: FP32/FP16/BF16; V100: FP32/FP16, BF16 explicitly refused). Each combination had 20/20 effective updates, 0 skipped, 0 non-finite gradients. Additional linear-attention overflow-input and resume checks all PASS | [docs/GPU_EXPORT_VALIDATION.md](docs/GPU_EXPORT_VALIDATION.md) |
@@ -246,7 +246,7 @@ weasellm/
   ui/                  # DearPyGui studio (Amber Laboratory theme)
   presets/             # reference architectures
   templates/           # project_train.py / bench.py export templates
-tests/                 # CPU tests; currently 928 passed, 2 skipped
+tests/                 # CPU tests; currently 943 passed, 2 skipped
 scripts/               # acceptance drivers (GPU, GUI dogfood, layout, minimal pipeline, README screenshots)
 docs/                  # acceptance records, audits and semantics references
   screenshots/zh/      # Chinese screenshots used by README.md

@@ -146,7 +146,8 @@ def test_clamp_popup_position_flips_above_and_clamps_inside_viewport() -> None:
     pos = clamp((1670, 990), (0, 0), (1680, 1000), popup)
     assert pos == (1370, 570)
     _assert_inside_viewport(pos, (0, 0), (1680, 1000))
-    # Non-zero viewport origin (windowed mode): clamp is in screen coordinates.
+    # The helper also accepts a non-zero origin (the app itself passes (0, 0):
+    # DPG mouse/window positions are client-relative, not OS-screen coordinates).
     pos = clamp((980, 680), (100, 50), (1000, 700), popup)
     assert pos == (680, 260)
     _assert_inside_viewport(pos, (100, 50), (1000, 700))
@@ -158,15 +159,18 @@ def test_clamp_popup_position_flips_above_and_clamps_inside_viewport() -> None:
 
 def test_tab_palette_clamps_and_repositions_on_tab_while_search_is_focused(ui_edit, monkeypatch) -> None:
     state, tags = ui_edit
-    origin, size = (50.0, 40.0), (1000.0, 700.0)
-    _set_viewport(monkeypatch, origin=origin, size=size, mouse=(950.0, 680.0))
+    client_origin, size = (0.0, 0.0), (1000.0, 700.0)
+    _set_viewport(monkeypatch, origin=(50.0, 40.0), size=size, mouse=(950.0, 680.0))
+    # DPG mouse/window positions are client-relative, so the client rect origin is 0,0
+    # even though the OS window sits at (50,40).
+    assert app_module._viewport_client_rect() == (0.0, 0.0, 1000.0, 700.0)
 
     tags["tab_search"]()
     assert dpg.does_item_exist(POPUP)
     pos = tuple(dpg.get_item_pos(POPUP))
-    # Raw mouse was (950,680): x flipped left, y flipped above; fully inside.
+    # Raw mouse was (950,680): x flipped left, y flipped above; fully inside the client.
     assert pos == (650, 260), pos
-    _assert_inside_viewport(pos, origin, size)
+    _assert_inside_viewport(pos, client_origin, size)
 
     # Headless DPG does not persist focus across the callback; emulate the real
     # focused search field so the second Tab really goes through the palette guard.
@@ -176,15 +180,17 @@ def test_tab_palette_clamps_and_repositions_on_tab_while_search_is_focused(ui_ed
     dpg.set_value("tab_search_input", "\t")
 
     monkeypatch.setattr(dpg, "get_mouse_pos", lambda local=False: [300.0, 700.0])
-    tags["tab_search"]()  # must reopen at the new cursor position, not early-return
+    tags["tab_search"]()  # must reposition at the new cursor position, not early-return
 
     assert dpg.does_item_exist(POPUP)
     pos2 = tuple(dpg.get_item_pos(POPUP))
-    expected = app_module._clamp_popup_position((300, 700), origin, size, (300, 420))
+    # Client height is 700: y=700 would overflow -> flips above (280), clamps to 272.
+    expected = app_module._clamp_popup_position((300, 700), client_origin, size, (300, 420))
+    assert expected == (300, 272)
     assert pos2 == expected, (pos2, expected)
-    assert pos2[0] >= origin[0] + 8 and pos2[0] + 300 <= origin[0] + 1000 - 8
-    assert pos2[1] >= origin[1] + 8 and pos2[1] + 420 <= origin[1] + 700 - 8
-    # The recreated query is clean: no stray tab character survives.
+    assert pos2[0] >= client_origin[0] + 8 and pos2[0] + 300 <= client_origin[0] + 1000 - 8
+    assert pos2[1] >= client_origin[1] + 8 and pos2[1] + 420 <= client_origin[1] + 700 - 8
+    # The reused query is clean: no stray tab character survives.
     assert dpg.get_value("tab_search_input") == ""
     assert dpg.get_item_children("tab_search_list", 1), "palette rows were not rebuilt"
 

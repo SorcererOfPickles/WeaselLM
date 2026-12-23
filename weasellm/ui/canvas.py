@@ -8,7 +8,9 @@ move, so a Frame Selected / Fit All can never shrink the workspace around it.
 
 from __future__ import annotations
 
+import logging
 import time
+from contextlib import contextmanager
 from typing import Callable
 
 import dearpygui.dearpygui as dpg
@@ -19,6 +21,8 @@ from weasellm.registry.nodes import NODE_REGISTRY, resolve_node_ports
 from weasellm.schema import ArchBlueprint, NodeType, SymbolicDim, TensorShape
 from weasellm.ui.i18n import is_en, t
 from weasellm.ui.state import AppState
+
+_LOGGER = logging.getLogger("weasellm")
 
 
 def _log_ctx_menu_failure(exc: BaseException) -> None:
@@ -989,7 +993,181 @@ def _plain_port(port: str, plain_mode: bool) -> str:
     return _PLAIN_PORT_NAMES.get(port, port)
 
 
+def _reset_container_stack() -> None:
+    """Make DearPyGui's container stack empty, tolerating a destroyed context.
+
+    DPG's ``with dpg.*`` context managers blindly call ``pop_container_stack()`` in
+    their ``finally`` even when the matching add failed and nothing was pushed (or when
+    the item is not a container).  That silently pops an *enclosing* container and the
+    next ``add_node`` then fails with "Parent could not be deduced".  Every canvas
+    render is a top-level operation, so resetting the stack before/after it is safe and
+    turns a corrupted stack into a clean, recoverable state.
+    """
+    try:
+        dpg.empty_container_stack()
+        return
+    except Exception:  # noqa: BLE001 - older DPG / context destroyed
+        pass
+    try:
+        for _ in range(64):
+            dpg.pop_container_stack()
+    except Exception:  # noqa: BLE001 - stack is empty now
+        pass
+
+
+@contextmanager
+def _safe_node_editor(*, parent: int | str, **kwargs):
+    """Add + push a node editor with explicit verification and stack cleanup.
+
+    Replaces DPG's ``with dpg.node_editor(...)`` context manager: the native manager
+    ignores a failed ``push_container_stack`` and still yields, so the first ``with
+    dpg.node(...)`` failed with ``[1011] Parent could not be deduced`` and its own
+    ``finally`` then raised ``[1009] No container to pop``.  Here the push is checked;
+    a failure raises a clear error before any child is added, and the outer
+    ``render_node_canvas`` wrapper turns that into a visible fallback message.
+    """
+    _reset_container_stack()
+    editor_id = None
+    try:
+        editor_id = dpg.add_node_editor(parent=parent, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - alias collision / invalid parent
+        _reset_container_stack()
+        raise RuntimeError(f"node editor creation failed: {exc}") from exc
+    pushed = False
+    try:
+        pushed = bool(editor_id) and bool(dpg.is_item_container(editor_id))
+        if pushed:
+            pushed = bool(dpg.push_container_stack(editor_id))
+    except Exception:  # noqa: BLE001 - broken item registry
+        pushed = False
+    if not pushed:
+        _reset_container_stack()
+        raise RuntimeError(
+            f"node editor container push failed (editor={editor_id!r}); canvas not rendered"
+        )
+    try:
+        yield editor_id
+    finally:
+        # Children normally balance their own push/pop; resetting here guarantees a
+        # failed child ``with`` block (which may have popped our editor) cannot leak a
+        # corrupt stack into the next render.
+        _reset_container_stack()
+
+
+def _render_canvas_failure(parent_tag: int | str, exc: BaseException, state: AppState | None = None) -> None:
+    """Recover from a failed canvas render: reset the stack and show a clear message."""
+    _reset_container_stack()
+    message = f"Canvas render failed; recovered safely: {exc}"
+    try:
+        _LOGGER.error("Canvas render failed; container stack reset: %s", exc)
+    except Exception:  # noqa: BLE001 - logging must not mask the recovery
+        pass
+    if state is not None:
+        try:
+            state.last_log = message if is_en() else f"画布渲染失败，已安全恢复：{exc}"
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        clear_live_canvas()
+    except Exception:  # noqa: BLE001
+        pass
+    # A failed render must not leave the previous graph right-click menu/handler up.
+    for stale_tag in ("canvas_context_menu", "canvas_ctx_handler_reg"):
+        try:
+            if dpg.does_item_exist(stale_tag):
+                dpg.delete_item(stale_tag)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            free_dangling_ui_tag(stale_tag)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        _safe_delete_children(parent_tag)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if _item_alive(parent_tag):
+            dpg.add_text(
+                message if is_en() else f"画布渲染失败，已安全恢复：{exc}",
+                parent=parent_tag,
+                color=(240, 120, 90, 255),
+                wrap=760,
+            )
+    except Exception:  # noqa: BLE001 - fallback itself must never raise
+        pass
+    _reset_container_stack()
+
+
 def render_node_canvas(
+    parent_tag: int | str,
+    blueprint: ArchBlueprint,
+    graph_key: str = "root",
+    state: AppState | None = None,
+    on_graph_change: Callable[[], None] | None = None,
+    on_jump_subgraph: Callable[[str], None] | None = None,
+    zoom: float = 1.0,
+    pan: tuple[float, float] = (0.0, 0.0),
+    view_size: tuple[float, float] | None = None,
+    on_add_node: Callable[[NodeType, tuple[float, float] | None], None] | None = None,
+    allowed_node_types: list[str] | None = None,
+    on_delete_selected: Callable[[], None] | None = None,
+    on_copy: Callable[[], None] | None = None,
+    on_paste: Callable[[], None] | None = None,
+    on_paste_shared: Callable[[], None] | None = None,
+    on_duplicate: Callable[[], None] | None = None,
+    on_select_all: Callable[[], None] | None = None,
+    on_undo: Callable[[], None] | None = None,
+    on_redo: Callable[[], None] | None = None,
+    on_fit_all: Callable[[], None] | None = None,
+    on_frame_selected: Callable[[], None] | None = None,
+    on_reset_view: Callable[[], None] | None = None,
+) -> None:
+    """Public canvas entry point: render, and recover cleanly from any DPG failure.
+
+    A failed container push / failed child add used to corrupt DPG's container stack
+    and surface later as ``Parent could not be deduced`` in an unrelated refresh.  The
+    implementation is wrapped so the stack is always reset and the canvas shows a
+    visible error instead of crashing the studio.
+    """
+    try:
+        _render_node_canvas_impl(
+            parent_tag,
+            blueprint,
+            graph_key,
+            state=state,
+            on_graph_change=on_graph_change,
+            on_jump_subgraph=on_jump_subgraph,
+            zoom=zoom,
+            pan=pan,
+            view_size=view_size,
+            on_add_node=on_add_node,
+            allowed_node_types=allowed_node_types,
+            on_delete_selected=on_delete_selected,
+            on_copy=on_copy,
+            on_paste=on_paste,
+            on_paste_shared=on_paste_shared,
+            on_duplicate=on_duplicate,
+            on_select_all=on_select_all,
+            on_undo=on_undo,
+            on_redo=on_redo,
+            on_fit_all=on_fit_all,
+            on_frame_selected=on_frame_selected,
+            on_reset_view=on_reset_view,
+        )
+    except Exception as exc:  # noqa: BLE001 - never let a DPG container failure escape
+        _render_canvas_failure(parent_tag, exc, state)
+        return
+    if state is not None:
+        try:
+            previous = str(getattr(state, "last_log", ""))
+            if previous.startswith("Canvas render failed") or previous.startswith("画布渲染失败"):
+                state.last_log = "Canvas recovered" if is_en() else "画布已恢复"
+        except Exception:  # noqa: BLE001 - stale state object
+            pass
+
+
+def _render_node_canvas_impl(
     parent_tag: int | str,
     blueprint: ArchBlueprint,
     graph_key: str = "root",
@@ -1152,7 +1330,7 @@ def render_node_canvas(
 
     # The built-in minimap overlays the bottom-right of the canvas and covers
     # real node ports on these compact graphs, so it is intentionally omitted.
-    with dpg.node_editor(
+    with _safe_node_editor(
         parent=parent_tag,
         minimap=False,
         width=-1,
@@ -1448,21 +1626,30 @@ def render_node_canvas(
     # *after* which every later ``add_*`` call has lost its parent.  Freeing the tag
     # before entering the block is therefore mandatory; a tag that cannot be freed
     # aborts only the menu (which the caller catches), never the canvas.
-    def _populate_ctx_menu() -> None:
+    def _populate_ctx_menu(parent: str) -> None:
+        """Add every menu entry with an explicit parent (no DPG ``with`` containers)."""
         if on_add_node is not None:
-            with dpg.menu(label="添加节点" if plain_mode else "Add Node"):
-                if not addable:
-                    dpg.add_menu_item(label="本层无可用节点" if plain_mode else "no node available here", enabled=False)
-                for nt in addable:
-                    lbl = _PLAIN_NAMES.get(nt, nt) if plain_mode else nt
-                    dpg.add_menu_item(
-                        label=lbl,
-                        user_data=nt,
-                        callback=lambda s, a, u: _add_here(u),
-                    )
+            add_menu_tag = dpg.add_menu(
+                label="添加节点" if plain_mode else "Add Node", parent=parent
+            )
+            if not addable:
+                dpg.add_menu_item(
+                    label="本层无可用节点" if plain_mode else "no node available here",
+                    parent=add_menu_tag,
+                    enabled=False,
+                )
+            for nt in addable:
+                lbl = _PLAIN_NAMES.get(nt, nt) if plain_mode else nt
+                dpg.add_menu_item(
+                    label=lbl,
+                    parent=add_menu_tag,
+                    user_data=nt,
+                    callback=lambda s, a, u: _add_here(u),
+                )
         if on_delete_selected is not None:
             dpg.add_menu_item(
                 label="删除选中节点 (Delete)" if plain_mode else "Delete Selected (Del)",
+                parent=parent,
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_delete_selected()),
             )
         # Link deletion: enabled when `_open_ctx` found a link under the cursor or
@@ -1474,72 +1661,83 @@ def render_node_canvas(
                 "删除连线 (Delete / Ctrl+Click)" if plain_mode
                 else "Delete link (Del / Ctrl+Click)"
             ),
+            parent=parent,
             enabled=False,
             callback=lambda: _ctx_delete_link(),
         )
         if any(cb is not None for cb in (on_copy, on_paste, on_paste_shared, on_duplicate, on_select_all)):
-            dpg.add_separator()
+            dpg.add_separator(parent=parent)
         if on_copy is not None:
             dpg.add_menu_item(
                 label=t("edit.copy_nodes"),
+                parent=parent,
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_copy()),
             )
         if on_paste is not None:
             dpg.add_menu_item(
                 label=t("edit.paste_nodes"),
+                parent=parent,
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_paste()),
             )
         if on_paste_shared is not None:
             dpg.add_menu_item(
                 label=t("edit.paste_shared"),
+                parent=parent,
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_paste_shared()),
             )
         if on_duplicate is not None:
             dpg.add_menu_item(
                 label=t("edit.duplicate_nodes"),
+                parent=parent,
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_duplicate()),
             )
         if on_select_all is not None:
             dpg.add_menu_item(
                 label=t("edit.select_all"),
+                parent=parent,
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_select_all()),
             )
-        dpg.add_separator()
+        dpg.add_separator(parent=parent)
         if on_fit_all is not None:
             dpg.add_menu_item(
                 label="适配全图 (Fit All)" if plain_mode else "Fit All",
+                parent=parent,
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_fit_all()),
             )
         if on_frame_selected is not None:
             dpg.add_menu_item(
                 label="聚焦选中 (Frame Selected)" if plain_mode else "Frame Selected",
+                parent=parent,
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_frame_selected()),
             )
         if on_reset_view is not None:
             dpg.add_menu_item(
                 label="重置视图 (Reset View)" if plain_mode else "Reset View",
+                parent=parent,
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_reset_view()),
             )
         if on_undo is not None or on_redo is not None:
-            dpg.add_separator()
+            dpg.add_separator(parent=parent)
         if on_undo is not None:
             dpg.add_menu_item(
                 label="撤销" if plain_mode else "Undo",
+                parent=parent,
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_undo()),
             )
         if on_redo is not None:
             dpg.add_menu_item(
                 label="重做" if plain_mode else "Redo",
+                parent=parent,
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_redo()),
             )
 
     def _build_ctx_menu() -> None:
-        """(Re)create the right-click popup with a plain ``with dpg.window(...)`` block.
+        """(Re)create the right-click popup with explicit ``parent=`` adds.
 
-        A tag that survived the previous frame is deleted first; if it cannot be freed,
-        this raises *before* entering the context manager, so the broken pop in
-        ``dpg.window`` ("[1009] No container to pop") can never run and unbalance the
-        container stack of the node editor.
+        No DPG ``with`` block is used here: a failed add inside one would silently pop
+        the enclosing container (the old ``[1009] No container to pop`` failure).  A tag
+        that survived the previous frame is deleted first; if it cannot be freed, the
+        menu is skipped rather than risking an alias collision.
         """
         if _item_alive(ctx_tag):
             try:
@@ -1547,22 +1745,24 @@ def render_node_canvas(
             except Exception:  # noqa: BLE001 - a stale menu must never break the canvas
                 pass
         # An alias whose item is already gone passes does_item_exist but still
-        # makes add_window raise "Alias already exists" inside __enter__.
+        # makes add_window raise "Alias already exists".
         free_dangling_ui_tag(ctx_tag)
         if _item_alive(ctx_tag) or _alias_taken(ctx_tag):
             raise RuntimeError(
                 f"stale context-menu tag {ctx_tag!r} could not be deleted; "
                 "skipping the menu instead of corrupting the container stack"
             )
-        with dpg.window(
+        _reset_container_stack()
+        dpg.add_window(
             tag=ctx_tag, popup=True, show=False, no_title_bar=True,
             no_resize=True, autosize=False, width=260,
-        ):
-            _populate_ctx_menu()
+        )
+        _populate_ctx_menu(ctx_tag)
 
     try:
         _build_ctx_menu()
     except Exception as exc:  # noqa: BLE001 - degraded but alive beats a crash
+        _reset_container_stack()
         _log_ctx_menu_failure(exc)
 
     from weasellm.ui.theme import get_compact_panel_theme
@@ -1574,6 +1774,10 @@ def render_node_canvas(
         # Guard against a stale registry firing after the canvas was replaced by a
         # diagram view (L0 overview / L2): `clear_live_canvas` sets the editor to None.
         if get_canvas_editor_id() is None:
+            return
+        # Right-click inside the floating Tab palette belongs to the palette (it must
+        # not open the graph menu underneath it).
+        if _cursor_over_tab_palette():
             return
         pos = dpg.get_mouse_pos(local=False)
         # Remember the graph-space right-click point: by the time a menu item is
@@ -1608,12 +1812,17 @@ def render_node_canvas(
     free_dangling_ui_tag(ctx_hr)
     if not _alias_taken(ctx_hr):
         try:
-            with dpg.handler_registry(tag=ctx_hr):
-                dpg.add_mouse_click_handler(
-                    button=dpg.mvMouseButton_Right, callback=lambda: _open_ctx()
-                )
+            # Explicit parent (not ``with dpg.handler_registry``) so an add failure
+            # cannot pop an enclosing container off DPG's container stack.
+            dpg.add_handler_registry(tag=ctx_hr)
+            dpg.add_mouse_click_handler(
+                button=dpg.mvMouseButton_Right,
+                callback=lambda: _open_ctx(),
+                parent=ctx_hr,
+            )
         except Exception:  # noqa: BLE001 - a missing right-click handler is degraded, not fatal
-            pass
+            _reset_container_stack()
+            _safe_delete(ctx_hr)
 
 
 def get_canvas_editor_id() -> int | str | None:
@@ -1677,6 +1886,28 @@ def get_selected_link_edge_ids() -> list[str]:
         if edge_id is not None and edge_id not in out:
             out.append(edge_id)
     return out
+
+
+def _cursor_over_tab_palette() -> bool:
+    """True when the floating Tab palette is open and the cursor is inside its rect."""
+    try:
+        if not dpg.does_item_exist("tab_search_popup"):
+            return False
+        cfg = dpg.get_item_configuration("tab_search_popup")
+        if not cfg.get("show"):
+            return False
+        pos = dpg.get_item_pos("tab_search_popup")
+        mouse = dpg.get_mouse_pos(local=False)
+        if not pos or not mouse:
+            return False
+        width = float(cfg.get("width") or 300.0)
+        height = float(cfg.get("height") or 420.0)
+        return (
+            float(pos[0]) <= float(mouse[0]) <= float(pos[0]) + width
+            and float(pos[1]) <= float(mouse[1]) <= float(pos[1]) + height
+        )
+    except Exception:  # noqa: BLE001 - stale/absent palette never blocks the menu
+        return False
 
 
 def _hovered_link_edge_id() -> str | None:
