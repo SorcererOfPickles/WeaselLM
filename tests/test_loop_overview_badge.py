@@ -112,32 +112,35 @@ def test_looped_overview_draws_compact_loop_diamond_and_independent_repeat(monke
         rect for rect in diagram.get_last_diagram_hit_rects() if rect[4] == "L0:loop:loop"
     )
     loop_right = loop_rect[2]
-    # Feedback arrow: arrowhead lands at the Repeat's right edge at its vertical centre.
+    # DPG draw_arrow puts the head at p1.  The loop-back arrow must therefore have
+    # p1 at the Repeat's right edge (head into the Repeat) and its tail at the channel.
     feedback_arrow = next(
         (
             (p1, p2)
             for p1, p2 in arrows_shifted
-            if abs(p2[1] - repeat_mid_y) < 1.5 and abs(p2[0] - (repeat_right + 2.0)) < 2.5
+            if abs(p1[1] - repeat_mid_y) < 1.5 and abs(p1[0] - (repeat_right + 2.0)) < 2.5
         ),
         None,
     )
     assert feedback_arrow is not None, arrows_shifted
     p1, p2 = feedback_arrow
-    assert p2[0] == pytest.approx(repeat_right + 2.0, abs=2.5)
-    # The arrow's origin is a right-side channel beyond both boxes (not inside the
-    # Loop/Repeat), and it is inside the layout width so it cannot be clipped.
-    assert p1[0] > max(loop_right, repeat_right)
-    assert p1[0] <= 854.0 - 10.0
+    assert p1[0] == pytest.approx(repeat_right + 2.0, abs=2.5)
+    # The tail is a right-side channel beyond both boxes (not inside the Loop/Repeat),
+    # and it is inside the layout width so the arrow cannot be clipped.  Head (p1) is
+    # to the left of the tail (p2): the arrow points INTO the Repeat, not away.
+    assert p2[0] > max(loop_right, repeat_right)
+    assert p2[0] <= 854.0 - 10.0
+    assert p1[0] < p2[0]
     # Two orthogonal feedback segments leave the Loop's right point and rise/fall to
     # the Repeat's centre line (horizontal + vertical).
     loop_mid_y = (loop_rect[1] + loop_rect[3]) / 2.0
     assert any(
         abs(a[1] - loop_mid_y) < 1.0 and abs(b[1] - loop_mid_y) < 1.0
-        and abs(a[0] - loop_rect[2]) < 1.0 and abs(b[0] - p1[0]) < 1.0
+        and abs(a[0] - loop_rect[2]) < 1.0 and abs(b[0] - p2[0]) < 1.0
         for a, b in lines_shifted
     ), lines_shifted
     assert any(
-        abs(a[0] - p1[0]) < 1.0 and abs(b[0] - p1[0]) < 1.0
+        abs(a[0] - p2[0]) < 1.0 and abs(b[0] - p2[0]) < 1.0
         and abs(a[1] - loop_mid_y) < 1.0 and abs(b[1] - repeat_mid_y) < 1.0
         for a, b in lines_shifted
     ), lines_shifted
@@ -191,15 +194,18 @@ def test_loop_feedback_arrow_geometry_is_orthogonal_and_bounded() -> None:
     # Vertical along the channel from the Loop row up to the Repeat row.
     assert seg2[0][0] == pytest.approx(seg1[1][0])
     assert seg2[1] == pytest.approx((seg1[1][0], start_cy))
-    # Arrowhead at the Repeat's right edge, pointing into it.
+    # DPG draw_arrow's head is p1: geometry puts the head at the Repeat's right edge
+    # (pointing left into the Repeat) and the tail at the channel.
     ap1, ap2 = geom["arrow"]
-    assert ap1 == pytest.approx((seg1[1][0], start_cy))
-    assert ap2 == pytest.approx((start_right + 2.0, start_cy))
+    assert ap1 == pytest.approx((start_right + 2.0, start_cy))
+    assert ap2 == pytest.approx((seg1[1][0], start_cy))
+    assert ap1[0] < ap2[0], "loop-back arrow must point into the Repeat (head at p1)"
     assert geom["channel_x"] <= 854.0 - 12.0
     # Narrow layout: the channel never exceeds the layout width.
     narrow = diagram._loop_feedback_arrow_geometry(loop_rect, (40.0, 70.0, 600.0, 90.0), 700.0, 1.0)
     assert narrow["channel_x"] <= 700.0
-    assert narrow["arrow"][1][0] < narrow["channel_x"]
+    assert narrow["arrow"][0][0] < narrow["channel_x"]
+    assert narrow["arrow"][0][0] < narrow["arrow"][1][0]
 
 
 def test_loop_overview_loop_diamond_does_not_mark_repeat_as_tied(monkeypatch) -> None:

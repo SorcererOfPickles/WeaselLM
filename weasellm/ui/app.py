@@ -37,6 +37,7 @@ from weasellm.ui.canvas import (
     get_canvas_placement,
     get_canvas_selection_bounds,
     get_live_graph_key,
+    get_selected_link_edge_ids,
     get_selected_node_ids,
     graph_nodes_and_edges,
     handle_canvas_click,
@@ -425,6 +426,68 @@ def project_window_title(project_path: Path | None) -> str:
     clean = str(name).encode("utf-8", "replace").decode("utf-8", "replace")
     clean = "".join(ch for ch in clean if ch.isprintable()).strip()
     return f"WeaselLM - {clean or 'untitled'}"
+
+
+#: Floating Tab node-palette dimensions (also used to keep it inside the viewport).
+TAB_SEARCH_WIDTH = 300
+TAB_SEARCH_HEIGHT = 420
+POPUP_VIEWPORT_MARGIN = 8
+
+
+def _clamp_popup_position(
+    mouse: tuple[float, float] | list[float],
+    viewport_origin: tuple[float, float],
+    viewport_size: tuple[float, float],
+    popup_size: tuple[float, float] = (TAB_SEARCH_WIDTH, TAB_SEARCH_HEIGHT),
+    margin: float = POPUP_VIEWPORT_MARGIN,
+) -> tuple[int, int]:
+    """Screen position for a floating popup that keeps it fully inside the viewport.
+
+    Prefers placing the popup down-right of the cursor.  Near the bottom it flips
+    *above* the cursor (and near the right edge it flips left), then clamps to the
+    viewport's inner rectangle so it can never be clipped by the window edge.
+    """
+    mx, my = float(mouse[0]), float(mouse[1])
+    vx, vy = float(viewport_origin[0]), float(viewport_origin[1])
+    vw, vh = float(viewport_size[0]), float(viewport_size[1])
+    pw, ph = float(popup_size[0]), float(popup_size[1])
+    left = vx + margin
+    top = vy + margin
+    right = max(left, vx + vw - pw - margin)
+    bottom = max(top, vy + vh - ph - margin)
+    x = mx if (mx + pw) <= (vx + vw - margin) else (mx - pw)
+    y = my if (my + ph) <= (vy + vh - margin) else (my - ph)
+    x = min(max(x, left), right)
+    y = min(max(y, top), bottom)
+    return int(round(x)), int(round(y))
+
+
+def _viewport_client_rect() -> tuple[float, float, float, float]:
+    """``(x, y, width, height)`` of the OS client area (fallback 1680x1000 headless)."""
+    vx, vy = 0.0, 0.0
+    try:
+        pos = dpg.get_viewport_pos()
+        if pos is not None:
+            vx, vy = float(pos[0]), float(pos[1])
+    except Exception:  # noqa: BLE001 - viewport not created yet / mocked context
+        pass
+    width = height = 0.0
+    try:
+        width = float(dpg.get_viewport_client_width() or 0.0)
+        height = float(dpg.get_viewport_client_height() or 0.0)
+    except Exception:  # noqa: BLE001
+        pass
+    if width <= 0.0 or height <= 0.0:
+        try:
+            width = float(dpg.get_viewport_width() or 0.0) if width <= 0.0 else width
+            height = float(dpg.get_viewport_height() or 0.0) if height <= 0.0 else height
+        except Exception:  # noqa: BLE001
+            pass
+    if width <= 0.0:
+        width = 1680.0
+    if height <= 0.0:
+        height = 1000.0
+    return vx, vy, width, height
 
 
 def build_ui(state: AppState) -> dict[str, int | str]:
@@ -1225,6 +1288,47 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if top_lvl in ("L1", "L3"):
             return "graph"
         return "module"
+
+    def _remove_ui_tag(tag: str) -> bool:
+        """Delete a top-level popup/handler by tag and free any dangling alias."""
+        try:
+            if dpg.does_item_exist(tag):
+                dpg.delete_item(tag)
+        except Exception:  # noqa: BLE001 - already gone / mid-rebuild
+            pass
+        try:
+            return bool(free_dangling_ui_tag(tag))
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _close_tab_search() -> bool:
+        """Close the floating Tab node palette (view switched away from graph/edit)."""
+        return _remove_ui_tag("tab_search_popup")
+
+    def _tab_search_focused() -> bool:
+        """True when the open palette's own search input owns the keyboard focus."""
+        try:
+            if not dpg.does_item_exist("tab_search_input"):
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+        focused = None
+        try:
+            focused = dpg.get_focused_item()
+        except Exception:  # noqa: BLE001
+            focused = None
+        if focused == "tab_search_input":
+            return True
+        try:
+            if focused is not None and dpg.does_alias_exist("tab_search_input"):
+                if dpg.get_alias_id("tab_search_input") == focused:
+                    return True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            return bool(dpg.is_item_focused("tab_search_input"))
+        except Exception:  # noqa: BLE001
+            return False
 
     def _canvas_scroll() -> tuple[float, float]:
         """Current scroll offset of the canvas container (the camera for drawlist views)."""
@@ -2120,8 +2224,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             dpg.add_menu_item(label="撤销 Undo", callback=lambda: _undo())
             dpg.add_menu_item(label="重做 Redo", callback=lambda: _redo())
             dpg.add_text(
-                "该层是总览视图：编辑请先进入编图模式" if not is_en()
-                else "overview: switch to Graph Edit to modify nodes",
+                "当前为只读视图（总览 / 模块）：编辑请先进入编图模式" if not is_en()
+                else "read-only view (overview / module): switch to Graph Edit to modify nodes",
                 color=tokens["border_l1_ctrl"],
             )
         try:
@@ -2132,6 +2236,10 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             pass
 
         def _open_diagram_ctx() -> None:
+            # Guard against a stale registry firing after switching back to a graph
+            # view: the node editor owns right-click there, never the diagram menu.
+            if _current_view_kind() == "graph":
+                return
             pos = dpg.get_mouse_pos(local=False)
             if pos and dpg.does_item_exist(tag):
                 dpg.configure_item(tag, show=True, pos=[int(pos[0]), int(pos[1])])
@@ -2156,7 +2264,20 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         _track_preview_edit()
         _heal_stale_navigation()
         top_lvl, top_id = state.nav_stack[-1]
-        if _current_view_kind() == "diagram":
+        view_kind = _current_view_kind()
+        # Exactly one right-click menu may be live: the node editor's in graph views,
+        # the drawlist menu in L0-overview / L2.  Deleting the other handler here (not
+        # only its window) prevents a stale registry from firing the wrong menu.
+        if view_kind == "graph":
+            _remove_ui_tag("diagram_context_menu")
+            _remove_ui_tag("diagram_ctx_handler_reg")
+        else:
+            _remove_ui_tag("canvas_context_menu")
+            _remove_ui_tag("canvas_ctx_handler_reg")
+        if view_kind != "graph":
+            # A floating node palette must never hover over a non-graph view.
+            _close_tab_search()
+        if view_kind in ("diagram", "module"):
             _ensure_diagram_context_menu()
         # P1: the L0 overview opens fitted + centred.  This is a one-shot absolute
         # camera per loaded graph (see ``_ensure_l0_default_camera``), applied before
@@ -3621,22 +3742,36 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         dpg.set_value("log_text", state.last_log)
 
     def _open_tab_search() -> None:
-        """Tab: searchable node palette for the current level (Houdini/Maya style)."""
+        """Tab: searchable node palette for the current level (Houdini/Maya style).
+
+        The palette is viewport-clamped (flipping above the cursor near the bottom and
+        left near the right edge).  Pressing Tab again while the palette's own search
+        field is focused repositions/reopens it at the new cursor location instead of
+        being swallowed by the generic "text input has focus" guard; other text fields
+        still keep the keyboard.  The recreated input starts clean, so Tab can never
+        leave a stray tab character in the query.
+        """
         if _file_dialog_open():
             return
-        if _text_editing():
-            return
         top_lvl = state.nav_stack[-1][0]
-        if top_lvl == "L0" and not state.l0_edit_mode:
+        if _current_view_kind() != "graph" or top_lvl not in ("L0", "L1", "L3"):
+            _close_tab_search()
             return
-        if top_lvl not in ("L0", "L1", "L3"):
+        palette_has_focus = _tab_search_focused()
+        if _text_editing() and not palette_has_focus:
             return
         tag = "tab_search_popup"
-        if dpg.does_item_exist(tag):
-            dpg.delete_item(tag)
+        _close_tab_search()
         if not free_dangling_ui_tag(tag):
             return
         pos = dpg.get_mouse_pos(local=False) or [300, 300]
+        vp_x, vp_y, vp_w, vp_h = _viewport_client_rect()
+        popup_pos = _clamp_popup_position(
+            (float(pos[0]), float(pos[1])),
+            (vp_x, vp_y),
+            (vp_w, vp_h),
+            (float(TAB_SEARCH_WIDTH), float(TAB_SEARCH_HEIGHT)),
+        )
         # The palette floats under the cursor: remember the graph-space spot it was
         # opened at so the chosen node lands there, not under the row the user clicks.
         anchor = cursor_graph_position()
@@ -3644,12 +3779,18 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         tokens = get_tokens()
 
         def _choose(node_type: NodeType) -> None:
-            if dpg.does_item_exist(tag):
-                dpg.delete_item(tag)
+            _close_tab_search()
             _add_node(node_type, anchor)
 
         def _refresh_matches() -> None:
-            query = str(dpg.get_value("tab_search_input") or "").strip().lower()
+            raw = str(dpg.get_value("tab_search_input") or "")
+            cleaned = raw.replace("\t", "")
+            if cleaned != raw:
+                try:
+                    dpg.set_value("tab_search_input", cleaned)
+                except Exception:  # noqa: BLE001 - input vanished mid-callback
+                    pass
+            query = cleaned.strip().lower()
             dpg.delete_item("tab_search_list", children_only=True)
             matches = [nt for nt in options if query in nt.lower()] or options
             for nt in matches:
@@ -3674,9 +3815,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             no_resize=True,
             no_collapse=True,
             autosize=False,
-            width=300,
-            height=420,
-            pos=[int(pos[0]), int(pos[1])],
+            width=TAB_SEARCH_WIDTH,
+            height=TAB_SEARCH_HEIGHT,
+            pos=[popup_pos[0], popup_pos[1]],
         ):
             dpg.add_text(
                 ("新建节点 / NEW NODE  ·  " + top_lvl) if not is_en() else ("NEW NODE  ·  " + top_lvl),
@@ -4177,27 +4318,60 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         if not ok:
             _refuse(reason)
             return
+        key = _current_graph_key()
         ids = get_selected_node_ids()
-        if not ids:
+        # Delete also handles selected node-editor links (DPG exposes selected link
+        # ids; canvas maps them back to blueprint edges).  A selected link must not
+        # lead to the old "no selected nodes" refusal.
+        link_ids = get_selected_link_edge_ids()
+        if key is not None:
+            try:
+                _live_nodes, live_edges = graph_nodes_and_edges(_edit_blueprint(), key)
+                live_edge_ids = {str(e.id) for e in live_edges}
+            except Exception:  # noqa: BLE001 - stale graph while switching
+                live_edge_ids = set()
+        else:
+            live_edge_ids = set()
+        link_ids = [eid for eid in link_ids if eid in live_edge_ids]
+        if not ids and not link_ids:
             _refuse(
-                "Nothing is selected to delete: select nodes first (Ctrl+A selects all)"
+                "Nothing is selected to delete: select nodes or a link (click a link, or "
+                "Ctrl+Click a link to unlink; Ctrl+A selects all nodes)"
                 if is_en()
-                else "没有选中节点可删除：先选择节点（Ctrl+A 全选）"
+                else "没有选中节点或连线可删除：先选择节点或连线（点击连线选中，Ctrl+Click 连线也可删除；Ctrl+A 全选节点）"
             )
             return
+        removed_links = 0
         try:
-            removed = state.delete_nodes(ids)
+            # Links first: if a selected link touches a selected node, deleting it
+            # first leaves node removal to drop whatever remaining edges are attached.
+            for edge_id in link_ids:
+                state.delete_edge(edge_id)
+                removed_links += 1
         except Exception as exc:  # noqa: BLE001
-            _refuse(f"Delete failed: {exc}" if is_en() else f"删除失败: {exc}")
+            _refuse(f"Delete link failed: {exc}" if is_en() else f"删除连线失败: {exc}")
             return
+        removed = 0
+        if ids:
+            try:
+                removed = state.delete_nodes(ids)
+            except Exception as exc:  # noqa: BLE001
+                _refuse(f"Delete failed: {exc}" if is_en() else f"删除失败: {exc}")
+                return
         clear_logical_selection()
-        if removed <= 0:
+        if removed <= 0 and removed_links <= 0:
             _refuse(
-                "The selected nodes are not in the current graph"
+                "The selection is not in the current graph; nothing was deleted"
                 if is_en()
-                else "选中的节点不在当前图层，未删除任何节点"
+                else "选中的节点/连线不在当前图层，未删除任何内容"
             )
             return
+        if removed <= 0 and removed_links > 0:
+            state.last_log = (
+                (f"Unlinked {removed_links} link(s)" if removed_links != 1 else "Unlinked link")
+                if is_en()
+                else (f"已删除 {removed_links} 条连线" if removed_links != 1 else "已删除连线")
+            )
         zoom_state["refresh_all"] = True
         _log(state.last_log)
 
@@ -4258,6 +4432,9 @@ def build_ui(state: AppState) -> dict[str, int | str]:
         _sync_positions_now()
         state.l0_edit_mode = not state.l0_edit_mode
         state.active_graph = "root" if state.l0_edit_mode else "diagram"
+        # Turning edit mode off (or any L0 switch) must not leave the Tab palette
+        # floating over the overview; the render path repeats this defensively.
+        _close_tab_search()
         _enter_graph_view()
         _refresh_all()
 
@@ -4567,6 +4744,8 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["open_browser"] = _open_browser  # type: ignore[assignment]
     tags["file_browser"] = lambda: _file_browser  # type: ignore[assignment]
     tags["tab_search"] = _open_tab_search  # type: ignore[assignment]
+    tags["close_tab_search"] = _close_tab_search  # type: ignore[assignment]
+    tags["toggle_l0_edit"] = _toggle_l0_edit_mode  # type: ignore[assignment]
     tags["export_to"] = _open_export_panel  # type: ignore[assignment]
     tags["export_target"] = _export_target  # type: ignore[assignment]
     tags["export_code"] = lambda verify=False: _run_dry_run(verify=verify)  # type: ignore[assignment]

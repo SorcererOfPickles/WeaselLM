@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-23T04:01:56.839206+00:00",
-  "git_sha": "b9e9eef7b51cae216709339a0c2f20ccec8945e7",
-  "duration_s": 28.7,
+  "generated_at": "2026-12-23T04:35:04.030841+00:00",
+  "git_sha": "66c3cd8c6f6701a1a99e9f77c008bfe8f35109f0",
+  "duration_s": 28.2,
   "viewport": "1680x1000",
   "workflows": [
     {
@@ -529,12 +529,12 @@
         {
           "label": "head-override L3 conversion is offered (not silently disabled)",
           "ok": true,
-          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x00000237F3B102C0>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
+          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x00000148482E2DE0>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
         },
         {
           "label": "head-override L3 export verifies (no reshape crash)",
           "ok": true,
-          "evidence": "last_dry_run_ok=True; log='已导出到 C:\\\\Users\\\\Zian Xu\\\\weasellm_exports\\n导出完成 (0.0 s)\\n校验通过 (2.4 s)\\nDRY-RUN OK: logits shape=(2, 16, 32000)'"
+          "evidence": "last_dry_run_ok=True; log='已导出到 C:\\\\Users\\\\Zian Xu\\\\weasellm_exports\\n导出完成 (0.0 s)\\n校验通过 (2.2 s)\\nDRY-RUN OK: logits shape=(2, 16, 32000)'"
         },
         {
           "label": "K/V projections use literal widths that match SDPA_Core",
@@ -584,7 +584,7 @@
         {
           "label": "convert button is enabled",
           "ok": true,
-          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x00000237F3B105E0>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
+          "evidence": "{'filter_key': '', 'payload_type': '$$DPG_PAYLOAD', 'label': '转换为可编辑子图', 'use_internal_label': True, 'source': 0, 'show': True, 'enabled': True, 'tracked': False, 'width': 0, 'track_offset': 0.5, 'height': 0, 'indent': -1, 'callback': <function build_ui.<locals>._refresh_all.<locals>.<lambda> at 0x00000148482E13A0>, 'drop_callback': None, 'drag_callback': None, 'user_data': None, 'small': False, 'arrow': False, 'direction': 0, 'repeat': False}"
         },
         {
           "label": "L3 graph is custom after conversion",
@@ -789,7 +789,7 @@
         {
           "label": "MoD export verified",
           "ok": true,
-          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.5 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "已导出到 C:\\Users\\Zian Xu\\weasellm_exports\n导出完成 (0.0 s)\n校验通过 (2.4 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
         },
         {
           "label": "emitted code contains the MoD wrapper",
@@ -910,22 +910,22 @@
         {
           "label": "project file written",
           "ok": true,
-          "evidence": "project_path=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project\\dogfood_project.loom"
+          "evidence": "project_path=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project\\dogfood_project.loom"
         },
         {
           "label": "saved file is a .loom",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project\\dogfood_project.loom"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project\\dogfood_project.loom"
         },
         {
           "label": "the first save wrote a project package folder",
           "ok": true,
-          "evidence": "package=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project"
+          "evidence": "package=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project"
         },
         {
           "label": "the package folder became the export target",
           "ok": true,
-          "evidence": "export_dir=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project package=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project"
+          "evidence": "export_dir=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project package=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project"
         },
         {
           "label": "project is clean after save",
@@ -969,7 +969,7 @@
         }
       ],
       "notes": [
-        "Save uses the shared FileBrowserDialog: navigate -> name -> accept() wrote the project package C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project\\dogfood_project.loom (the .loom beside full_model/ and wind_tunnel/); no direct save_to_path shortcut."
+        "Save uses the shared FileBrowserDialog: navigate -> name -> accept() wrote the project package C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project\\dogfood_project.loom (the .loom beside full_model/ and wind_tunnel/); no direct save_to_path shortcut."
       ],
       "error": null
     },
@@ -1053,7 +1053,7 @@
         {
           "label": "wind-tunnel log exists",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project\\wind_tunnel\\bench_log.jsonl"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project\\wind_tunnel\\bench_log.jsonl"
         },
         {
           "label": "metrics were emitted",
@@ -1098,7 +1098,7 @@
         {
           "label": "last_run.json persists the per-layer Mixture-of-Depths activation",
           "ok": true,
-          "evidence": "last_run=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project\\wind_tunnel\\last_run.json"
+          "evidence": "last_run=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project\\wind_tunnel\\last_run.json"
         },
         {
           "label": "ledger ACTUAL cell shows the measured rate",
@@ -1128,52 +1128,52 @@
         {
           "label": "export action verified the model",
           "ok": true,
-          "evidence": "已导出到 C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project\n导出完成 (0.0 s)\n校验通过 (2.4 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
+          "evidence": "已导出到 C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project\n导出完成 (0.0 s)\n校验通过 (2.5 s)\nDRY-RUN OK: logits shape=(2, 16, 32000)"
         },
         {
           "label": "export target is the saved project package",
           "ok": true,
-          "evidence": "export_dir=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project project_path=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project\\dogfood_project.loom"
+          "evidence": "export_dir=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project project_path=C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project\\dogfood_project.loom"
         },
         {
           "label": "the package folder holds the .loom next to the export bundle",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project\\dogfood_project.loom missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project\\dogfood_project.loom missing"
         },
         {
           "label": "bundle contains full_model/model.py",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project\\full_model\\model.py missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project\\full_model\\model.py missing"
         },
         {
           "label": "bundle contains full_model/config.json",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project\\full_model\\config.json missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project\\full_model\\config.json missing"
         },
         {
           "label": "bundle contains wind_tunnel/bench.py",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project\\wind_tunnel\\bench.py missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project\\wind_tunnel\\bench.py missing"
         },
         {
           "label": "bundle contains wind_tunnel/model_proxy.py",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project\\wind_tunnel\\model_proxy.py missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project\\wind_tunnel\\model_proxy.py missing"
         },
         {
           "label": "bundle contains wind_tunnel/baseline_spec.json",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project\\wind_tunnel\\baseline_spec.json missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project\\wind_tunnel\\baseline_spec.json missing"
         },
         {
           "label": "bundle contains architecture.json",
           "ok": true,
-          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_i5tc3cad\\dogfood_project\\architecture.json missing"
+          "evidence": "C:\\Users\\Zian Xu\\AppData\\Local\\Temp\\weasellm_dogfood_save_fgtxe9iw\\dogfood_project\\architecture.json missing"
         },
         {
           "label": "exported bench.py --dry-run passes",
           "ok": true,
-          "evidence": "rc=0 out='[wind tunnel] requested device=auto dtype=fp32\\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\\n[wind tunnel] compare mode=body equal_tokens=True\\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.5120\\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n'"
+          "evidence": "rc=0 out='[wind tunnel] requested device=auto dtype=fp32\\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\\n[wind tunnel] compare mode=body equal_tokens=True\\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.4141\\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\\n'"
         }
       ],
       "notes": [
@@ -1190,6 +1190,6 @@
     "manifest": null,
     "loom": null
   },
-  "bench_dry_run": "[wind tunnel] requested device=auto dtype=fp32\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\n[wind tunnel] compare mode=body equal_tokens=True\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.5120\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a",
+  "bench_dry_run": "[wind tunnel] requested device=auto dtype=fp32\n[wind tunnel] planned: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a\n[wind tunnel] fp32 policy: autocast disabled, no GradScaler (grad_scaler=off)\n[wind tunnel] compare mode=body equal_tokens=True\nbench.py --dry-run OK on cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off: loss=8.4141\n[wind tunnel] executed: device=cpu (AMD64 Family 26 Model 68 Stepping 0, AuthenticAMD) dtype=fp32 autocast=off grad_scaler=off capability=n/a",
   "failed": []
 }

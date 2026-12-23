@@ -946,10 +946,12 @@ def _loop_feedback_arrow_geometry(
 ) -> dict[str, object]:
     """Orthogonal loop-back geometry from the Loop diamond to the region start node.
 
-    Returns ``segments`` (two orthogonal line segments), ``arrow`` (the final
-    left-pointing arrowhead segment into the start box's right edge), and the channel
-    x coordinate.  The channel stays inside the layout width so the arrow is not
-    clipped by the drawlist.
+    Returns ``segments`` (two orthogonal line segments), ``arrow`` and the channel x
+    coordinate.  DearPyGui's ``draw_arrow(p1, p2)`` draws the **arrowhead at p1**, so
+    ``arrow`` is ``(head_at_start_edge, tail_at_channel)``: the loop-back points from
+    the Loop into the start node's right edge (matching the vertical-flow arrows, which
+    also put their downward head at p1).  The channel stays inside the layout width so
+    the arrow is not clipped by the drawlist.
     """
     lx, ly, lw, lh = loop_rect
     sx, sy, sw, sh = start_rect
@@ -968,7 +970,8 @@ def _loop_feedback_arrow_geometry(
         ((loop_right, loop_cy), (channel, loop_cy)),
         ((channel, loop_cy), (channel, start_cy)),
     ]
-    arrow = ((channel, start_cy), (start_right + 2.0 * zoom, start_cy))
+    # DPG draw_arrow places the head at p1: point it INTO the start node (leftward).
+    arrow = ((start_right + 2.0 * zoom, start_cy), (channel, start_cy))
     return {
         "segments": segments,
         "arrow": arrow,

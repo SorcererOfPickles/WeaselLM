@@ -199,7 +199,7 @@ selectively_tied / photon_mod_loop；`photon` 可通过 CLI（`weasellm build ph
 
 | 验证 | 结果 | 证据 |
 |---|---|---|
-| 测试套件 | `pytest -q` → **911 passed, 2 skipped** | 本仓库 `main`；见 [TESTING.md](TESTING.md) |
+| 测试套件 | `pytest -q` → **928 passed, 2 skipped** | 本仓库 `main`；见 [TESTING.md](TESTING.md) |
 | GUI 狗食 | `python scripts/gui_dogfood.py` → **exit 0（8/8 工作流）** | [docs/GUI_DOGFOOD.md](docs/GUI_DOGFOOD.md) |
 | RC2 从空白工程手搭五个架构 | 五个工程共 **209/209** 项检查通过：保存/重建/重开、full+proxy 导出、独立环境 forward/backward、真实语料训练与断点续训、节点重命名不变性、非法架构拒绝 | [docs/RC2_ACCEPTANCE.md](docs/RC2_ACCEPTANCE.md) |
 | 导出模型 GPU 验证 | 9 个导出模型 × RTX 4070 / V100：**45/45** 个设备×精度矩阵组合 PASS（RTX 4070：FP32/FP16/BF16；V100：FP32/FP16，BF16 明确拒绝）。每个组合 20/20 有效更新、0 跳过、0 非有限梯度。另有线性注意力溢出输入与断点续训检查全部 PASS | [docs/GPU_EXPORT_VALIDATION.md](docs/GPU_EXPORT_VALIDATION.md) |
@@ -228,7 +228,7 @@ weasellm/
   ui/                  # DearPyGui 工作室（Amber Laboratory 主题）
   presets/             # 参考架构
   templates/           # project_train.py / bench.py 等导出模板
-tests/                 # CPU 测试；当前 911 passed, 2 skipped
+tests/                 # CPU 测试；当前 928 passed, 2 skipped
 scripts/               # 验收脚本（GPU、GUI dogfood、布局、最小训练管线、README 截图）
 docs/                  # 验收记录、审计与语义规范
   screenshots/zh/      # 本 README 使用的中文截图

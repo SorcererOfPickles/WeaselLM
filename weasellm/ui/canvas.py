@@ -67,6 +67,8 @@ _LIVE_GRAPH_KEY: str | None = None
 _LIVE_PORT_TAGS: dict[str, int | str] = {}
 #: edge id -> live node-link item (for the main-flow / residual edge-style check).
 _LIVE_LINK_TAGS: dict[str, int | str] = {}
+#: live node-link item -> blueprint edge id (Delete key / context-menu link deletion).
+_LIVE_LINK_TO_EDGE: dict[int | str, str] = {}
 _LIVE_NODE_SIZES: dict[tuple[str, str], tuple[float, float]] = {}
 #: Semantic zoom thresholds: below FULL the plain descriptions disappear, below
 #: MINIMAL the tech badges / tensor shapes / secondary buttons disappear too.  The
@@ -94,6 +96,8 @@ _LIVE_LAST_DRAGGED: set[str] = set()
 #: Graph-space point of the last right-click (the context menu anchors node
 #: creation there instead of under the menu item the user finally clicks).
 _LIVE_CTX_GRAPH_ANCHOR: tuple[float, float] | None = None
+#: Edge targeted by the right-click "Delete Link" item (hovered / selected / under cursor).
+_LIVE_CTX_LINK_EDGE: str | None = None
 #: "Select all" fallback: DearPyGui 2.3.1 has no ``set_selected_nodes``, so Ctrl+A
 #: keeps a logical selection that every consumer (copy / delete / inspector) reads
 #: through :func:`get_selected_node_ids`.
@@ -742,6 +746,7 @@ def clear_live_canvas() -> None:
     _LIVE_TAG_TO_NODE_ID.clear()
     _LIVE_PORT_TAGS.clear()
     _LIVE_LINK_TAGS.clear()
+    _LIVE_LINK_TO_EDGE.clear()
     _LIVE_DIVE_TARGETS.clear()
     _LIVE_LAST_DRAGGED.clear()
     clear_logical_selection()
@@ -1019,7 +1024,7 @@ def render_node_canvas(
         # to a graph that cannot be looked up (a breadcrumb jump may arrive here).
         return
     global _LIVE_EDITOR_ID, _LIVE_GRAPH_KEY, _LIVE_PLACEMENT, _LIVE_CANVAS_SIZE, _LIVE_VIEW_SIZE, _LIVE_JUMP
-    global _LIVE_CTX_GRAPH_ANCHOR
+    global _LIVE_CTX_GRAPH_ANCHOR, _LIVE_CTX_LINK_EDGE
     previous_graph_key = _LIVE_GRAPH_KEY
     sync_node_positions(blueprint, previous_graph_key)
     _capture_live_sizes()
@@ -1027,6 +1032,8 @@ def render_node_canvas(
     _LIVE_TAG_TO_NODE_ID.clear()
     _LIVE_PORT_TAGS.clear()
     _LIVE_LINK_TAGS.clear()
+    _LIVE_LINK_TO_EDGE.clear()
+    _LIVE_CTX_LINK_EDGE = None
     _LIVE_DIVE_TARGETS.clear()
     _LIVE_EDITOR_ID = None
     _LIVE_GRAPH_KEY = graph_key
@@ -1079,12 +1086,16 @@ def render_node_canvas(
             lid = dpg.add_node_link(src_tag, dst_tag, parent=sender)
             link_to_edge_id[lid] = eid
             _LIVE_LINK_TAGS[str(eid)] = lid
+            _LIVE_LINK_TO_EDGE[lid] = eid
             _safe_apply_theme(lid, get_node_link_theme, "main")
             if on_graph_change is not None:
                 on_graph_change()
 
     def _on_delink(sender: int | str, app_data: int | str) -> None:
         eid = link_to_edge_id.pop(app_data, None)
+        _LIVE_LINK_TO_EDGE.pop(app_data, None)
+        if eid is not None:
+            _LIVE_LINK_TAGS.pop(str(eid), None)
         _safe_delete(app_data)
         if state is not None and eid is not None:
             state.delete_edge(eid)
@@ -1127,15 +1138,15 @@ def render_node_canvas(
 
     if graph_key != "root":
         hint = (
-            "拖拽端口连线 · 把节点拖到连线上可插入 · 滚轮 缩放 · Ctrl+C/V 复制粘贴 · Delete 删除 · F 聚焦 · A 适配 · 双击已选节点钻入 · U 返回"
+            "拖拽端口连线 · 把节点拖到连线上可插入 · Ctrl+Click 连线删除 / 点击连线后 Delete · 滚轮 缩放 · Ctrl+C/V 复制粘贴 · Delete 删除 · F 聚焦 · A 适配 · 双击已选节点钻入 · U 返回"
             if not is_en()
-            else "Drag ports to link · drop a node on a wire to insert · wheel zoom · Ctrl+C/V copy/paste · Del delete · F frame · A fit · double-click a selected node to dive · U up"
+            else "Drag ports to link · drop a node on a wire to insert · Ctrl+Click a link or select it + Del to unlink · wheel zoom · Ctrl+C/V copy/paste · Del delete · F frame · A fit · double-click a selected node to dive · U up"
         )
     else:
         hint = (
-            "滚轮 缩放 (以鼠标为中心) · 把节点拖到连线上可插入 · Ctrl+C/V 复制粘贴 · Delete 删除 · F 聚焦选中 · A 适配全图 · Home 重置视图"
+            "滚轮 缩放 (以鼠标为中心) · 把节点拖到连线上可插入 · Ctrl+Click 连线删除 / 点击连线后 Delete · Ctrl+C/V 复制粘贴 · Delete 删除 · F 聚焦选中 · A 适配全图 · Home 重置视图"
             if not is_en()
-            else "Wheel zooms at the cursor · drop a node on a wire to insert · Ctrl+C/V copy/paste · Del delete · F frame · A fit all · Home reset"
+            else "Wheel zooms at the cursor · drop a node on a wire to insert · Ctrl+Click a link or select it + Del to unlink · Ctrl+C/V copy/paste · Del delete · F frame · A fit all · Home reset"
         )
     dpg.add_text(hint, parent=parent_tag, color=tok["text_secondary"])
 
@@ -1372,6 +1383,7 @@ def render_node_canvas(
                 _LIVE_LINK_TAGS[str(edge.id)] = lid
                 kind = edge_kinds.get(str(edge.id), "main")
                 _safe_apply_theme(lid, get_node_link_theme, kind)
+                _LIVE_LINK_TO_EDGE[lid] = edge.id
 
     _LIVE_EDITOR_ID = editor_id
 
@@ -1400,6 +1412,33 @@ def render_node_canvas(
         if on_add_node is not None:
             on_add_node(node_type, _ctx_anchor())
 
+    def _delete_link_by_id(edge_id: str) -> bool:
+        """Remove one live link + its blueprint edge (right-click menu path)."""
+        global _LIVE_CTX_LINK_EDGE
+        lid = _LIVE_LINK_TAGS.pop(str(edge_id), None)
+        if lid is not None:
+            _LIVE_LINK_TO_EDGE.pop(lid, None)
+            _safe_delete(lid)
+        for mapped_lid, mapped_edge in list(link_to_edge_id.items()):
+            if mapped_edge == edge_id:
+                link_to_edge_id.pop(mapped_lid, None)
+        if _LIVE_CTX_LINK_EDGE == edge_id:
+            _LIVE_CTX_LINK_EDGE = None
+        if state is None:
+            return False
+        state.delete_edge(edge_id)
+        if on_graph_change is not None:
+            on_graph_change()
+        return True
+
+    def _ctx_delete_link() -> None:
+        global _LIVE_CTX_LINK_EDGE
+        _safe_configure(ctx_tag, show=False)
+        edge_id = _LIVE_CTX_LINK_EDGE
+        _LIVE_CTX_LINK_EDGE = None
+        if edge_id is not None:
+            _delete_link_by_id(edge_id)
+
     # The popup is rebuilt on every render pass.  ``dpg.window`` is a context manager,
     # so nothing is created by the call itself: ``add_window`` runs inside ``__enter__``
     # and its wrapper pops the container stack in a ``finally``.  If the tag is still
@@ -1426,6 +1465,18 @@ def render_node_canvas(
                 label="删除选中节点 (Delete)" if plain_mode else "Delete Selected (Del)",
                 callback=lambda: (dpg.configure_item(ctx_tag, show=False), on_delete_selected()),
             )
+        # Link deletion: enabled when `_open_ctx` found a link under the cursor or
+        # selected.  The callback targets that snapshotted edge (the mouse is over the
+        # menu by the time it is clicked, so hover state must not be re-read then).
+        dpg.add_menu_item(
+            tag="canvas_ctx_delete_link",
+            label=(
+                "删除连线 (Delete / Ctrl+Click)" if plain_mode
+                else "Delete link (Del / Ctrl+Click)"
+            ),
+            enabled=False,
+            callback=lambda: _ctx_delete_link(),
+        )
         if any(cb is not None for cb in (on_copy, on_paste, on_paste_shared, on_duplicate, on_select_all)):
             dpg.add_separator()
         if on_copy is not None:
@@ -1519,11 +1570,36 @@ def render_node_canvas(
     _safe_apply_theme(ctx_tag, get_compact_panel_theme)
 
     def _open_ctx() -> None:
-        global _LIVE_CTX_GRAPH_ANCHOR
+        global _LIVE_CTX_GRAPH_ANCHOR, _LIVE_CTX_LINK_EDGE
+        # Guard against a stale registry firing after the canvas was replaced by a
+        # diagram view (L0 overview / L2): `clear_live_canvas` sets the editor to None.
+        if get_canvas_editor_id() is None:
+            return
         pos = dpg.get_mouse_pos(local=False)
         # Remember the graph-space right-click point: by the time a menu item is
         # clicked the cursor sits over the popup, not over the original spot.
         _LIVE_CTX_GRAPH_ANCHOR = cursor_graph_position()
+        target_edge = _hovered_link_edge_id()
+        if target_edge is None and _LIVE_CTX_GRAPH_ANCHOR is not None:
+            # DPG's link hover state is not reliable on every backend; the drawn wire
+            # is also approximated by the same segment geometry used for drop-on-wire.
+            hits = edges_near_point(
+                blueprint, graph_key, _LIVE_CTX_GRAPH_ANCHOR, radius=WIRE_DROP_RADIUS
+            )
+            if hits:
+                target_edge = hits[0][1]
+        if target_edge is None:
+            selected = get_selected_link_edge_ids()
+            if selected:
+                target_edge = selected[0]
+        _LIVE_CTX_LINK_EDGE = target_edge
+        try:
+            if dpg.does_item_exist("canvas_ctx_delete_link"):
+                dpg.configure_item(
+                    "canvas_ctx_delete_link", enabled=target_edge is not None
+                )
+        except Exception:  # noqa: BLE001 - menu may be mid-rebuild
+            pass
         if pos and pos[0] < 920 and _item_alive(ctx_tag):
             _safe_configure(ctx_tag, show=True, pos=[int(pos[0]), int(pos[1])])
 
@@ -1548,6 +1624,70 @@ def get_canvas_editor_id() -> int | str | None:
     the cursor, so the hover guard must inspect the widgets that actually receive input.
     """
     return _LIVE_EDITOR_ID
+
+
+def _edge_id_for_link(link_id) -> str | None:
+    """Map a live DPG node-link id (int or str) back to its blueprint edge id."""
+    try:
+        direct = _LIVE_LINK_TO_EDGE.get(link_id)
+    except TypeError:  # unhashable surprise from a DPG version
+        direct = None
+    if direct is not None:
+        return direct
+    for candidate in (str(link_id),):
+        found = _LIVE_LINK_TO_EDGE.get(candidate)
+        if found is not None:
+            return found
+    try:
+        found = _LIVE_LINK_TO_EDGE.get(int(link_id))
+        if found is not None:
+            return found
+    except (TypeError, ValueError):
+        pass
+    # Fallback for tests/older callers that only populated `_LIVE_LINK_TAGS`.
+    for edge_id, live_link in list(_LIVE_LINK_TAGS.items()):
+        if live_link == link_id or str(live_link) == str(link_id):
+            return edge_id
+    return None
+
+
+def get_selected_link_edge_ids() -> list[str]:
+    """Blueprint edge ids for the node-editor links currently selected (Delete key).
+
+    DPG 2.3.1 exposes ``get_selected_links(editor)`` but no setter; its return value has
+    varied between a flat list and a list of one-element lists, so both shapes are
+    accepted.  Links that were not created by the live canvas are ignored.
+    """
+    editor = _LIVE_EDITOR_ID
+    if editor is None:
+        return []
+    try:
+        raw = dpg.get_selected_links(editor) or []
+    except Exception:  # noqa: BLE001 - stale editor id after a view switch
+        return []
+    link_ids: list[object] = []
+    for entry in raw:
+        if isinstance(entry, (list, tuple)):
+            link_ids.extend(entry)
+        else:
+            link_ids.append(entry)
+    out: list[str] = []
+    for link_id in link_ids:
+        edge_id = _edge_id_for_link(link_id)
+        if edge_id is not None and edge_id not in out:
+            out.append(edge_id)
+    return out
+
+
+def _hovered_link_edge_id() -> str | None:
+    """Edge id of the live link under the cursor, if DPG reports hover reliably."""
+    for link_id, edge_id in list(_LIVE_LINK_TO_EDGE.items()):
+        try:
+            if dpg.does_item_exist(link_id) and dpg.is_item_hovered(link_id):
+                return edge_id
+        except Exception:  # noqa: BLE001 - stale link item
+            continue
+    return None
 
 
 def hit_test_node(window_pos: tuple[float, float]) -> str | None:
@@ -1636,6 +1776,7 @@ __all__ = [
     "get_canvas_placement",
     "get_canvas_origin",
     "get_canvas_editor_id",
+    "get_selected_link_edge_ids",
     "get_canvas_content_bounds",
     "get_canvas_selection_bounds",
     "graph_layout_positions",
