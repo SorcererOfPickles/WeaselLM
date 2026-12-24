@@ -123,6 +123,48 @@ SECTION_ORDER = ["inspector", "ledger", "plot"]
 # "stretch to fill the remaining height of the right panel".
 DEFAULT_SECTION_HEIGHTS = {"inspector": 196, "ledger": 232, "plot": -1}
 
+#: Smallest usable height a right-panel section may be dragged to.
+MIN_SECTION_HEIGHT = 90.0
+#: Height assumed for a stretch section that has not been laid out/measured yet
+#: (only used for clamping a drag; the live widget height wins once it exists).
+STRETCH_SECTION_FALLBACK_HEIGHT = 160.0
+
+
+def compute_split_drag(
+    upper_height: float,
+    lower_height: float,
+    delta: float,
+    *,
+    lower_stretches: bool,
+    min_height: float = MIN_SECTION_HEIGHT,
+) -> tuple[float, float | None]:
+    """New ``(upper, lower)`` heights for a right-panel splitter drag.
+
+    The last section (Wind Tunnel) is created with ``height=-1`` so it fills
+    whatever the panel has left.  Treating that sentinel as a real height in the
+    drag math collapsed it to its minimum the first time the bottom splitter was
+    touched (and left a large empty area below the fixed sections).  When the
+    lower neighbour stretches, only the upper (fixed) section changes; the lower
+    one keeps ``-1`` and DPG re-fills it.  ``None`` tells the caller to leave the
+    lower section's stretch height untouched.
+    """
+    min_h = float(min_height)
+    upper = max(min_h, float(upper_height))
+    if lower_stretches:
+        # ``lower_height`` is the measured height of the stretch section at press
+        # time: it bounds how far the fixed upper section may grow.
+        lower = max(min_h, float(lower_height))
+        total = upper + lower
+        new_upper = max(min_h, min(upper + float(delta), total - min_h))
+        return new_upper, None
+    lower = max(min_h, float(lower_height))
+    new_upper = max(min_h, upper + float(delta))
+    shift = new_upper - upper
+    if lower - shift < min_h:
+        shift = lower - min_h
+        new_upper = upper + shift
+    return new_upper, lower - shift
+
 #: Comfortable framing ceiling for Frame Selected in the node editor.  It is *not* the
 #: hard limit: every node-editor camera is clamped to
 #: ``[NODE_EDITOR_MIN_ZOOM, CAMERA_MAX_ZOOM]`` (0.35 .. 4.0) in ``_install_camera``.
@@ -550,15 +592,47 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             section_heights[upper] = new_h
             dpg.configure_item(f"{upper}_section", height=int(new_h))
             return
-        new_h = max(90.0, start_upper + dy)
-        shift = new_h - start_upper
-        if start_lower - shift < 90.0:
-            shift = start_lower - 90.0
-            new_h = start_upper + shift
-        section_heights[upper] = new_h
-        section_heights[lower] = start_lower - shift
-        dpg.configure_item(f"{upper}_section", height=int(new_h))
-        dpg.configure_item(f"{lower}_section", height=int(section_heights[lower]))
+        # ``section_heights`` stores ``-1`` for the stretch section (Wind Tunnel).
+        # Never feed that sentinel into the drag math: the bottom splitter used to
+        # turn both neighbours into tiny fixed heights and leave the panel blank.
+        store_lower = section_heights.get(lower, -1)
+        try:
+            lower_stretches = float(store_lower) < 0.0
+        except (TypeError, ValueError):
+            lower_stretches = True
+        new_upper, new_lower = compute_split_drag(
+            start_upper,
+            start_lower,
+            dy,
+            lower_stretches=lower_stretches,
+        )
+        section_heights[upper] = new_upper
+        dpg.configure_item(f"{upper}_section", height=int(new_upper))
+        if lower_stretches or new_lower is None:
+            # The stretch section keeps height=-1 and refills the remaining panel.
+            return
+        section_heights[lower] = new_lower
+        dpg.configure_item(f"{lower}_section", height=int(new_lower))
+
+    def _section_start_height(name: str) -> float:
+        """Height of a section at drag start, measured when it is laid out.
+
+        The stretch section's stored height is ``-1``; its *actual* height is the
+        room left for it and must be measured, otherwise the first bottom-splitter
+        drag clamps the upper section against a bogus height.
+        """
+        try:
+            measured = float(dpg.get_item_rect_size(f"{name}_section")[1])
+        except Exception:  # noqa: BLE001 - not laid out yet / headless
+            measured = 0.0
+        if measured > 0.0:
+            return measured
+        stored = section_heights.get(name, -1)
+        try:
+            value = float(stored)
+        except (TypeError, ValueError):
+            value = -1.0
+        return value if value > 0.0 else STRETCH_SECTION_FALLBACK_HEIGHT
 
     def _make_splitter(idx: int) -> None:
         bar = dpg.add_button(label="", height=7, width=-1, tag=f"splitter_{idx}")
@@ -3294,7 +3368,12 @@ def build_ui(state: AppState) -> dict[str, int | str]:
             return
         upper = SECTION_ORDER[_i]
         lower = SECTION_ORDER[_i + 1]
-        zoom_state["split"] = (_i, section_heights[upper], section_heights.get(lower, 160.0))
+        # Capture measured heights (the stretch section's stored value is -1).
+        zoom_state["split"] = (
+            _i,
+            _section_start_height(upper),
+            _section_start_height(lower),
+        )
 
     def _on_mouse_release(sender: int | str, app_data) -> None:
         zoom_state["split"] = None
@@ -5039,6 +5118,12 @@ def build_ui(state: AppState) -> dict[str, int | str]:
     tags["on_mouse_wheel"] = _on_mouse_wheel  # type: ignore[assignment]
     tags["on_mouse_click"] = _on_mouse_click  # type: ignore[assignment]
     tags["on_middle_drag"] = _on_middle_drag  # type: ignore[assignment]
+    # Right-panel splitter seams (the registered press/drag handlers + live heights).
+    tags["section_heights"] = section_heights  # type: ignore[assignment]
+    tags["resize_sections"] = _resize_sections  # type: ignore[assignment]
+    tags["on_splitter_drag"] = _on_splitter_drag  # type: ignore[assignment]
+    tags["splitter_under_mouse"] = _splitter_under_mouse  # type: ignore[assignment]
+    tags["on_mouse_release"] = _on_mouse_release  # type: ignore[assignment]
     # Project I/O entry points (the same callbacks the File menu uses).
     tags["open_loom"] = _open_loom  # type: ignore[assignment]
     tags["set_title_from_project"] = _set_title_from_project  # type: ignore[assignment]
