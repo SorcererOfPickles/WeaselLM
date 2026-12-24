@@ -60,6 +60,17 @@ def build_yoco_preset() -> ArchBlueprint:
     # Drop the MTP head so the YOCO demo stays a clean tower.
     bp.graph.nodes = [n for n in bp.graph.nodes if n.type != "MTP"]
     bp.graph.edges = [e for e in bp.graph.edges if e.source.split(":")[0] != "mtp" and e.target.split(":")[0] != "mtp"]
+    # The upper half inherits the llama root's vertical stack, but inserting it
+    # between ``lower_layers`` and ``final_norm`` needs the stack re-spaced:
+    # it used to sit at (240, 330) right on top of ``final_norm`` (240, 340),
+    # and the whole 5-node tower is now laid out top -> bottom at 140-unit steps.
+    for node in bp.graph.nodes:
+        if node.id == "embed":
+            node.position = (240.0, 80.0)
+        elif node.type == "RMSNorm" and node.id == "final_norm":
+            node.position = (240.0, 520.0)
+        elif node.type == "Linear":
+            node.position = (240.0, 660.0)
 
     bp.subgraphs["yoco_cross"] = _build_cross_block()
 
@@ -85,7 +96,7 @@ def build_yoco_preset() -> ArchBlueprint:
                 "times": 8,
                 "scalable": True,
             },
-            position=(240.0, 330.0),
+            position=(240.0, 360.0),
         )
     )
     bp.graph.edges = [

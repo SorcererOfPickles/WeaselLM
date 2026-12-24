@@ -25,15 +25,28 @@ def build_photon_preset() -> ArchBlueprint:
     subgraphs = dict(llama.subgraphs)
     subgraphs["local_dec_block"] = local_block
 
+    # Default drawing layout: a two-row snake instead of one 13-node strip.
+    # The node canvas keeps node widgets at a fixed pixel size while zoom only
+    # scales positions, so a single 3,400-unit row was fitted at ~31% zoom and
+    # every node overlapped its neighbour.  Row 1 runs left -> right through the
+    # encoder arm; row 2 turns down at the fusion point and runs right -> left
+    # through the decoder/tail (the same shape Auto Layout "horizontal" gives
+    # this graph).  Topology and parameters are untouched.
     root = GraphDef(
         inputs=["ids"],
         outputs=["logits"],
+        # The output node's long sample label is ~260 px wide while Fit All
+        # budgets only ~168 graph units for it, so at the two-row fit zoom it
+        # used to be cut off at the right canvas edge.  Park it under lm_head
+        # instead of at ``max_x + 125`` (top-right): the edge is short and the
+        # node is fully visible at the same fit zoom.
+        port_positions={"__out__": (520.0, 560.0)},
         nodes=[
             NodeDef(
                 id="embed",
                 type="TokenEmbedding",
                 params={"vocab_size": "$vocab_size", "dim": "$d_model"},
-                position=(60.0, 60.0),
+                position=(300.0, 80.0),
             ),
             NodeDef(
                 id="chunk1",
@@ -45,7 +58,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "out_dim": "$d_model",
                     "pad_to_multiple": True,
                 },
-                position=(340.0, 60.0),
+                position=(600.0, 80.0),
             ),
             NodeDef(
                 id="enc1",
@@ -55,7 +68,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "times": "$n_layers",
                     "scalable": True,
                 },
-                position=(620.0, 60.0),
+                position=(900.0, 60.0),
             ),
             NodeDef(
                 id="chunk2",
@@ -67,7 +80,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "out_dim": "$d_model",
                     "pad_to_multiple": True,
                 },
-                position=(900.0, 60.0),
+                position=(1310.0, 80.0),
             ),
             NodeDef(
                 id="enc2",
@@ -77,7 +90,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "times": "$n_layers",
                     "scalable": True,
                 },
-                position=(1180.0, 60.0),
+                position=(1610.0, 60.0),
             ),
             NodeDef(
                 id="unchunk2",
@@ -90,13 +103,13 @@ def build_photon_preset() -> ArchBlueprint:
                     "intra_chunk_ar": True,
                     "source_chunk": "chunk2",
                 },
-                position=(1460.0, 60.0),
+                position=(2020.0, 80.0),
             ),
             NodeDef(
                 id="lat1_fuse",
                 type="Add",
                 params={"mode": "add"},
-                position=(1740.0, 60.0),
+                position=(2238.0, 380.0),
             ),
             NodeDef(
                 id="unchunk1",
@@ -109,19 +122,19 @@ def build_photon_preset() -> ArchBlueprint:
                     "intra_chunk_ar": True,
                     "source_chunk": "chunk1",
                 },
-                position=(2020.0, 60.0),
+                position=(1938.0, 380.0),
             ),
             NodeDef(
                 id="unchunk1_norm",
                 type="RMSNorm",
                 params={"dim": "$d_model", "eps": 1e-6},
-                position=(2300.0, 60.0),
+                position=(1618.0, 380.0),
             ),
             NodeDef(
                 id="tok_fuse",
                 type="Add",
                 params={"mode": "add"},
-                position=(2580.0, 60.0),
+                position=(1318.0, 380.0),
             ),
             NodeDef(
                 id="local_dec",
@@ -131,13 +144,13 @@ def build_photon_preset() -> ArchBlueprint:
                     "times": 2,
                     "scalable": False,
                 },
-                position=(2860.0, 60.0),
+                position=(908.0, 360.0),
             ),
             NodeDef(
                 id="final_norm",
                 type="RMSNorm",
                 params={"dim": "$d_model", "eps": 1e-6},
-                position=(3140.0, 60.0),
+                position=(600.0, 380.0),
             ),
             NodeDef(
                 id="lm_head",
@@ -149,7 +162,7 @@ def build_photon_preset() -> ArchBlueprint:
                     "tie_weights": True,
                     "tie_to": "embed",
                 },
-                position=(3420.0, 60.0),
+                position=(300.0, 380.0),
             ),
         ],
         edges=[
