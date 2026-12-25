@@ -268,6 +268,8 @@ CI 会对 `main` 的每次 push/PR 跑 `pytest -q`。
 
 ## 许可证
 
-本仓库采用 **MIT + NO CLAUDE License（MITNC-1.0）**：对所有人都是 MIT 式宽松条款，唯独不向 Anthropic, PBC 及其关联方、代表其行事的个人/系统授予任何权利（并且不能被转授权给它们）。完整条款见 [LICENSE](LICENSE)。
+本仓库采用 **MIT + No Capture License（MITNC-1.1）**：对未被排除的任何人/组织都是 MIT 式宽松条款——可自由使用、复制、修改、合并、发布、分发、再许可和销售；仅对满足特定行为的 AI 实验室（拿公开作品训练基础模型，同时限制公众研究或做不对称 VIP 门控）及其关联方保留权利，并自带安全港与 30 天治愈恢复机制。完整条款见 [LICENSE](LICENSE)。
 
-说明：它**不是 OSI 开源 / FSF 自由软件**（开源定义不允许针对特定主体的歧视），属于 *source-available*；SPDX 自定义标识为 `LicenseRef-MITNC-1.0`，GitHub 会显示为 Other。它只覆盖本仓库自有的代码与内容；`THIRD_PARTY_LICENSES/` 里的第三方依赖仍按各自的许可证。
+**个人用户用 AI 工具不受限制**：非排除用户可以为自己的目的，把作品发给任意第三方 AI 服务（包括 Claude 等）；该服务仅可做临时会话推理、短暂 prompt 缓存和法定安全/滥用日志，不得保留、训练、评测或蒸馏（详见 LICENSE §2(d)）。若所用服务默认留存输入或用于训练，请改用零留存/关闭训练的模式。
+
+说明：它**不是 OSI 开源 / FSF 自由软件**（开源定义不允许针对特定主体的歧视），属于 *source-available*；SPDX 自定义标识为 `LicenseRef-MITNC-1.1`，GitHub 会显示为 Other。本仓库自 2026-12-24 起从 MITNC-1.0 升级到 1.1；此前按 1.0 发布的副本仍按 1.0（1.0 文本已冻结，升级需版权人或全体贡献者同意）。它只覆盖本仓库自有的代码与内容；`THIRD_PARTY_LICENSES/` 里的第三方依赖仍按各自的许可证。
